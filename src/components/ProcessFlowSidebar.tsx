@@ -45,6 +45,15 @@ import {
 import { getEtchRecipeById, formatDurationCompact } from '../lib/etchRates';
 import { getDefaultStepTitle } from '../lib/stepDefaults';
 import { ThicknessUnit, formatThickness } from '../lib/units';
+import { simulateCrossSection, buildRenderPolygons } from '../lib/simulationEngine';
+import {
+  PiecewiseZMode,
+  CustomZZonesConfig,
+  computePiecewiseZTransform,
+  subdividePolygonAtBreakpoints,
+} from '../lib/piecewiseZScale';
+import { getMaterialById } from '../lib/materials';
+import { SvgPatterns } from './SvgPatterns';
 import {
   Plus,
   Layers,
@@ -91,6 +100,13 @@ interface ProcessFlowSidebarProps {
   flow: ProcessFlow;
   activeStepIndex: number;
   thicknessUnit?: ThicknessUnit;
+  zScale?: number;
+  zAspect1to1?: boolean;
+  piecewiseMode?: PiecewiseZMode;
+  autoCompression?: number;
+  customZConfig?: CustomZZonesConfig;
+  sharedYBounds?: { minY: number; maxY: number };
+  lockSharedYScale?: boolean;
   isPlaying: boolean;
   playSpeed: number;
   onChangePlaySpeed: (speed: number) => void;
@@ -118,6 +134,13 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
   flow,
   activeStepIndex,
   thicknessUnit = 'nm',
+  zScale = 2.0,
+  zAspect1to1 = false,
+  piecewiseMode = 'linear',
+  autoCompression = 0.75,
+  customZConfig,
+  sharedYBounds,
+  lockSharedYScale = false,
   isPlaying,
   playSpeed,
   onChangePlaySpeed,
@@ -177,6 +200,64 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
 
   const stepCardRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
   const pendingScrollStepIdRef = useRef<string | null>(null);
+  const sidebarRootRef = useRef<HTMLDivElement | null>(null);
+  const hoverPreviewTimerRef = useRef<number | null>(null);
+  const [hoveredStepPreview, setHoveredStepPreview] = useState<{
+    stepIndex: number; // -1 for Substrate Stack, >= 0 for flow.steps index
+    rect: { left: number; right: number; top: number; bottom: number };
+    sidebarRight: number;
+  } | null>(null);
+
+  const clearStepPreview = () => {
+    if (hoverPreviewTimerRef.current !== null) {
+      window.clearTimeout(hoverPreviewTimerRef.current);
+      hoverPreviewTimerRef.current = null;
+    }
+    setHoveredStepPreview(null);
+  };
+
+  const scheduleStepPreview = (stepIndex: number, targetEl: HTMLElement) => {
+    if (dragSource) return;
+    if (hoverPreviewTimerRef.current !== null) {
+      window.clearTimeout(hoverPreviewTimerRef.current);
+      hoverPreviewTimerRef.current = null;
+    }
+    const r = targetEl.getBoundingClientRect();
+    const sidebarRight =
+      sidebarRootRef.current?.getBoundingClientRect().right ?? r.right + 16;
+    const rectSnapshot = {
+      left: r.left,
+      right: r.right,
+      top: r.top,
+      bottom: r.bottom,
+    };
+    hoverPreviewTimerRef.current = window.setTimeout(() => {
+      hoverPreviewTimerRef.current = null;
+      setHoveredStepPreview({
+        stepIndex,
+        rect: rectSnapshot,
+        sidebarRight,
+      });
+    }, 75);
+  };
+
+  useEffect(() => {
+    if (dragSource) {
+      clearStepPreview();
+    }
+  }, [dragSource]);
+
+  useEffect(() => {
+    setHoveredStepPreview(null);
+  }, [flow]);
+
+  useEffect(() => {
+    return () => {
+      if (hoverPreviewTimerRef.current !== null) {
+        window.clearTimeout(hoverPreviewTimerRef.current);
+      }
+    };
+  }, []);
 
   const validSelectedIdsOrdered = useMemo(
     () =>
@@ -231,6 +312,158 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
     });
     return () => cancelAnimationFrame(rafId);
   }, [activeStepIndex, flow.blocks, showBookmarksOnly, stepSearchQuery]);
+
+  const hoveredPreviewData = useMemo(() => {
+    if (!hoveredStepPreview) return null;
+    const { stepIndex } = hoveredStepPreview;
+    if (stepIndex >= flow.steps.length) return null;
+
+    const step = stepIndex >= 0 ? flow.steps[stepIndex] : null;
+    let enabledCountUpTo = 0;
+    for (let i = 0; i <= stepIndex && i < flow.steps.length; i++) {
+      if (flow.steps[i].enabled) enabledCountUpTo += 1;
+    }
+    const simUpToIdx = stepIndex < 0 ? -1 : enabledCountUpTo - 1;
+
+    const mesh = simulateCrossSection(flow, simUpToIdx);
+    const rawPolygons = buildRenderPolygons(mesh, flow.materials);
+    const waferWidth = Math.max(1, mesh.width || flow.substrateWidth || 10000);
+
+    // Match CrossSectionCanvas bounding box & shared-Y lock rules
+    let boundMinX = 0;
+    let boundMaxX = waferWidth;
+    let boundMinY = Number.isFinite(mesh.minY) ? mesh.minY : 0;
+    let boundMaxY = Math.max(Number.isFinite(mesh.maxY) ? mesh.maxY : 3000, 2500);
+    for (const poly of rawPolygons) {
+      if (poly.xMin < boundMinX) boundMinX = poly.xMin;
+      if (poly.xMax > boundMaxX) boundMaxX = poly.xMax;
+      if (poly.yMin < boundMinY) boundMinY = poly.yMin;
+      if (poly.yMax > boundMaxY) boundMaxY = poly.yMax;
+      for (const p of poly.points) {
+        if (p.x < boundMinX) boundMinX = p.x;
+        if (p.x > boundMaxX) boundMaxX = p.x;
+        if (p.y < boundMinY) boundMinY = p.y;
+        if (p.y > boundMaxY) boundMaxY = p.y;
+      }
+    }
+
+    const useSharedYScale = lockSharedYScale && Boolean(sharedYBounds);
+    const rawMinY = useSharedYScale
+      ? Math.min(boundMinY, sharedYBounds!.minY)
+      : boundMinY;
+    const rawMaxY = useSharedYScale
+      ? Math.max(boundMaxY, sharedYBounds!.maxY, 2500)
+      : boundMaxY;
+    const actualSpan = Math.max(300, rawMaxY - rawMinY);
+
+    const zTransform = computePiecewiseZTransform({
+      mode: piecewiseMode,
+      polygons: rawPolygons,
+      rawMinY,
+      rawMaxY,
+      waferWidth,
+      autoCompression,
+      customConfig: customZConfig,
+    });
+
+    const thumbW = 248;
+    const thumbH = 116;
+    const padX = 8;
+    const padY = 8;
+    const availW = thumbW - padX * 2;
+    const availH = thumbH - padY * 2;
+
+    // Match CrossSectionCanvas vertical Z-scale (1:1 aspect or zScale multiplier, fitted to thumbnail)
+    const spanX = Math.max(100, boundMaxX - boundMinX);
+    const rawSx = availW / spanX;
+    const rawSy = zAspect1to1
+      ? rawSx
+      : (availH * 0.65 * (zScale / 2.0)) / actualSpan;
+    const rawWaferH = actualSpan * rawSy;
+    const fitFactor = rawWaferH > availH ? availH / rawWaferH : 1;
+    const thumbSx = rawSx * fitFactor;
+    const thumbSy = rawSy * fitFactor;
+    const offsetX = (thumbW - spanX * thumbSx) / 2 - boundMinX * thumbSx;
+    const centerY = thumbH / 2 + (actualSpan * thumbSy) / 2;
+
+    const toSvgX = (wx: number) => offsetX + wx * thumbSx;
+    const toSvgY = (wy: number) => centerY - (zTransform.mapY(wy) - rawMinY) * thumbSy;
+
+    const polyItems = rawPolygons
+      .map((poly, idx) => {
+        const pts =
+          zTransform.isActive && zTransform.breakpoints.length > 0
+            ? subdividePolygonAtBreakpoints(poly.points, zTransform.breakpoints)
+            : poly.points;
+        if (pts.length < 3) return null;
+        const pointsStr = pts
+          .map((p) => `${toSvgX(p.x).toFixed(1)},${toSvgY(p.y).toFixed(1)}`)
+          .join(' ');
+        return {
+          key: `${poly.materialId}-${poly.stepId || 'sub'}-${idx}`,
+          materialId: poly.materialId,
+          pointsStr,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+
+    // Collect unique materials visible in the cross-section (top-down order by yMax)
+    const matMap = new Map<string, { id: string; label: string; color: string; maxTop: number }>();
+    for (const poly of rawPolygons) {
+      const mat = getMaterialById(flow.materials, poly.materialId);
+      const existing = matMap.get(poly.materialId);
+      if (!existing) {
+        matMap.set(poly.materialId, {
+          id: poly.materialId,
+          label: mat.formula || mat.name,
+          color: mat.color,
+          maxTop: poly.yMax,
+        });
+      } else if (poly.yMax > existing.maxTop) {
+        existing.maxTop = poly.yMax;
+      }
+    }
+    const materialsPresent = Array.from(matMap.values()).sort((a, b) => b.maxTop - a.maxTop);
+
+    const breakSvgYs =
+      zTransform.isActive && zTransform.breakpoints.length > 0
+        ? zTransform.breakpoints.map((bp) => toSvgY(bp))
+        : [];
+    const datumSvgY =
+      rawMinY <= 0 && rawMaxY >= 0 ? toSvgY(0) : null;
+
+    // Actual stack thickness span (independent of minimum viewport floor 2500nm)
+    const geomMinY = Number.isFinite(mesh.minY) ? mesh.minY : 0;
+    const geomMaxY = Number.isFinite(mesh.maxY) ? mesh.maxY : geomMinY;
+
+    return {
+      stepIndex,
+      step,
+      isSubstrate: stepIndex < 0,
+      thumbW,
+      thumbH,
+      waferWidth,
+      totalSpanNm: Math.max(0, geomMaxY - geomMinY),
+      piecewiseModeApplied: zTransform.isActive ? piecewiseMode : 'linear',
+      zScaleLabel: zAspect1to1
+        ? '1:1'
+        : `${Number.isInteger(zScale) ? zScale : zScale.toFixed(1)}×Z`,
+      polyItems,
+      breakSvgYs,
+      datumSvgY,
+      materialsPresent,
+    };
+  }, [
+    hoveredStepPreview,
+    flow,
+    zScale,
+    zAspect1to1,
+    piecewiseMode,
+    autoCompression,
+    customZConfig,
+    sharedYBounds,
+    lockSharedYScale,
+  ]);
 
   const normalizedSearch = stepSearchQuery.trim().toLowerCase();
   const isSearchActive = normalizedSearch.length > 0;
@@ -1240,14 +1473,15 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-1 min-w-0">
                 <span
-                  className={`text-[11.5px] font-semibold leading-tight truncate ${
+                  onMouseEnter={(e) => scheduleStepPreview(globalIdx, e.currentTarget)}
+                  onMouseLeave={clearStepPreview}
+                  className={`text-[11.5px] font-semibold leading-tight truncate hover:underline decoration-sky-400/70 underline-offset-2 ${
                     isSelected
                       ? 'text-white'
                       : step.enabled
-                      ? 'text-slate-100'
-                      : 'text-slate-400'
+                      ? 'text-slate-100 hover:text-sky-200'
+                      : 'text-slate-400 hover:text-slate-200'
                   }`}
-                  title={step.title}
                 >
                   {step.title}
                 </span>
@@ -1472,7 +1706,10 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
   };
 
   return (
-    <div className="flex flex-col h-full bg-slate-900 border-r border-slate-800 text-slate-200 select-none">
+    <div
+      ref={sidebarRootRef}
+      className="flex flex-col h-full bg-slate-900 border-r border-slate-800 text-slate-200 select-none"
+    >
       {/* Offscreen Multi-Step Drag Ghost Badge */}
       <div
         ref={bulkDragPreviewRef}
@@ -1927,7 +2164,11 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                 >
                   0
                 </span>
-                <span className="font-semibold text-[11px] text-white truncate">
+                <span
+                  onMouseEnter={(e) => scheduleStepPreview(-1, e.currentTarget)}
+                  onMouseLeave={clearStepPreview}
+                  className="font-semibold text-[11px] text-white truncate hover:text-emerald-300 hover:underline decoration-emerald-400/70 underline-offset-2"
+                >
                   Substrate Stack
                 </span>
               </div>
@@ -2107,6 +2348,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
       {/* FABRICATION STEPS LIST - GROUPED BY BLOCK HIERARCHY */}
       <div
         className="flex-1 overflow-y-auto p-1.5 space-y-1.5"
+        onScroll={clearStepPreview}
         onDragOver={(e) => {
           if (!dragSource) return;
           const items = buildTimelineItems(flow);
@@ -2489,7 +2731,9 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                       e.stopPropagation();
                       commitDrop(target);
                     }}
-                    onClick={() => handleToggleBlock(block.id)}
+                    onClick={() => {
+                      if (!isEditing) handleToggleBlock(block.id);
+                    }}
                     style={{
                       background: `linear-gradient(115deg, ${blockColor}29 0%, rgba(30, 41, 59, 0.92) 55%, rgba(15, 23, 42, 0.96) 100%)`,
                     }}
@@ -2585,6 +2829,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                                 if (e.key === 'Enter') handleSaveBlockEdit(block.id);
                                 if (e.key === 'Escape') setEditingBlockId(null);
                               }}
+                              onFocus={(e) => e.currentTarget.select()}
                               autoFocus={editingBlockFocus === 'name'}
                               placeholder="Module name..."
                               aria-label="Module name"
@@ -2609,8 +2854,12 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                           </div>
                         ) : (
                           <span
-                            className="font-bold text-[12px] text-white tracking-tight leading-tight truncate"
-                            title={block.name}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              handleStartEditBlock(block, 'name');
+                            }}
+                            className="font-bold text-[12px] text-white hover:text-sky-200 tracking-tight leading-tight truncate transition-colors"
+                            title={`${block.name} (double-click to rename)`}
                           >
                             {block.name}
                           </span>
@@ -3007,6 +3256,188 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
           </div>
         </div>
       )}
+
+      {/* Floating Miniature Cross-Section Step Preview Tooltip */}
+      {hoveredStepPreview &&
+        hoveredPreviewData &&
+        (() => {
+          const CARD_W = 272;
+          const EST_H = 228;
+          const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+          const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+          const { rect, sidebarRight } = hoveredStepPreview;
+          const fitsRight = sidebarRight + 10 + CARD_W <= vw - 8;
+          const left = fitsRight
+            ? sidebarRight + 10
+            : Math.max(8, Math.min(vw - CARD_W - 8, rect.left));
+          const top = fitsRight
+            ? Math.max(8, Math.min(vh - EST_H - 8, rect.top - 16))
+            : rect.top >= EST_H + 14
+            ? rect.top - EST_H - 8
+            : Math.min(vh - EST_H - 8, rect.bottom + 8);
+
+          const {
+            isSubstrate,
+            step,
+            stepIndex,
+            thumbW,
+            thumbH,
+            waferWidth,
+            totalSpanNm,
+            piecewiseModeApplied,
+            zScaleLabel,
+            polyItems,
+            breakSvgYs,
+            datumSvgY,
+            materialsPresent,
+          } = hoveredPreviewData;
+
+          const activeVar = step ? getActiveStepVariant(step) : undefined;
+          const displayedMaterials = materialsPresent.slice(0, 4);
+          const extraMatCount = Math.max(0, materialsPresent.length - 4);
+
+          return (
+            <div
+              style={{ left, top, width: CARD_W }}
+              className="fixed z-[70] pointer-events-none rounded-xl bg-slate-950/95 backdrop-blur-md border border-slate-700/90 shadow-2xl p-2.5 text-slate-200 animate-in fade-in duration-100"
+            >
+              {/* Header */}
+              <div className="flex items-start justify-between gap-2 mb-2">
+                <div className="flex items-start gap-1.5 min-w-0">
+                  <span
+                    className={`w-4.5 h-4.5 px-1 rounded flex items-center justify-center font-mono text-[9.5px] font-bold shrink-0 mt-0.5 tabular-nums ${
+                      isSubstrate
+                        ? 'bg-emerald-500 text-slate-950'
+                        : step?.enabled
+                        ? 'bg-sky-500 text-slate-950'
+                        : 'bg-slate-700 text-slate-300'
+                    }`}
+                  >
+                    {isSubstrate ? 0 : stepIndex + 1}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-white leading-snug line-clamp-2 break-words">
+                      {isSubstrate ? 'Initial Substrate Stack' : step?.title}
+                    </div>
+                    <div className="flex items-center flex-wrap gap-1 mt-0.5">
+                      <span className="text-[9px] font-mono uppercase tracking-wider text-slate-400">
+                        {isSubstrate ? 'substrate' : step?.type}
+                      </span>
+                      {step && !step.enabled && (
+                        <span className="px-1 py-0 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 font-mono text-[8.5px] font-semibold">
+                          OFF · prior state
+                        </span>
+                      )}
+                      {activeVar && (
+                        <span className="px-1 py-0 rounded bg-indigo-500/20 border border-indigo-400/40 text-indigo-300 font-mono text-[8.5px] font-semibold truncate max-w-[90px]">
+                          {activeVar.name}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {piecewiseModeApplied !== 'linear' && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded border font-mono text-[8.5px] font-semibold ${
+                        piecewiseModeApplied === 'custom'
+                          ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                          : 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                      }`}
+                    >
+                      {piecewiseModeApplied === 'custom' ? 'Custom Z' : 'Auto Z'}
+                    </span>
+                  )}
+                  <span className="px-1.5 py-0.5 rounded bg-slate-800/90 border border-slate-700 text-slate-300 font-mono text-[8.5px] font-semibold">
+                    {zScaleLabel}
+                  </span>
+                </div>
+              </div>
+
+              {/* Miniature Cross-Section SVG */}
+              <div className="rounded-lg bg-[#070b14] border border-slate-800/90 overflow-hidden">
+                <svg
+                  width={thumbW}
+                  height={thumbH}
+                  viewBox={`0 0 ${thumbW} ${thumbH}`}
+                  className="block w-full h-auto"
+                >
+                  <SvgPatterns materials={flow.materials} idPrefix="timeline-thumb-" />
+
+                  {datumSvgY !== null && (
+                    <line
+                      x1={6}
+                      x2={thumbW - 6}
+                      y1={datumSvgY}
+                      y2={datumSvgY}
+                      stroke="#334155"
+                      strokeWidth={0.7}
+                      strokeDasharray="2,2"
+                    />
+                  )}
+
+                  {polyItems.map((poly) => (
+                    <polygon
+                      key={poly.key}
+                      points={poly.pointsStr}
+                      fill={`url(#timeline-thumb-mat-fill-${poly.materialId})`}
+                      stroke="#0f172a"
+                      strokeOpacity={0.75}
+                      strokeWidth={0.65}
+                      strokeLinejoin="round"
+                    />
+                  ))}
+
+                  {breakSvgYs.map((by, idx) => (
+                    <line
+                      key={`bp-${idx}`}
+                      x1={4}
+                      x2={thumbW - 4}
+                      y1={by}
+                      y2={by}
+                      stroke="#38bdf8"
+                      strokeOpacity={0.35}
+                      strokeWidth={0.6}
+                      strokeDasharray="3,3"
+                    />
+                  ))}
+                </svg>
+              </div>
+
+              {/* Footer metrics & materials */}
+              <div className="mt-2 flex items-center justify-between gap-2 text-[9.5px] font-mono text-slate-400">
+                <span>
+                  H {formatThickness(totalSpanNm, thicknessUnit)} · W {(waferWidth / 1000).toFixed(0)}µm
+                </span>
+                <span className="text-slate-500">
+                  {materialsPresent.length} {materialsPresent.length === 1 ? 'mat' : 'mats'}
+                </span>
+              </div>
+
+              {displayedMaterials.length > 0 && (
+                <div className="mt-1.5 flex items-center flex-wrap gap-1">
+                  {displayedMaterials.map((m) => (
+                    <span
+                      key={m.id}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[9px] text-slate-300 font-mono max-w-[115px]"
+                    >
+                      <span
+                        className="w-2 h-2 rounded-xs shrink-0 border border-white/20"
+                        style={{ backgroundColor: m.color }}
+                      />
+                      <span className="truncate">{m.label}</span>
+                    </span>
+                  ))}
+                  {extraMatCount > 0 && (
+                    <span className="text-[9px] font-mono text-slate-500 px-1">
+                      +{extraMatCount}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
     </div>
   );
 };

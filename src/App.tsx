@@ -30,6 +30,8 @@ import { MaterialsModal } from './components/MaterialsModal';
 import { EtchRateLibraryModal } from './components/EtchRateLibraryModal';
 import { ToolLibraryModal } from './components/ToolLibraryModal';
 import { RunSheetModal } from './components/RunSheetModal';
+import { ProcessPropertiesModal } from './components/ProcessPropertiesModal';
+import { ProcessSpecModal } from './components/ProcessSpecModal';
 import { PresetPickerModal } from './components/PresetPickerModal';
 import { MaskLevelsModal } from './components/MaskLevelsModal';
 import { VariablesModal } from './components/VariablesModal';
@@ -170,6 +172,8 @@ export default function App() {
   const [focusMaskId, setFocusMaskId] = useState<string | undefined>(undefined);
   const [showVariables, setShowVariables] = useState<boolean>(false);
   const [showVariantManager, setShowVariantManager] = useState<boolean>(false);
+  const [showPropertiesManager, setShowPropertiesManager] = useState<boolean>(false);
+  const [showSpecManager, setShowSpecManager] = useState<boolean>(false);
   const [showRunSheet, setShowRunSheet] = useState<boolean>(false);
   const [showMultiStep, setShowMultiStep] = useState<boolean>(false);
   const [showBatchExport, setShowBatchExport] = useState<boolean>(false);
@@ -968,6 +972,9 @@ export default function App() {
           variableCount={flow.variables?.length || 0}
           onOpenVariantManager={() => setShowVariantManager(true)}
           variantStepCount={flow.steps.filter((s) => s.variants && s.variants.length > 1).length}
+          onOpenPropertiesManager={() => setShowPropertiesManager(true)}
+          onOpenSpecManager={() => setShowSpecManager(true)}
+          specCount={flow.specifications?.length || 0}
           onOpenRunSheet={() => setShowRunSheet(true)}
           onOpenMultiStepView={() => setShowMultiStep(true)}
           onOpenBatchExport={() => setShowBatchExport(true)}
@@ -1012,13 +1019,13 @@ export default function App() {
               setLeftSidebarOpen(false);
               setRightSidebarOpen(false);
             }}
-            className="lg:hidden fixed inset-0 z-30 bg-slate-950/65 backdrop-blur-[1px]"
+            className="lg:hidden absolute inset-0 z-30 bg-slate-950/65 backdrop-blur-[1px]"
           />
         )}
 
         {/* Left: Process Flow Timeline */}
         {!isFocusFullscreen && leftSidebarOpen && (
-          <aside className="fixed inset-y-0 left-0 z-40 w-[86vw] max-w-[330px] h-full border-r border-slate-800 bg-slate-900 shadow-2xl flex flex-col lg:static lg:z-auto lg:w-72 xl:w-80 lg:shadow-none flex-shrink-0">
+          <aside className="absolute inset-y-0 left-0 z-40 w-[86vw] max-w-[330px] h-full border-r border-slate-800 bg-slate-900 shadow-2xl flex flex-col lg:static lg:z-auto lg:w-72 xl:w-80 lg:shadow-none flex-shrink-0">
             <div className="lg:hidden flex items-center justify-between px-3 py-2 bg-slate-950 border-b border-slate-800 shrink-0">
               <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
                 <ListOrdered className="w-3.5 h-3.5 text-sky-400" />
@@ -1038,6 +1045,13 @@ export default function App() {
                 flow={flow}
                 activeStepIndex={activeStepIndex}
                 thicknessUnit={thicknessUnit}
+                zScale={zScale}
+                zAspect1to1={zAspect1to1}
+                piecewiseMode={piecewiseZMode}
+                autoCompression={piecewiseAutoCompression}
+                customZConfig={piecewiseCustomConfig}
+                sharedYBounds={sharedYBounds}
+                lockSharedYScale={lockSharedYScale}
                 isPlaying={isPlaying}
                 playSpeed={playSpeed}
                 onChangePlaySpeed={setPlaySpeed}
@@ -1068,7 +1082,7 @@ export default function App() {
 
         {/* Adjacent: Substrate Layer Editor OR Step Deep Parameters Editor (Docked next to Process Timeline) */}
         {!isFocusFullscreen && rightSidebarOpen && (
-          <aside className="fixed inset-y-0 left-0 z-40 w-[86vw] max-w-[340px] h-full border-r border-slate-800 bg-slate-900 shadow-2xl flex flex-col lg:static lg:z-auto lg:w-[300px] xl:w-[316px] lg:shadow-none flex-shrink-0">
+          <aside className="absolute inset-y-0 left-0 z-40 w-[86vw] max-w-[340px] h-full border-r border-slate-800 bg-slate-900 shadow-2xl flex flex-col lg:static lg:z-auto lg:w-[300px] xl:w-[316px] lg:shadow-none flex-shrink-0">
             <div className="lg:hidden flex items-center justify-between px-3 py-2 bg-slate-950 border-b border-slate-800 shrink-0">
               <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
                 <SlidersIcon className="w-3.5 h-3.5 text-sky-400" />
@@ -1345,7 +1359,7 @@ export default function App() {
 
       {/* Mobile & Tablet Bottom Panel Switcher (< lg) */}
       {!isFocusFullscreen && (
-        <nav className="lg:hidden shrink-0 grid grid-cols-3 bg-slate-900 border-t border-slate-800 text-[11px] font-medium select-none z-20">
+        <nav className="lg:hidden relative z-50 shrink-0 grid grid-cols-3 bg-slate-900 border-t border-slate-800 text-[11px] font-medium select-none">
         <button
           type="button"
           onClick={handleToggleLeftSidebar}
@@ -1475,6 +1489,69 @@ export default function App() {
             setActiveStepIndex(idx);
             setIsPlaying(false);
           }}
+        />
+      )}
+
+      {showPropertiesManager && (
+        <ProcessPropertiesModal
+          flow={flow}
+          thicknessUnit={thicknessUnit}
+          onChangeThicknessUnit={setThicknessUnit}
+          activeStepIndex={activeStepIndex}
+          allEtchRecipes={allEtchRecipes}
+          allTools={allTools}
+          onUpdateFlow={handleUpdateFlow}
+          onUpdateStepAtIndex={(stepIdx, updatedStep) => {
+            const prevStep = flow.steps[stepIdx];
+            const blockChanged = prevStep && updatedStep.blockId !== prevStep.blockId;
+            if (blockChanged) {
+              const activeStepId =
+                activeStepIndex >= 0 ? flow.steps[activeStepIndex]?.id : undefined;
+              const updatedFlow = applyStepUpdateToFlow(flow, stepIdx, updatedStep, true);
+              setFlow(updatedFlow);
+              if (activeStepId) {
+                const newActiveIdx = updatedFlow.steps.findIndex(
+                  (s) => s.id === activeStepId
+                );
+                if (newActiveIdx >= 0 && newActiveIdx !== activeStepIndex) {
+                  setActiveStepIndex(newActiveIdx);
+                }
+              }
+              return;
+            }
+            setFlow((prev) => {
+              const idx = prev.steps.findIndex((s) => s.id === updatedStep.id);
+              const targetIdx = idx >= 0 ? idx : stepIdx;
+              if (targetIdx < 0 || targetIdx >= prev.steps.length) return prev;
+              return applyStepUpdateToFlow(prev, targetIdx, updatedStep, false);
+            });
+          }}
+          onCreateVariable={handleCreateVariable}
+          onSelectStepIndex={(idx) => {
+            setActiveStepIndex(idx);
+            setIsPlaying(false);
+          }}
+          onOpenMaterialsModal={() => setShowMaterials(true)}
+          onOpenVariablesModal={() => setShowVariables(true)}
+          onOpenMaskLevelsModal={(maskId) => {
+            setFocusMaskId(maskId);
+            setShowMaskLevels(true);
+          }}
+          onExportCsv={handleExportCsv}
+          onClose={() => setShowPropertiesManager(false)}
+        />
+      )}
+
+      {showSpecManager && (
+        <ProcessSpecModal
+          flow={flow}
+          thicknessUnit={thicknessUnit}
+          onUpdateFlow={handleUpdateFlow}
+          onSelectStepIndex={(idx) => {
+            setActiveStepIndex(idx);
+            setIsPlaying(false);
+          }}
+          onClose={() => setShowSpecManager(false)}
         />
       )}
 

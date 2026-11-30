@@ -1305,11 +1305,11 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
       <div
         className={
           overlayExpand
-            ? 'h-9 bg-slate-900 border border-slate-800 rounded-xl px-2.5 sm:px-3 text-slate-200 flex items-center justify-between gap-2'
-            : 'bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-slate-200 flex items-center justify-between gap-2'
+            ? 'h-9 bg-slate-900 border border-slate-800 rounded-xl px-2 sm:px-3 text-slate-200 flex items-center justify-between gap-1.5 sm:gap-2 min-w-0'
+            : 'bg-slate-900 border border-slate-800 rounded-xl px-2 sm:px-3 py-1.5 text-slate-200 flex items-center justify-between gap-1.5 sm:gap-2 min-w-0'
         }
       >
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden">
           <span className="text-[11px] font-semibold tracking-wider uppercase text-sky-400 shrink-0 hidden md:inline">
             Photomask Track
           </span>
@@ -1317,22 +1317,22 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
             Mask
           </span>
           {step.side === 'back' && (
-            <span className="text-[10px] font-mono font-semibold text-amber-300 shrink-0">
+            <span className="text-[10px] font-mono font-semibold text-amber-300 shrink-0 hidden sm:inline">
               · Backside
             </span>
           )}
           {step.side === 'both' && (
-            <span className="text-[10px] font-mono font-semibold text-emerald-300 shrink-0">
+            <span className="text-[10px] font-mono font-semibold text-emerald-300 shrink-0 hidden sm:inline">
               · Both Sides
             </span>
           )}
           <span className="text-xs text-slate-600 shrink-0">·</span>
-          <span className="text-xs text-slate-200 font-mono truncate">
+          <span className="text-xs text-slate-200 font-mono truncate min-w-0">
             {litho.maskName || 'Photomask Layer'}
           </span>
           {activeVariant && !isMaskSharedWithOtherVariant && (
             <span
-              className="inline-flex items-center gap-1 text-[10px] font-medium shrink-0 text-violet-300"
+              className="hidden sm:inline-flex items-center gap-1 text-[10px] font-medium shrink-0 text-violet-300"
               title="Dedicated mask branch assigned to this variant in Mask Manager."
             >
               <GitBranch className="w-2.5 h-2.5" />
@@ -1341,7 +1341,7 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
           )}
           {activeVariant && isMaskSharedWithOtherVariant && (
             <div
-              className="inline-flex items-center bg-slate-950 border border-slate-700/80 rounded-md p-0.5 text-[10px] shrink-0"
+              className="hidden sm:inline-flex items-center bg-slate-950 border border-slate-700/80 rounded-md p-0.5 text-[10px] shrink-0"
               title={`Reticle shared with ${siblingVariantsSharingMask.map((v) => v.name).join(', ')}`}
             >
               <button
@@ -1423,7 +1423,8 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
                 }`}
               />
             </span>
-            <span>{isLightField ? 'Light-Field' : 'Dark-Field'}</span>
+            <span className="sm:hidden">{isLightField ? 'Light' : 'Dark'}</span>
+            <span className="hidden sm:inline">{isLightField ? 'Light-Field' : 'Dark-Field'}</span>
           </button>
 
           <button
@@ -1433,7 +1434,8 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
             title="Switch Photoresist Tone: Positive (UV-exposed dissolves) vs Negative (UV-exposed crosslinks & stays)"
           >
             <ArrowLeftRight className="w-3 h-3 text-amber-400 shrink-0" />
-            <span className="capitalize">{litho.polarity}</span>
+            <span className="sm:hidden capitalize">{litho.polarity.slice(0, 3)}</span>
+            <span className="hidden sm:inline capitalize">{litho.polarity}</span>
             <span className="hidden md:inline text-slate-400">resist</span>
           </button>
 
@@ -1441,7 +1443,7 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
             <button
               type="button"
               onClick={onOpenMaskLevels}
-              className="flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md bg-slate-800 hover:bg-slate-700 text-sky-400 hover:text-sky-300 border border-slate-700 transition-colors whitespace-nowrap shrink-0"
+              className="flex items-center gap-1 px-1.5 sm:px-2 py-0.5 text-[11px] font-medium rounded-md bg-slate-800 hover:bg-slate-700 text-sky-400 hover:text-sky-300 border border-slate-700 transition-colors whitespace-nowrap shrink-0"
               title="Open Photolithography Mask Levels Panel"
             >
               <Scan className="w-3 h-3" />
@@ -1480,8 +1482,9 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
           : 'bg-slate-900 border border-slate-800 rounded-xl p-2 text-slate-200'
       }
     >
-      <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1.5 mb-1.5 border-b border-slate-800">
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+      <div className="flex items-start justify-between gap-1.5 pb-1.5 mb-1.5 border-b border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 flex-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           <span className="text-[11px] font-semibold tracking-wider uppercase text-sky-400 shrink-0">
             Mask Track
           </span>
@@ -1731,21 +1734,23 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
               <span className="hidden md:inline">{isPinned ? 'Pinned' : 'Pin'}</span>
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={handleToggleMinimize}
-            className="p-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition-colors"
-            title="Collapse Photomask Track"
-            aria-label="Collapse Photomask Track"
-          >
-            {overlayExpand || dockPosition === 'top' ? (
-              <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
-            ) : (
-              <X className="w-3.5 h-3.5 text-slate-400" />
-            )}
-          </button>
         </div>
+        </div>
+
+        {/* Pinned Top-Right Collapse Button */}
+        <button
+          type="button"
+          onClick={handleToggleMinimize}
+          className="p-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition-colors shrink-0"
+          title="Collapse Photomask Track"
+          aria-label="Collapse Photomask Track"
+        >
+          {overlayExpand || dockPosition === 'top' ? (
+            <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+          ) : (
+            <X className="w-3.5 h-3.5 text-slate-400" />
+          )}
+        </button>
       </div>
 
       {branchNotice && (

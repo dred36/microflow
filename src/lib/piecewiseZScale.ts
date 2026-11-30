@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { RenderedPolygon } from '../types/microfab';
+import { Material, RenderedPolygon } from '../types/microfab';
+import { getMaterialById } from './materials';
 
 export type PiecewiseZMode = 'linear' | 'auto' | 'custom';
 
@@ -319,7 +320,8 @@ export function buildBandsFromWeights(
 
   return {
     mode,
-    isActive: !effectivelyLinear && cleanBps.length > 0,
+    isActive:
+      cleanBps.length > 0 && (mode === 'custom' ? true : !effectivelyLinear),
     rawMinY,
     rawMaxY,
     worldSpan,
@@ -458,4 +460,89 @@ export function formatLocalGain(gain: number): string {
   if (gain >= 1) return `${gain.toFixed(2).replace(/\.?0+$/, '')}×`;
   if (gain >= 0.01) return `${gain.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')}×`;
   return `${gain.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')}×`;
+}
+
+/**
+ * Return unique materials whose polygons vertically intersect [yMin, yMax],
+ * ordered top-to-bottom by their highest elevation within the band.
+ */
+export function getMaterialsInZBand(
+  polygons: RenderedPolygon[],
+  materials: Material[],
+  yMin: number,
+  yMax: number
+): Material[] {
+  const tol = yMax - yMin <= 2 ? 0 : 0.5;
+  const maxYByMatId = new Map<string, number>();
+
+  for (const poly of polygons) {
+    if (poly.yMax > yMin + tol && poly.yMin < yMax - tol) {
+      const topInBand = Math.min(poly.yMax, yMax);
+      const prev = maxYByMatId.get(poly.materialId);
+      if (prev === undefined || topInBand > prev) {
+        maxYByMatId.set(poly.materialId, topInBand);
+      }
+    }
+  }
+
+  return Array.from(maxYByMatId.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([matId]) => getMaterialById(materials, matId));
+}
+
+/**
+ * Insert a new custom Z breakpoint at `newBreakpointNm`, splitting the containing zone
+ * while preserving existing zone gains across both halves.
+ */
+export function insertCustomZBreakpoint(
+  config: CustomZZonesConfig,
+  rawMinY: number,
+  rawMaxY: number,
+  newBreakpointNm: number
+): {
+  nextConfig: CustomZZonesConfig;
+  insertedIdx: number;
+  lowerZoneIdx: number;
+  upperZoneIdx: number;
+} | null {
+  const minEdgeGap = 5;
+  if (rawMaxY - rawMinY < minEdgeGap * 2) return null;
+
+  const sorted = [...config.breakpointsNm]
+    .filter((y) => Number.isFinite(y) && y > rawMinY + 1 && y < rawMaxY - 1)
+    .sort((a, b) => a - b)
+    .filter((y, idx, arr) => idx === 0 || y - arr[idx - 1] > 1);
+
+  const clampedBp = Math.round(
+    Math.max(rawMinY + minEdgeGap, Math.min(rawMaxY - minEdgeGap, newBreakpointNm)) * 100
+  ) / 100;
+
+  if (sorted.some((bp) => Math.abs(bp - clampedBp) < minEdgeGap)) {
+    return null;
+  }
+
+  const gains =
+    config.zoneGains.length === sorted.length + 1
+      ? [...config.zoneGains]
+      : new Array(sorted.length + 1).fill(1);
+
+  let insertIdx = sorted.findIndex((bp) => bp > clampedBp);
+  if (insertIdx === -1) insertIdx = sorted.length;
+
+  const nextBps = [...sorted];
+  nextBps.splice(insertIdx, 0, clampedBp);
+
+  const splitGain = gains[insertIdx] ?? 1;
+  const nextGains = [...gains];
+  nextGains.splice(insertIdx, 1, splitGain, splitGain);
+
+  return {
+    nextConfig: {
+      breakpointsNm: nextBps,
+      zoneGains: nextGains,
+    },
+    insertedIdx: insertIdx,
+    lowerZoneIdx: insertIdx,
+    upperZoneIdx: insertIdx + 1,
+  };
 }

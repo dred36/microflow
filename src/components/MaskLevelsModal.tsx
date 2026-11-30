@@ -2137,7 +2137,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-slate-950/80 backdrop-blur-md">
+    <div className="fixed inset-0 z-[55] flex items-center justify-center p-0 sm:p-4 bg-slate-950/80 backdrop-blur-md">
       <div
         className={`relative flex flex-col w-full bg-slate-950 border-0 sm:border sm:border-slate-800 rounded-none sm:rounded-2xl shadow-2xl overflow-hidden text-slate-100 animate-in fade-in zoom-in-95 duration-150 ${
           showSelectedMaskInset || showFinalStepInset

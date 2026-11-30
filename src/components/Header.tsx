@@ -29,6 +29,8 @@ import {
   FileInput,
   HelpCircle,
   Wrench,
+  Table2,
+  Target,
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -47,6 +49,9 @@ interface HeaderProps {
   variableCount?: number;
   onOpenVariantManager?: () => void;
   variantStepCount?: number;
+  onOpenPropertiesManager?: () => void;
+  onOpenSpecManager?: () => void;
+  specCount?: number;
   onOpenRunSheet: () => void;
   onOpenMultiStepView: () => void;
   onOpenBatchExport?: () => void;
@@ -79,6 +84,9 @@ export const Header: React.FC<HeaderProps> = ({
   variableCount = 0,
   onOpenVariantManager,
   variantStepCount = 0,
+  onOpenPropertiesManager,
+  onOpenSpecManager,
+  specCount = 0,
   onOpenRunSheet,
   onOpenMultiStepView,
   onOpenBatchExport,
@@ -364,19 +372,16 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {/* Primary Actions & Modals */}
-      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+      <div className="flex items-center justify-end gap-1 shrink-0 min-w-0 max-w-full flex-wrap">
         {/* Base Thickness Unit Switcher */}
         <div
-          className="flex items-center bg-slate-950/90 border border-slate-700/80 rounded-lg p-0.5 text-[11px]"
+          className="flex items-center bg-slate-950/90 border border-slate-700/80 rounded-md p-0.5 text-[10.5px]"
           title="Base Unit for Thicknesses (nm or µm)"
         >
-          <span className="px-1.5 text-[10px] text-slate-400 font-mono hidden 2xl:inline">
-            Unit:
-          </span>
           <button
             type="button"
             onClick={() => onChangeThicknessUnit('nm')}
-            className={`px-1.5 sm:px-2 py-1 rounded-md font-mono font-semibold transition-colors ${
+            className={`px-1.5 py-0.5 rounded font-mono font-semibold transition-colors ${
               thicknessUnit === 'nm'
                 ? 'bg-sky-600 text-white shadow-sm'
                 : 'text-slate-400 hover:text-slate-200'
@@ -387,7 +392,7 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             onClick={() => onChangeThicknessUnit('um')}
-            className={`px-1.5 sm:px-2 py-1 rounded-md font-mono font-semibold transition-colors ${
+            className={`px-1.5 py-0.5 rounded font-mono font-semibold transition-colors ${
               thicknessUnit === 'um'
                 ? 'bg-sky-600 text-white shadow-sm'
                 : 'text-slate-400 hover:text-slate-200'
@@ -400,20 +405,21 @@ export const Header: React.FC<HeaderProps> = ({
         {/* Tablet quick shortcut for Masks (hidden on phone and desktop xl+) */}
         <button
           onClick={onOpenMaskLevels}
-          className="hidden sm:flex xl:hidden items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-xs font-medium transition-colors"
+          className="hidden sm:flex xl:hidden items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium transition-colors"
           title="Photolithography Mask Levels & 2D GDS"
         >
-          <Scan className="w-3.5 h-3.5 text-sky-400" />
+          <Scan className="w-3 h-3 text-sky-400" />
           <span>Masks</span>
         </button>
 
         {/* Full Desktop Action Bar (xl+) */}
-        <div className="hidden xl:flex items-center gap-1.5">
+        <div className="hidden xl:flex flex-wrap items-center justify-end gap-1">
           <button
             onClick={onOpenPresets}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-xs font-medium transition-colors"
+            className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
+            title="Load Process Flow Presets"
           >
-            <FolderOpen className="w-3.5 h-3.5 text-sky-400" />
+            <FolderOpen className="w-3 h-3 text-sky-400 shrink-0" />
             <span>Presets</span>
           </button>
 
@@ -421,62 +427,66 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={() => onOpenImportFlow('steps-and-masks')}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-xs font-medium transition-colors"
+              className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
               title="Preview & import selected steps or masks from another flow"
             >
-              <FileInput className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Import Flow</span>
+              <FileInput className="w-3 h-3 text-emerald-400 shrink-0" />
+              <span>Import</span>
             </button>
           )}
 
           <button
             onClick={onOpenMaterials}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-xs font-medium transition-colors"
+            className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
+            title="Materials Library"
           >
-            <Sliders className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Materials</span>
+            <Sliders className="w-3 h-3 text-emerald-400 shrink-0" />
+            <span className="2xl:hidden">Mats</span>
+            <span className="hidden 2xl:inline">Materials</span>
           </button>
 
           <button
             onClick={onOpenEtchLibrary}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-xs font-medium transition-colors"
+            className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
             title="Etch Rate & Chemistry Library"
           >
-            <FlaskConical className="w-3.5 h-3.5 text-amber-400" />
-            <span>Etch Rates</span>
+            <FlaskConical className="w-3 h-3 text-amber-400 shrink-0" />
+            <span className="2xl:hidden">Etch</span>
+            <span className="hidden 2xl:inline">Etch Rates</span>
           </button>
 
           {onOpenToolLibrary && (
             <button
               type="button"
               onClick={onOpenToolLibrary}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-xs font-medium transition-colors"
+              className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
               title="Cleanroom Tool & Equipment Library (linked to mechanisms & sub-mechanisms)"
             >
-              <Wrench className="w-3.5 h-3.5 text-sky-400" />
-              <span>Tool Library</span>
+              <Wrench className="w-3 h-3 text-sky-400 shrink-0" />
+              <span>Tools</span>
             </button>
           )}
 
           <button
             onClick={onOpenMaskLevels}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-xs font-medium transition-colors"
+            className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
             title="Photolithography Mask Levels & Apertures"
           >
-            <Scan className="w-3.5 h-3.5 text-sky-400" />
-            <span>Mask Levels</span>
+            <Scan className="w-3 h-3 text-sky-400 shrink-0" />
+            <span>Masks</span>
           </button>
 
           {onOpenVariables && (
             <button
               onClick={onOpenVariables}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-xs font-medium transition-colors"
+              className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
               title="Design Variables & Parametric Geometries"
             >
-              <Variable className="w-3.5 h-3.5 text-violet-400" />
-              <span>Variables</span>
+              <Variable className="w-3 h-3 text-violet-400 shrink-0" />
+              <span className="2xl:hidden">Vars</span>
+              <span className="hidden 2xl:inline">Variables</span>
               {variableCount > 0 && (
-                <span className="px-1 py-0.2 rounded bg-violet-500/20 text-violet-300 border border-violet-500/40 font-mono text-[10px]">
+                <span className="px-1 rounded bg-violet-500/20 text-violet-300 border border-violet-500/40 font-mono text-[9.5px] leading-tight">
                   {variableCount}
                 </span>
               )}
@@ -486,14 +496,44 @@ export const Header: React.FC<HeaderProps> = ({
           {onOpenVariantManager && (
             <button
               onClick={onOpenVariantManager}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-xs font-medium transition-colors"
+              className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
               title="Centralized Variant Manager: switch, clone, rename, or delete process variants"
             >
-              <GitBranch className="w-3.5 h-3.5 text-violet-400" />
+              <GitBranch className="w-3 h-3 text-violet-400 shrink-0" />
               <span>Variants</span>
               {variantStepCount > 0 && (
-                <span className="px-1 py-0.2 rounded bg-violet-500/20 text-violet-300 border border-violet-500/40 font-mono text-[10px]">
+                <span className="px-1 rounded bg-violet-500/20 text-violet-300 border border-violet-500/40 font-mono text-[9.5px] leading-tight">
                   {variantStepCount}
+                </span>
+              )}
+            </button>
+          )}
+
+          {onOpenPropertiesManager && (
+            <button
+              type="button"
+              onClick={onOpenPropertiesManager}
+              className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-cyan-300 hover:text-cyan-200 border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
+              title="Process Properties Manager — View & edit all substrate, step, and tool parameters in a table"
+            >
+              <Table2 className="w-3 h-3 text-cyan-400 shrink-0" />
+              <span className="2xl:hidden">Props</span>
+              <span className="hidden 2xl:inline">Properties</span>
+            </button>
+          )}
+
+          {onOpenSpecManager && (
+            <button
+              type="button"
+              onClick={onOpenSpecManager}
+              className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-teal-300 hover:text-teal-200 border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
+              title="Process Specification Manager — Define Target, USL, LSL & specification categories"
+            >
+              <Target className="w-3 h-3 text-teal-400 shrink-0" />
+              <span>Specs</span>
+              {specCount > 0 && (
+                <span className="px-1 rounded bg-teal-500/20 text-teal-300 border border-teal-500/40 font-mono text-[9.5px] leading-tight">
+                  {specCount}
                 </span>
               )}
             </button>
@@ -501,39 +541,43 @@ export const Header: React.FC<HeaderProps> = ({
 
           <button
             onClick={onOpenRunSheet}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-xs font-medium transition-colors"
+            className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
+            title="Run Sheet SOP"
           >
-            <FileText className="w-3.5 h-3.5 text-amber-400" />
-            <span>Run Sheet SOP</span>
+            <FileText className="w-3 h-3 text-amber-400 shrink-0" />
+            <span className="2xl:hidden">SOP</span>
+            <span className="hidden 2xl:inline">Run Sheet</span>
           </button>
 
           <button
             onClick={onOpenMultiStepView}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 text-white text-xs font-semibold shadow-md transition-all"
+            className="flex items-center gap-1 px-2 py-1 rounded-md bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 text-white text-[11px] font-semibold shadow-sm whitespace-nowrap transition-all"
+            title="Process Figure Flowchart"
           >
-            <LayoutGrid className="w-3.5 h-3.5" />
-            <span>Process Figure</span>
+            <LayoutGrid className="w-3 h-3 shrink-0" />
+            <span className="2xl:hidden">Figure</span>
+            <span className="hidden 2xl:inline">Process Figure</span>
           </button>
 
           {onOpenBatchExport && (
             <button
               type="button"
               onClick={onOpenBatchExport}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 hover:text-sky-200 border border-slate-700 text-xs font-medium transition-colors"
+              className="flex items-center gap-1 p-1 2xl:px-1.5 2xl:py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-sky-300 hover:text-sky-200 border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
               title="Batch Export All Step Cross-Sections (SVG / PNG)"
             >
-              <Files className="w-3.5 h-3.5 text-sky-400" />
-              <span className="hidden 2xl:inline">Batch Export</span>
+              <Files className="w-3 h-3 text-sky-400 shrink-0" />
+              <span className="hidden 2xl:inline">Batch</span>
             </button>
           )}
 
           {/* JSON Import / Export */}
-          <div className="flex items-center gap-1 ml-1 bg-slate-800 p-0.5 rounded-lg border border-slate-700">
+          <div className="flex items-center gap-0.5 bg-slate-800 p-0.5 rounded-md border border-slate-700">
             <label
               className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-700 cursor-pointer transition-colors"
               title="Import Recipe JSON"
             >
-              <Upload className="w-3.5 h-3.5" />
+              <Upload className="w-3 h-3" />
               <input
                 type="file"
                 accept=".json"
@@ -546,17 +590,16 @@ export const Header: React.FC<HeaderProps> = ({
               className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-700 transition-colors"
               title="Export Recipe JSON"
             >
-              <Download className="w-3.5 h-3.5" />
+              <Download className="w-3 h-3" />
             </button>
             {onExportCsv && (
               <button
                 type="button"
                 onClick={onExportCsv}
-                className="flex items-center gap-1 px-1.5 py-1 rounded text-emerald-300 hover:text-emerald-200 hover:bg-slate-700 transition-colors text-[11px] font-medium"
+                className="flex items-center gap-0.5 p-1 rounded text-emerald-300 hover:text-emerald-200 hover:bg-slate-700 transition-colors text-[10.5px] font-medium"
                 title="Export Process Flow CSV (for MES / Excel / PLM)"
               >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="hidden 2xl:inline">CSV</span>
+                <FileSpreadsheet className="w-3 h-3 text-emerald-400" />
               </button>
             )}
           </div>
@@ -566,7 +609,7 @@ export const Header: React.FC<HeaderProps> = ({
               type="button"
               onClick={onToggleFullScreen}
               aria-pressed={isFullScreen}
-              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+              className={`flex items-center gap-1 p-1 rounded-md border text-[11px] font-medium transition-colors ${
                 isFullScreen
                   ? 'bg-sky-600/25 border-sky-500/60 text-sky-200 shadow-sm'
                   : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-white'
@@ -574,13 +617,10 @@ export const Header: React.FC<HeaderProps> = ({
               title={isFullScreen ? 'Exit Full Screen Display Mode' : 'Full Screen Display Mode'}
             >
               {isFullScreen ? (
-                <Minimize className="w-3.5 h-3.5" />
+                <Minimize className="w-3 h-3" />
               ) : (
-                <Maximize className="w-3.5 h-3.5" />
+                <Maximize className="w-3 h-3" />
               )}
-              <span className="hidden 2xl:inline">
-                {isFullScreen ? 'Exit Full' : 'Full Screen'}
-              </span>
             </button>
           )}
         </div>
@@ -591,7 +631,7 @@ export const Header: React.FC<HeaderProps> = ({
             type="button"
             onClick={onToggleFullScreen}
             aria-pressed={isFullScreen}
-            className={`xl:hidden p-1.5 rounded-lg border text-xs transition-colors ${
+            className={`xl:hidden p-1 rounded-md border text-xs transition-colors ${
               isFullScreen
                 ? 'bg-sky-600/25 border-sky-500/60 text-sky-200'
                 : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-white'
@@ -599,9 +639,9 @@ export const Header: React.FC<HeaderProps> = ({
             title={isFullScreen ? 'Exit Full Screen Display Mode' : 'Full Screen Display Mode'}
           >
             {isFullScreen ? (
-              <Minimize className="w-4 h-4" />
+              <Minimize className="w-3.5 h-3.5" />
             ) : (
-              <Maximize className="w-4 h-4" />
+              <Maximize className="w-3.5 h-3.5" />
             )}
           </button>
         )}
@@ -730,6 +770,39 @@ export const Header: React.FC<HeaderProps> = ({
                   {variantStepCount > 0 && (
                     <span className="px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 border border-violet-500/40 font-mono text-[10px]">
                       {variantStepCount}
+                    </span>
+                  )}
+                </button>
+              )}
+              {onOpenPropertiesManager && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenPropertiesManager();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-cyan-300 hover:bg-slate-800"
+                >
+                  <Table2 className="w-4 h-4 text-cyan-400" />
+                  <span>Process Properties Table</span>
+                </button>
+              )}
+              {onOpenSpecManager && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenSpecManager();
+                  }}
+                  className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 text-left text-teal-300 hover:bg-slate-800"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Target className="w-4 h-4 text-teal-400" />
+                    <span>Process Specifications</span>
+                  </span>
+                  {specCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-teal-500/20 text-teal-300 border border-teal-500/40 font-mono text-[10px]">
+                      {specCount}
                     </span>
                   )}
                 </button>

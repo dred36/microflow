@@ -42,6 +42,7 @@ import {
   Copy,
   Check,
   X,
+  List,
 } from 'lucide-react';
 
 interface MultiStepFlowViewProps {
@@ -93,6 +94,11 @@ interface FlowchartStage {
   activeVariantName?: string;
   totalVariantCount: number;
   altVariants: FlowchartVariantNode[];
+  blockStepLines?: {
+    text: string;
+    kind: 'header' | 'step' | 'spec' | 'note';
+  }[];
+  extraDescH: number;
 }
 
 interface PlacedNode {
@@ -131,6 +137,43 @@ const CARD_HEADER_H = 56;
 const PAD_X = 22;
 const PAD_Y = 20;
 const BASE_AVAIL_POLY_H = BASE_CARD_H - PAD_Y - CARD_HEADER_H; // 114
+
+function wrapSvgTextLines(text: string, maxChars: number): string[] {
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return [];
+  const words = cleaned.split(' ');
+  const lines: string[] = [];
+  let current = '';
+  for (const word of words) {
+    if (!current) {
+      if (word.length <= maxChars) {
+        current = word;
+      } else {
+        for (let i = 0; i < word.length; i += maxChars) {
+          const slice = word.slice(i, i + maxChars);
+          if (i + maxChars < word.length) lines.push(slice);
+          else current = slice;
+        }
+      }
+    } else if (current.length + 1 + word.length <= maxChars) {
+      current = `${current} ${word}`;
+    } else {
+      lines.push(current);
+      if (word.length <= maxChars) {
+        current = word;
+      } else {
+        current = '';
+        for (let i = 0; i < word.length; i += maxChars) {
+          const slice = word.slice(i, i + maxChars);
+          if (i + maxChars < word.length) lines.push(slice);
+          else current = slice;
+        }
+      }
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
 
 const STEP_ACCENT_COLORS: Record<string, string> = {
   substrate: '#10b981',
@@ -175,6 +218,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
   const [includeSubstrateFrame, setIncludeSubstrateFrame] = useState<boolean>(true);
   const [milestonesOnly, setMilestonesOnly] = useState<boolean>(false);
   const [blockLastStepOnly, setBlockLastStepOnly] = useState<boolean>(false);
+  const [includeBlockStepsDesc, setIncludeBlockStepsDesc] = useState<boolean>(false);
   const [renderMode, setRenderMode] = useState<'hatch' | 'solid'>('hatch');
   const [showOutlines, setShowOutlines] = useState<boolean>(true);
 
@@ -259,6 +303,75 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
     return `(${idx + 1})`;
   };
 
+  const formatStepSubtitle = useCallback(
+    (
+      step: ProcessStep,
+      customSubtitle?: string,
+      reticleName?: string
+    ): string => {
+      if (customSubtitle) return customSubtitle;
+      const sidePrefix =
+        step.side === 'back' ? '[Backside] ' : step.side === 'both' ? '[Both Sides] ' : '';
+
+      if (step.type === 'deposition') {
+        return `${sidePrefix}${step.deposition?.method || 'CVD'} · ${formatThickness(
+          step.deposition?.thickness || step.thickness || 200,
+          thicknessUnit
+        )}`;
+      }
+      if (step.type === 'lithography') {
+        const coatLabel =
+          step.lithography?.coatMethod === 'dry-film'
+            ? 'Dry Film Litho'
+            : step.lithography?.coatMethod === 'lor-bilayer'
+            ? `LOR Bilayer (${formatThickness(step.lithography?.lorUndercut ?? 350, thicknessUnit)} UC)`
+            : 'Photolithography';
+        return `${sidePrefix}${coatLabel} · ${step.lithography?.polarity} resist · ${
+          step.lithography?.maskField === 'light-field' ? 'light-field' : 'dark-field'
+        }${reticleName ? ` · ${reticleName}` : ''}`;
+      }
+      if (step.type === 'etch') {
+        return `${sidePrefix}Etch: ${step.etch?.etchType?.toUpperCase()} · depth ${formatThickness(
+          step.etch?.depth || step.thickness || 200,
+          thicknessUnit
+        )}${
+          step.etch?.ardeEnabled &&
+          ['rie', 'drie-bosch', 'ion-beam', 'ashing'].includes(step.etch?.etchType || 'rie')
+            ? ' · ARDE'
+            : ''
+        }`;
+      }
+      if (step.type === 'strip') {
+        return `${sidePrefix}${step.strip?.stripType} · ${step.strip?.solvent || 'solvent'}`;
+      }
+      if (step.type === 'liftoff') return `${sidePrefix}Metal Lift-off`;
+      if (step.type === 'cmp') return `${sidePrefix}Grind / Polish / Planarize`;
+      if (step.type === 'bonding') {
+        return `${sidePrefix}Wafer Bonding (${step.bonding?.bondingMethod || 'fusion'}) · ${
+          step.bonding?.sourceType === 'imported-flow'
+            ? step.bonding?.importedFlowTitle || 'Imported Wafer'
+            : 'Custom Substrate'
+        }`;
+      }
+      if (step.type === 'dicing') {
+        return `${sidePrefix}Dicing (${step.dicing?.method || 'blade'}) · ${
+          step.dicing?.streets?.length || 1
+        } cut${(step.dicing?.streets?.length || 1) === 1 ? '' : 's'} · kerf ${formatThickness(
+          step.dicing?.kerfWidth || 400,
+          thicknessUnit
+        )}`;
+      }
+      if (step.type === 'tape-frame') {
+        return `${sidePrefix}Tape & Frame (${
+          step.tapeFrame?.action === 'demount' ? 'UV Demount' : 'Mount'
+        })`;
+      }
+      if (step.type === 'anneal') return `${sidePrefix}Thermal Anneal`;
+      return `${sidePrefix}${step.type}`;
+    },
+    [thicknessUnit]
+  );
+
   // Build ordered flowchart stages along with any alternative variant branch simulations
   const stages: FlowchartStage[] = useMemo(() => {
     const list: FlowchartStage[] = [];
@@ -295,6 +408,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
         customSubtitle: `Pre-fab Stack: ${subDesc}`,
         totalVariantCount: 0,
         altVariants: [],
+        extraDescH: 0,
       });
     }
 
@@ -348,6 +462,50 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
         });
       }
 
+      let blockStepLines: FlowchartStage['blockStepLines'] = undefined;
+      let extraDescH = 0;
+      if (blockLastStepOnly && hasBlocks && includeBlockStepsDesc && block) {
+        const blockEntries = enabledStepsWithIndices.filter(
+          (item) => item.step.blockId === block.id
+        );
+        if (blockEntries.length > 0) {
+          const lines: NonNullable<FlowchartStage['blockStepLines']> = [
+            {
+              text: `BLOCK STEPS (${blockEntries.length}):`,
+              kind: 'header',
+            },
+          ];
+          blockEntries.forEach(({ step: bStep, stepIndex: bIdx }) => {
+            const bMaskId = bStep.lithography?.maskId;
+            const bMask = bMaskId
+              ? flow.masks?.find((m) => m.id === bMaskId)
+              : undefined;
+            const bReticle = bMask ? `${bMask.layerCode} ${bMask.name}` : undefined;
+            const specText = formatStepSubtitle(bStep, undefined, bReticle);
+            const titleLine = `${bIdx + 1}. ${bStep.title}`;
+            const combinedOneLine = `${titleLine} · ${specText}`;
+            if (combinedOneLine.length <= 66) {
+              lines.push({ text: combinedOneLine, kind: 'step' });
+            } else {
+              wrapSvgTextLines(titleLine, 66).forEach((ln) =>
+                lines.push({ text: ln, kind: 'step' })
+              );
+              wrapSvgTextLines(`   ${specText}`, 68).forEach((ln) =>
+                lines.push({ text: ln, kind: 'spec' })
+              );
+            }
+            const noteText = bStep.notes?.trim();
+            if (noteText) {
+              wrapSvgTextLines(`   Note: ${noteText}`, 68).forEach((ln) =>
+                lines.push({ text: ln, kind: 'note' })
+              );
+            }
+          });
+          blockStepLines = lines;
+          extraDescH = 14 + lines.length * 12 + 8;
+        }
+      }
+
       list.push({
         key: step.id,
         kind: 'step',
@@ -364,6 +522,8 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
         activeVariantName: activeVar?.name,
         totalVariantCount: step.variants?.length || 0,
         altVariants,
+        blockStepLines,
+        extraDescH,
       });
     });
 
@@ -376,8 +536,10 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
     hasBookmarkedSteps,
     blockLastStepOnly,
     hasBlocks,
+    includeBlockStepsDesc,
     lastStepIndexByBlockId,
     thicknessUnit,
+    formatStepSubtitle,
     showVariants,
   ]);
 
@@ -579,6 +741,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
       const REJOIN_FOOTER_GAP = 26;
 
       const stageYs: number[] = [];
+      const stageHeights = stages.map((st) => cardH + st.extraDescH);
       let curY = MARGIN_Y;
 
       for (let i = 0; i < stages.length; i++) {
@@ -592,7 +755,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
           curY += 42; // extra top clearance if step 0 has a branch diamond above it
         }
         stageYs.push(curY);
-        curY += cardH;
+        curY += stageHeights[i];
       }
 
       const lastHasVars = stages[stages.length - 1].altVariants.length > 0;
@@ -606,6 +769,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
 
       stages.forEach((st, i) => {
         const y = stageYs[i];
+        const nodeH = stageHeights[i];
         nodes.push({ x: trunkX, y, stageIdx: i, variantIdx: -1 });
 
         st.altVariants.forEach((_, vIdx) => {
@@ -614,8 +778,11 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
         });
 
         // Incoming connector + optional branch diamond
-        const prevBottomY = i > 0 ? stageYs[i - 1] + cardH : y - 34;
-        const prevRejoinY = i > 0 && stages[i - 1].altVariants.length > 0 ? stageYs[i - 1] + cardH + 18 : prevBottomY;
+        const prevBottomY = i > 0 ? stageYs[i - 1] + stageHeights[i - 1] : y - 34;
+        const prevRejoinY =
+          i > 0 && stages[i - 1].altVariants.length > 0
+            ? stageYs[i - 1] + stageHeights[i - 1] + 18
+            : prevBottomY;
 
         if (st.altVariants.length > 0) {
           const diamondCy = y - 32;
@@ -652,7 +819,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
               kind: 'branch',
             });
 
-            const rejoinY = y + cardH + 18;
+            const rejoinY = y + nodeH + 18;
             connectors.push({
               id: `conn_rj_${i}_${vIdx}`,
               d: `M ${altCenterX} ${y + cardH} L ${altCenterX} ${rejoinY} L ${trunkCenterX + 6} ${rejoinY}`,
@@ -678,7 +845,8 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
         width: END_W,
         height: END_H,
       };
-      const lastBottomY = stageYs[stages.length - 1] + cardH;
+      const lastBottomY =
+        stageYs[stages.length - 1] + stageHeights[stages.length - 1];
       connectors.push({
         id: 'conn_end',
         d: `M ${trunkCenterX} ${lastBottomY} L ${trunkCenterX} ${afterLastY - 4}`,
@@ -704,7 +872,9 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
           const topPad = stages[runStart].altVariants.length > 0 ? 52 : 24;
           const boxY = stageYs[runStart] - topPad;
           const boxBot =
-            stageYs[runEnd] + cardH + (stages[runEnd].altVariants.length > 0 ? 24 : 12);
+            stageYs[runEnd] +
+            stageHeights[runEnd] +
+            (stages[runEnd].altVariants.length > 0 ? 24 : 12);
           blockBoxes.push({
             id: `blk_${prevBlockId}_${runStart}`,
             name: bStage.blockName || 'Process Module',
@@ -724,6 +894,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
       const REJOIN_COL_GAP = 24;
 
       const stageXs: number[] = [];
+      const stageHeights = stages.map((st) => cardH + st.extraDescH);
       let curX = MARGIN_X;
 
       for (let i = 0; i < stages.length; i++) {
@@ -744,22 +915,27 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
       const END_W = 190;
       const END_H = 38;
 
-      const maxRows = Math.max(1, ...stages.map((s) => 1 + s.altVariants.length));
+      const colTotalHeights = stages.map(
+        (s, i) =>
+          stageHeights[i] +
+          (s.altVariants.length > 0
+            ? s.altVariants.length * (cardH + ROW_GAP)
+            : 0)
+      );
+      const maxColTotalH = Math.max(cardH, ...colTotalHeights);
       const trunkY = MARGIN_Y + 12;
       const trunkCenterY = trunkY + cardH / 2;
 
       contentWidth = endX + END_W + MARGIN_X;
-      contentHeight = Math.max(
-        300,
-        trunkY + maxRows * cardH + (maxRows - 1) * ROW_GAP + 32
-      );
+      contentHeight = Math.max(300, trunkY + maxColTotalH + 32);
 
       stages.forEach((st, i) => {
         const x = stageXs[i];
+        const nodeH = stageHeights[i];
         nodes.push({ x, y: trunkY, stageIdx: i, variantIdx: -1 });
 
         st.altVariants.forEach((_, vIdx) => {
-          const vy = trunkY + (vIdx + 1) * (cardH + ROW_GAP);
+          const vy = trunkY + nodeH + ROW_GAP + vIdx * (cardH + ROW_GAP);
           nodes.push({ x, y: vy, stageIdx: i, variantIdx: vIdx });
         });
 
@@ -793,7 +969,8 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
           });
 
           st.altVariants.forEach((_, vIdx) => {
-            const altCenterY = trunkY + (vIdx + 1) * (cardH + ROW_GAP) + cardH / 2;
+            const altCenterY =
+              trunkY + nodeH + ROW_GAP + vIdx * (cardH + ROW_GAP) + cardH / 2;
             connectors.push({
               id: `conn_h_br_${i}_${vIdx}`,
               d: `M ${diamondCx} ${diamondBot} L ${diamondCx} ${altCenterY} L ${x - 4} ${altCenterY}`,
@@ -840,9 +1017,9 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
         if (runStart >= 0 && prevBlockId) {
           const runEnd = i - 1;
           const bStage = stages[runStart];
-          const maxSpanRows = Math.max(
-            1,
-            ...stages.slice(runStart, runEnd + 1).map((s) => 1 + s.altVariants.length)
+          const maxSpanH = Math.max(
+            cardH,
+            ...colTotalHeights.slice(runStart, runEnd + 1)
           );
           const leftPad = stages[runStart].altVariants.length > 0 ? 54 : 18;
           const boxX = stageXs[runStart] - leftPad;
@@ -855,7 +1032,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
             x: boxX,
             y: trunkY - 26,
             width: boxRight - boxX,
-            height: maxSpanRows * cardH + (maxSpanRows - 1) * ROW_GAP + 42,
+            height: maxSpanH + 42,
           });
         }
         runStart = curBlockId ? i : -1;
@@ -864,8 +1041,15 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
       // Serpentine Flowchart (2-Col or 3-Col Snake)
       const cols = flowMode === 'snake-2' ? 2 : 3;
       const COL_GAP = 54;
-      const ROW_GAP = 46;
+      const ROW_GAP = 54;
       const VAR_STACK_GAP = 24;
+
+      const stageHeights = stages.map((st) => cardH + st.extraDescH);
+      const stageStackHeights = stages.map(
+        (st, i) =>
+          stageHeights[i] +
+          st.altVariants.length * (cardH + VAR_STACK_GAP)
+      );
 
       const totalRows = Math.ceil(stages.length / cols);
       const rowYs: number[] = [];
@@ -875,13 +1059,13 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
         rowYs.push(curY);
         const startIdx = r * cols;
         const endIdx = Math.min(stages.length, startIdx + cols);
-        let maxStackInRow = 1;
+        let maxStackHInRow = cardH;
         for (let idx = startIdx; idx < endIdx; idx++) {
-          const stackCount = 1 + stages[idx].altVariants.length;
-          if (stackCount > maxStackInRow) maxStackInRow = stackCount;
+          if (stageStackHeights[idx] > maxStackHInRow) {
+            maxStackHInRow = stageStackHeights[idx];
+          }
         }
-        const rowH = maxStackInRow * cardH + (maxStackInRow - 1) * VAR_STACK_GAP;
-        curY += rowH + ROW_GAP;
+        curY += maxStackHInRow + ROW_GAP;
       }
 
       contentWidth = Math.max(760, MARGIN_X * 2 + cols * CARD_W + (cols - 1) * COL_GAP);
@@ -894,6 +1078,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
         const col = row % 2 === 0 ? posInRow : cols - 1 - posInRow;
         const x = MARGIN_X + col * (CARD_W + COL_GAP);
         const y = rowYs[row];
+        const nodeH = stageHeights[idx];
         stageCoords.push({ x, y, row, col });
 
         nodes.push({ x, y, stageIdx: idx, variantIdx: -1 });
@@ -902,7 +1087,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
           const railX = x - 14;
           const branchAnchorY = y + cardH / 2;
           st.altVariants.forEach((_, vIdx) => {
-            const vy = y + (vIdx + 1) * (cardH + VAR_STACK_GAP);
+            const vy = y + nodeH + VAR_STACK_GAP + vIdx * (cardH + VAR_STACK_GAP);
             nodes.push({ x, y: vy, stageIdx: idx, variantIdx: vIdx });
             connectors.push({
               id: `conn_snk_br_${idx}_${vIdx}`,
@@ -938,7 +1123,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
             const prevAltCount = stages[idx - 1].altVariants.length;
             if (prevAltCount === 0) {
               const px = prev.x + CARD_W / 2;
-              const py = prev.y + cardH;
+              const py = prev.y + stageHeights[idx - 1];
               connectors.push({
                 id: `conn_snk_${idx}`,
                 d: `M ${px} ${py} L ${x + CARD_W / 2} ${y - 4}`,
@@ -958,6 +1143,63 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
         }
       });
 
+      // Group consecutive steps sharing blockId, splitting cleanly per row when a module wraps across columns/rows
+      let runStart = -1;
+      for (let i = 0; i <= stages.length; i++) {
+        const curBlockId = i < stages.length ? stages[i].blockId : undefined;
+        const prevBlockId = runStart >= 0 ? stages[runStart].blockId : undefined;
+        if (curBlockId && curBlockId === prevBlockId) {
+          continue;
+        }
+        if (runStart >= 0 && prevBlockId) {
+          const runEnd = i - 1;
+          const bStage = stages[runStart];
+          const baseName = bStage.blockName || 'Process Module';
+          const blockColor = bStage.blockColor || '#6366f1';
+
+          let segStart = runStart;
+          let segmentIndex = 0;
+          for (let k = runStart + 1; k <= runEnd + 1; k++) {
+            const sameRow =
+              k <= runEnd && stageCoords[k].row === stageCoords[segStart].row;
+            if (sameRow) continue;
+
+            const segEnd = k - 1;
+            const segRow = stageCoords[segStart].row;
+            const segSlice = stages.slice(segStart, segEnd + 1);
+            const segCoords = stageCoords.slice(segStart, segEnd + 1);
+            const minCol = Math.min(...segCoords.map((c) => c.col));
+            const maxCol = Math.max(...segCoords.map((c) => c.col));
+            const hasVarsInSeg = segSlice.some((s) => s.altVariants.length > 0);
+            const maxStackHInSeg = Math.max(
+              cardH,
+              ...stageStackHeights.slice(segStart, segEnd + 1)
+            );
+            const leftPad = hasVarsInSeg ? 22 : 12;
+            const rightPad = 12;
+            const boxX = MARGIN_X + minCol * (CARD_W + COL_GAP) - leftPad;
+            const boxRight =
+              MARGIN_X + maxCol * (CARD_W + COL_GAP) + CARD_W + rightPad;
+            const boxY = rowYs[segRow] - 20;
+            const boxBot = rowYs[segRow] + maxStackHInSeg + 12;
+
+            blockBoxes.push({
+              id: `blk_snk_${prevBlockId}_${runStart}_${segmentIndex}`,
+              name: segmentIndex === 0 ? baseName : `${baseName} (cont.)`,
+              color: blockColor,
+              x: boxX,
+              y: boxY,
+              width: boxRight - boxX,
+              height: boxBot - boxY,
+            });
+
+            segStart = k;
+            segmentIndex += 1;
+          }
+        }
+        runStart = curBlockId ? i : -1;
+      }
+
       const END_W = 240;
       const END_H = 30;
       const lastCoord = stageCoords[stageCoords.length - 1];
@@ -969,9 +1211,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
         height: END_H,
       };
       const lastStackBottom =
-        lastCoord.y +
-        (1 + stages[stages.length - 1].altVariants.length) * cardH +
-        stages[stages.length - 1].altVariants.length * VAR_STACK_GAP;
+        lastCoord.y + stageStackHeights[stages.length - 1];
       connectors.push({
         id: 'conn_snk_end',
         d: `M ${lastCoord.x + CARD_W / 2} ${lastStackBottom} L ${lastCoord.x + CARD_W / 2} ${lastBottom - 4}`,
@@ -990,6 +1230,12 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
       contentHeight,
     };
   }, [stages, flowMode, cardH]);
+
+  const uniqueCardHeights = useMemo(() => {
+    const set = new Set<number>([cardH]);
+    stages.forEach((st) => set.add(cardH + st.extraDescH));
+    return Array.from(set);
+  }, [cardH, stages]);
 
   // Wrapped Materials Legend computation
   const legendLayout = useMemo(() => {
@@ -1011,72 +1257,6 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
 
   const masterSvgWidth = layoutGeometry.contentWidth;
   const masterSvgHeight = layoutGeometry.contentHeight + legendLayout.height;
-
-  const formatStepSubtitle = (
-    step: ProcessStep,
-    customSubtitle?: string,
-    reticleName?: string
-  ): string => {
-    if (customSubtitle) return customSubtitle;
-    const sidePrefix =
-      step.side === 'back' ? '[Backside] ' : step.side === 'both' ? '[Both Sides] ' : '';
-
-    if (step.type === 'deposition') {
-      return `${sidePrefix}${step.deposition?.method || 'CVD'} · ${formatThickness(
-        step.deposition?.thickness || step.thickness || 200,
-        thicknessUnit
-      )}`;
-    }
-    if (step.type === 'lithography') {
-      const coatLabel =
-        step.lithography?.coatMethod === 'dry-film'
-          ? 'Dry Film Litho'
-          : step.lithography?.coatMethod === 'lor-bilayer'
-          ? `LOR Bilayer (${formatThickness(step.lithography?.lorUndercut ?? 350, thicknessUnit)} UC)`
-          : 'Photolithography';
-      return `${sidePrefix}${coatLabel} · ${step.lithography?.polarity} resist · ${
-        step.lithography?.maskField === 'light-field' ? 'light-field' : 'dark-field'
-      }${reticleName ? ` · ${reticleName}` : ''}`;
-    }
-    if (step.type === 'etch') {
-      return `${sidePrefix}Etch: ${step.etch?.etchType?.toUpperCase()} · depth ${formatThickness(
-        step.etch?.depth || step.thickness || 200,
-        thicknessUnit
-      )}${
-        step.etch?.ardeEnabled &&
-        ['rie', 'drie-bosch', 'ion-beam', 'ashing'].includes(step.etch?.etchType || 'rie')
-          ? ' · ARDE'
-          : ''
-      }`;
-    }
-    if (step.type === 'strip') {
-      return `${sidePrefix}${step.strip?.stripType} · ${step.strip?.solvent || 'solvent'}`;
-    }
-    if (step.type === 'liftoff') return `${sidePrefix}Metal Lift-off`;
-    if (step.type === 'cmp') return `${sidePrefix}Grind / Polish / Planarize`;
-    if (step.type === 'bonding') {
-      return `${sidePrefix}Wafer Bonding (${step.bonding?.bondingMethod || 'fusion'}) · ${
-        step.bonding?.sourceType === 'imported-flow'
-          ? step.bonding?.importedFlowTitle || 'Imported Wafer'
-          : 'Custom Substrate'
-      }`;
-    }
-    if (step.type === 'dicing') {
-      return `${sidePrefix}Dicing (${step.dicing?.method || 'blade'}) · ${
-        step.dicing?.streets?.length || 1
-      } cut${(step.dicing?.streets?.length || 1) === 1 ? '' : 's'} · kerf ${formatThickness(
-        step.dicing?.kerfWidth || 400,
-        thicknessUnit
-      )}`;
-    }
-    if (step.type === 'tape-frame') {
-      return `${sidePrefix}Tape & Frame (${
-        step.tapeFrame?.action === 'demount' ? 'UV Demount' : 'Mount'
-      })`;
-    }
-    if (step.type === 'anneal') return `${sidePrefix}Thermal Anneal`;
-    return `${sidePrefix}${step.type}`;
-  };
 
   const handleActivateVariantFromChart = (stage: FlowchartStage, variantId: string) => {
     if (!onUpdateFlow || stage.flowStepIndex < 0) {
@@ -1329,6 +1509,27 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
               <Boxes className="w-3.5 h-3.5" />
               <span className="hidden md:inline">Block End</span>
             </button>
+
+            {hasBlocks && blockLastStepOnly && (
+              <button
+                type="button"
+                onClick={() => setIncludeBlockStepsDesc((prev) => !prev)}
+                aria-pressed={includeBlockStepsDesc}
+                className={`flex items-center gap-1 px-2 h-full font-medium transition-colors ${
+                  includeBlockStepsDesc
+                    ? 'bg-indigo-500/30 text-indigo-100'
+                    : 'text-slate-400 hover:text-indigo-200 hover:bg-slate-700/50'
+                }`}
+                title={
+                  includeBlockStepsDesc
+                    ? 'Showing descriptions of all steps within each block card (click to hide)'
+                    : 'Include descriptions of all process steps within each block when Block End is selected'
+                }
+              >
+                <List className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Block Steps</span>
+              </button>
+            )}
 
             {hasBookmarkedSteps && (
               <button
@@ -1724,9 +1925,11 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
               >
                 <path d="M 0 1 L 6 3.5 L 0 6 Z" fill={rejoinStrokeColor} />
               </marker>
-              <clipPath id="fc-card-clip">
-                <rect x="0" y="0" width={CARD_W} height={cardH} rx="10" />
-              </clipPath>
+              {uniqueCardHeights.map((h) => (
+                <clipPath key={`fc-clip-${h}`} id={`fc-card-clip-${h}`}>
+                  <rect x="0" y="0" width={CARD_W} height={h} rx="10" />
+                </clipPath>
+              ))}
             </defs>
 
             {/* Layer 1: Process Module / Block Swimlane Containers */}
@@ -1998,6 +2201,9 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                 renderReticle
               );
 
+              const nodeH = isAltVariant ? cardH : cardH + stage.extraDescH;
+              const blockStepLines = !isAltVariant ? stage.blockStepLines : undefined;
+
               return (
                 <g
                   key={
@@ -2019,7 +2225,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                   {/* Card Outer Shell */}
                   <rect
                     width={CARD_W}
-                    height={cardH}
+                    height={nodeH}
                     rx="10"
                     fill={cardBg}
                     stroke={cardBorder}
@@ -2028,8 +2234,8 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                   />
 
                   {/* Left Accent Strip */}
-                  <g clipPath="url(#fc-card-clip)">
-                    <rect x="0" y="0" width="5" height={cardH} fill={accentColor} />
+                  <g clipPath={`url(#fc-card-clip-${nodeH})`}>
+                    <rect x="0" y="0" width="5" height={nodeH} fill={accentColor} />
 
                     {/* Top-Right Status / Variant Pill */}
                     <rect
@@ -2147,6 +2353,57 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                       stroke={theme === 'paper' ? '#94a3b8' : '#475569'}
                       strokeWidth="1"
                     />
+
+                    {/* Optional All-Steps-In-Block Description Summary (when Block End + Block Steps enabled) */}
+                    {blockStepLines && blockStepLines.length > 0 && (
+                      <g>
+                        <line
+                          x1={PAD_X - 4}
+                          y1={cardH - 4}
+                          x2={CARD_W - PAD_X + 4}
+                          y2={cardH - 4}
+                          stroke={theme === 'paper' ? '#e2e8f0' : '#1e293b'}
+                          strokeWidth="1"
+                        />
+                        {blockStepLines.map((ln, lIdx) => {
+                          const ly = cardH + 10 + lIdx * 12;
+                          const fill =
+                            ln.kind === 'header'
+                              ? stage.blockColor || accentColor
+                              : ln.kind === 'step'
+                              ? theme === 'paper'
+                                ? '#0f172a'
+                                : '#e2e8f0'
+                              : ln.kind === 'note'
+                              ? theme === 'paper'
+                                ? '#0369a1'
+                                : '#7dd3fc'
+                              : theme === 'paper'
+                              ? '#64748b'
+                              : '#94a3b8';
+                          return (
+                            <text
+                              key={`blk_line_${lIdx}`}
+                              x={PAD_X - 2}
+                              y={ly}
+                              fill={fill}
+                              fontSize={ln.kind === 'header' ? '8.2' : '8.5'}
+                              fontWeight={
+                                ln.kind === 'header'
+                                  ? '700'
+                                  : ln.kind === 'step'
+                                  ? '600'
+                                  : '400'
+                              }
+                              fontStyle={ln.kind === 'note' ? 'italic' : 'normal'}
+                              fontFamily="JetBrains Mono, monospace"
+                            >
+                              {ln.text}
+                            </text>
+                          );
+                        })}
+                      </g>
+                    )}
                   </g>
                 </g>
               );

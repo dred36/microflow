@@ -3,15 +3,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Material, RenderedPolygon } from '../types/microfab';
 import {
   PiecewiseZMode,
   PiecewiseZTransform,
   CustomZZonesConfig,
   formatLocalGain,
+  getMaterialsInZBand,
 } from '../lib/piecewiseZScale';
 import { ThicknessUnit, formatThickness } from '../lib/units';
-import { Plus, Trash2, Sparkles, X } from 'lucide-react';
+import { Plus, Trash2, Sparkles, X, MousePointerClick, SplitSquareVertical } from 'lucide-react';
 
 interface BufferedNumberInputProps {
   value: number;
@@ -86,6 +88,8 @@ const BufferedNumberInput: React.FC<BufferedNumberInputProps> = ({
   );
 };
 
+export type CustomZCanvasTool = 'none' | 'select-zone' | 'insert-break';
+
 interface PiecewiseZPopoverProps {
   mode: PiecewiseZMode;
   onChangeMode: (next: PiecewiseZMode) => void;
@@ -98,6 +102,14 @@ interface PiecewiseZPopoverProps {
   thicknessUnit: ThicknessUnit;
   onSeedCustomFromAuto: () => void;
   onClose: () => void;
+  polygons?: RenderedPolygon[];
+  materials?: Material[];
+  selectedZoneIdx?: number | null;
+  onSelectZone?: (zoneIdx: number | null) => void;
+  hoveredZoneIdx?: number | null;
+  onHoverZone?: (zoneIdx: number | null) => void;
+  canvasToolMode?: CustomZCanvasTool;
+  onChangeCanvasToolMode?: (next: CustomZCanvasTool) => void;
 }
 
 export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
@@ -112,12 +124,29 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
   thicknessUnit,
   onSeedCustomFromAuto,
   onClose,
+  polygons,
+  materials,
+  selectedZoneIdx = null,
+  onSelectZone,
+  hoveredZoneIdx = null,
+  onHoverZone,
+  canvasToolMode = 'none',
+  onChangeCanvasToolMode,
 }) => {
   const { rawMinY, rawMaxY } = zTransform;
   const worldSpan = Math.max(10, rawMaxY - rawMinY);
 
   // Display bands top-to-bottom so top surface films appear at the top
   const bandsTopToBottom = [...zTransform.bands].reverse();
+
+  const materialsByBandId = useMemo(() => {
+    const map = new Map<string, Material[]>();
+    if (!polygons || !materials) return map;
+    for (const band of zTransform.bands) {
+      map.set(band.id, getMaterialsInZBand(polygons, materials, band.yMin, band.yMax));
+    }
+    return map;
+  }, [polygons, materials, zTransform.bands]);
 
   const handleUpdateBreakpointUm = (bpIdx: number, nextUm: number) => {
     const sorted = [...customConfig.breakpointsNm]
@@ -313,35 +342,56 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
               {bandsTopToBottom.map((band) => {
                 const isExpanded = band.localGain > 1.15;
                 const isCompressed = band.localGain < 0.85;
+                const bandMats = materialsByBandId.get(band.id) || [];
                 return (
                   <div
                     key={band.id}
-                    className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800/90 text-[10.5px]"
+                    onMouseEnter={() => onHoverZone?.(band.index)}
+                    onMouseLeave={() => onHoverZone?.(null)}
+                    className="flex flex-col gap-1 px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800/90 hover:border-cyan-500/40 text-[10.5px] transition-colors"
                   >
-                    <div className="min-w-0">
-                      <div className="font-mono text-slate-200 truncate">
-                        {formatThickness(band.worldSpan, thicknessUnit)}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-mono text-slate-200 truncate">
+                          {formatThickness(band.worldSpan, thicknessUnit)}
+                        </div>
+                        <div className="text-[9.5px] font-mono text-slate-500 truncate">
+                          Z: {(band.yMin / 1000).toFixed(2)}–{(band.yMax / 1000).toFixed(2)} µm
+                        </div>
                       </div>
-                      <div className="text-[9.5px] font-mono text-slate-500 truncate">
-                        Z: {(band.yMin / 1000).toFixed(2)}–{(band.yMax / 1000).toFixed(2)} µm
+                      <div className="flex items-center gap-1.5 shrink-0 font-mono">
+                        <span className="text-[10px] text-slate-400">
+                          {Math.round(band.visualPct)}%
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
+                            isExpanded
+                              ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                              : isCompressed
+                              ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                              : 'bg-slate-800 border-slate-700 text-slate-300'
+                          }`}
+                        >
+                          {formatLocalGain(band.localGain)}
+                        </span>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0 font-mono">
-                      <span className="text-[10px] text-slate-400">
-                        {Math.round(band.visualPct)}%
-                      </span>
-                      <span
-                        className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
-                          isExpanded
-                            ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
-                            : isCompressed
-                            ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
-                            : 'bg-slate-800 border-slate-700 text-slate-300'
-                        }`}
-                      >
-                        {formatLocalGain(band.localGain)}
-                      </span>
-                    </div>
+                    {bandMats.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {bandMats.map((mat) => (
+                          <span
+                            key={mat.id}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[9.5px] text-slate-300"
+                          >
+                            <span
+                              className="w-2 h-2 rounded-xs shrink-0"
+                              style={{ backgroundColor: mat.color }}
+                            />
+                            <span className="truncate max-w-[96px]">{mat.name}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -373,20 +423,88 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
       {/* Custom Mode Content */}
       {mode === 'custom' && (
         <div className="space-y-2">
-          <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
+          {onChangeCanvasToolMode && (
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = canvasToolMode === 'select-zone' ? 'none' : 'select-zone';
+                  onChangeCanvasToolMode(next);
+                  if (next !== 'none') onClose();
+                }}
+                aria-pressed={canvasToolMode === 'select-zone'}
+                className={`flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border text-[10.5px] font-medium transition-colors ${
+                  canvasToolMode === 'select-zone'
+                    ? 'bg-cyan-500/20 border-cyan-400/70 text-cyan-200'
+                    : 'bg-slate-950 hover:bg-slate-800 border-slate-700 text-slate-200'
+                }`}
+                title="Click or hover directly on the cross-section canvas to pick & inspect a Z zone"
+              >
+                <MousePointerClick className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <span>Pick Zone on Canvas</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = canvasToolMode === 'insert-break' ? 'none' : 'insert-break';
+                  onChangeCanvasToolMode(next);
+                  if (next !== 'none') onClose();
+                }}
+                aria-pressed={canvasToolMode === 'insert-break'}
+                className={`flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border text-[10.5px] font-medium transition-colors ${
+                  canvasToolMode === 'insert-break'
+                    ? 'bg-sky-500/20 border-sky-400/70 text-sky-200'
+                    : 'bg-slate-950 hover:bg-slate-800 border-slate-700 text-slate-200'
+                }`}
+                title="Click directly on the cross-section canvas to insert a horizontal Z break line"
+              >
+                <SplitSquareVertical className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span>Insert Break Line</span>
+              </button>
+            </div>
+          )}
+
+          <div
+            className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5"
+            onMouseLeave={() => onHoverZone?.(null)}
+          >
             {bandsTopToBottom.map((band, renderIdx) => {
               const zoneIdx = band.index;
               const userGain = band.userGain ?? 1;
               // Breakpoint immediately BELOW this band (between zoneIdx-1 and zoneIdx)
               const lowerBpIdx = zoneIdx - 1;
+              const isSelected = selectedZoneIdx === zoneIdx;
+              const isHovered = hoveredZoneIdx === zoneIdx;
+              const bandMats = materialsByBandId.get(band.id) || [];
               return (
                 <React.Fragment key={band.id}>
-                  <div className="rounded-lg bg-slate-950/85 border border-slate-800 p-2 space-y-1.5">
+                  <div
+                    onMouseEnter={() => onHoverZone?.(zoneIdx)}
+                    onClick={() =>
+                      onSelectZone?.(isSelected ? null : zoneIdx)
+                    }
+                    className={`rounded-lg border p-2 space-y-1.5 transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-cyan-950/35 border-cyan-400/75 shadow-[0_0_0_1px_rgba(34,211,238,0.25)]'
+                        : isHovered
+                        ? 'bg-slate-900 border-sky-500/60'
+                        : 'bg-slate-950/85 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
                     <div className="flex items-center justify-between gap-2 text-[10.5px]">
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex items-center gap-1.5">
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            isSelected
+                              ? 'bg-cyan-400'
+                              : isHovered
+                              ? 'bg-sky-400'
+                              : 'bg-slate-600'
+                          }`}
+                        />
                         <span className="font-semibold text-slate-200">
                           Zone {zoneIdx + 1}
-                        </span>{' '}
+                        </span>
                         <span className="font-mono text-slate-400">
                           ({formatThickness(band.worldSpan, thicknessUnit)})
                         </span>
@@ -395,7 +513,29 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
                         {Math.round(band.visualPct)}% · {formatLocalGain(band.localGain)}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between gap-2">
+
+                    {/* Impacted Materials in this Zone */}
+                    {bandMats.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {bandMats.map((mat) => (
+                          <span
+                            key={mat.id}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900/90 border border-slate-800 text-[9.5px] text-slate-300"
+                          >
+                            <span
+                              className="w-2 h-2 rounded-xs shrink-0"
+                              style={{ backgroundColor: mat.color }}
+                            />
+                            <span className="truncate max-w-[92px]">{mat.name}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div
+                      className="flex items-center justify-between gap-2"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <span className="text-[10px] text-slate-400">Weight (×):</span>
                       <div className="flex items-center gap-1">
                         {[0.1, 1, 10, 50].map((preset) => (

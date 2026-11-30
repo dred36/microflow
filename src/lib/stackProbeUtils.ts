@@ -128,17 +128,20 @@ export function sampleStackAtX(
     }
     totalMaterialThicknessNm += thick;
 
-    // Merge consecutive segments of identical material & step role if touching
+    // Merge consecutive touching segments of the same material (even across different steps)
     const prevEntry = bottomToTop[bottomToTop.length - 1];
     if (
       prevEntry &&
       prevEntry.kind === 'material' &&
       prevEntry.materialId === seg.materialId &&
-      prevEntry.stepId === seg.stepId &&
       Math.abs(seg.yBottom - prevEntry.yTop) <= 1
     ) {
       prevEntry.yTop = seg.yTop;
       prevEntry.thicknessNm = prevEntry.yTop - prevEntry.yBottom;
+      prevEntry.isSubstrate = prevEntry.isSubstrate && isSub;
+      if (prevEntry.stepId !== seg.stepId) {
+        prevEntry.stepId = undefined;
+      }
     } else {
       bottomToTop.push({
         kind: 'material',

@@ -31,8 +31,11 @@ import {
   computePiecewiseZTransform,
   subdividePolygonAtBreakpoints,
   formatLocalGain,
+  getMaterialsInZBand,
+  insertCustomZBreakpoint,
+  collectZLandmarks,
 } from '../lib/piecewiseZScale';
-import { PiecewiseZPopover } from './PiecewiseZPopover';
+import { PiecewiseZPopover, CustomZCanvasTool } from './PiecewiseZPopover';
 import { copySvgElementToClipboard } from '../lib/batchExportUtils';
 import {
   ZoomIn,
@@ -69,7 +72,29 @@ import {
   HelpCircle,
   FileText,
   Scan,
+  MousePointerClick,
+  SplitSquareVertical,
+  Pin,
 } from 'lucide-react';
+
+interface PinnedMeasurement {
+  id: string;
+  p1: { x: number; y: number };
+  p2: { x: number; y: number };
+  labelOffsetPx: { dx: number; dy: number };
+  color: string;
+}
+
+const PINNED_MEASURE_COLORS = [
+  '#f59e0b', // Amber
+  '#38bdf8', // Sky
+  '#34d399', // Emerald
+  '#a78bfa', // Violet
+  '#fb7185', // Rose
+  '#22d3ee', // Cyan
+];
+
+const DEFAULT_MEASURE_LABEL_OFFSET_PX = { dx: 0, dy: -26 };
 
 interface StackProbePoint {
   id: string;
@@ -313,14 +338,32 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
 
   const [showPiecewisePopover, setShowPiecewisePopover] = useState<boolean>(false);
   const piecewiseMenuRef = useRef<HTMLDivElement>(null);
+  const [selectedCustomZoneIdx, setSelectedCustomZoneIdx] = useState<number | null>(null);
+  const [hoveredCustomZoneIdx, setHoveredCustomZoneIdx] = useState<number | null>(null);
+  const [customZTool, setCustomZTool] = useState<CustomZCanvasTool>('none');
+  const [draggingBreakpointIdx, setDraggingBreakpointIdx] = useState<number | null>(null);
+  const [hoveredBreakpointIdx, setHoveredBreakpointIdx] = useState<number | null>(null);
+  const pointerDownClientRef = useRef<{ clientX: number; clientY: number; pointerId: number } | null>(null);
 
   // Measurement caliper tool
   const [measureMode, setMeasureMode] = useState<boolean>(false);
   const [caliperSnap, setCaliperSnap] = useState<boolean>(true);
   const [caliperAngleSnap, setCaliperAngleSnap] = useState<boolean>(true);
+  const [autoPinMeasures, setAutoPinMeasures] = useState<boolean>(false);
   const [shiftKeyDown, setShiftKeyDown] = useState<boolean>(false);
   const [ctrlKeyDown, setCtrlKeyDown] = useState<boolean>(false);
   const [measurePoints, setMeasurePoints] = useState<{ x: number; y: number }[]>([]);
+  const [activeMeasureLabelOffsetPx, setActiveMeasureLabelOffsetPx] = useState<{
+    dx: number;
+    dy: number;
+  }>(DEFAULT_MEASURE_LABEL_OFFSET_PX);
+  const [pinnedMeasurements, setPinnedMeasurements] = useState<PinnedMeasurement[]>([]);
+  const [draggingMeasureLabel, setDraggingMeasureLabel] = useState<{
+    target: 'active' | string;
+    startSvgX: number;
+    startSvgY: number;
+    initialOffsetPx: { dx: number; dy: number };
+  } | null>(null);
 
   // Hovered layer inspector & cursor SVG coordinate
   const [hoveredPolygon, setHoveredPolygon] = useState<RenderedPolygon | null>(null);
@@ -348,6 +391,8 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   } | null>(null);
   const [stackProbes, setStackProbes] = useState<StackProbePoint[]>([]);
   const [draggingProbeId, setDraggingProbeId] = useState<string | null>(null);
+  const [showStackLabelHoverInfo, setShowStackLabelHoverInfo] = useState<boolean>(true);
+  const [hoveredStackProbeId, setHoveredStackProbeId] = useState<string | null>(null);
   const [manualProbeXUm, setManualProbeXUm] = useState<string>('');
   const [stackCopied, setStackCopied] = useState<boolean>(false);
   const stackCopyTimerRef = useRef<number | null>(null);
@@ -880,6 +925,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   useEffect(() => {
     setLockedMetrics(null);
     setStackProbes([]);
+    setHoveredStackProbeId(null);
     if (customZConfigProp === undefined) {
       setInternalCustomZConfig({ breakpointsNm: [], zoneGains: [1] });
     }
@@ -887,6 +933,24 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       setInternalPiecewiseMode((prev) => (prev === 'custom' ? 'auto' : prev));
     }
   }, [flowId, customZConfigProp, piecewiseModeProp]);
+
+  useEffect(() => {
+    if (!showStackLabelHoverInfo || draggingProbeId) {
+      setHoveredStackProbeId(null);
+    }
+  }, [showStackLabelHoverInfo, draggingProbeId]);
+
+  useEffect(() => {
+    if (hoveredStackProbeId && !stackProbes.some((p) => p.id === hoveredStackProbeId)) {
+      setHoveredStackProbeId(null);
+    }
+  }, [hoveredStackProbeId, stackProbes]);
+
+  useEffect(() => {
+    setPinnedMeasurements([]);
+    setMeasurePoints([]);
+    setActiveMeasureLabelOffsetPx(DEFAULT_MEASURE_LABEL_OFFSET_PX);
+  }, [flowId]);
 
   // Clear locked viewport metrics when shared Y or piecewise mode changes (locally or from Process Figure)
   useEffect(() => {
@@ -932,6 +996,145 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     window.addEventListener('pointerdown', handleOutside);
     return () => window.removeEventListener('pointerdown', handleOutside);
   }, [showPiecewisePopover]);
+
+  // Reset custom-zone canvas tools when leaving Custom Z mode and clamp selected zone index
+  useEffect(() => {
+    if (piecewiseMode !== 'custom') {
+      setCustomZTool('none');
+      setSelectedCustomZoneIdx(null);
+      setDraggingBreakpointIdx(null);
+      setHoveredBreakpointIdx(null);
+    }
+  }, [piecewiseMode]);
+
+  useEffect(() => {
+    if (selectedCustomZoneIdx !== null && selectedCustomZoneIdx >= zTransform.bands.length) {
+      setSelectedCustomZoneIdx(zTransform.bands.length > 0 ? zTransform.bands.length - 1 : null);
+    }
+  }, [selectedCustomZoneIdx, zTransform.bands.length]);
+
+  const zLandmarks = useMemo(
+    () => collectZLandmarks(polygons, rawMinY, rawMaxY, waferWidth),
+    [polygons, rawMinY, rawMaxY, waferWidth]
+  );
+
+  const findZoneIndexAtWorldY = useCallback(
+    (worldY: number): number | null => {
+      if (zTransform.bands.length === 0) return null;
+      if (worldY < rawMinY - actualSpan * 0.08 || worldY > rawMaxY + actualSpan * 0.08) {
+        return null;
+      }
+      const clampedY = Math.max(rawMinY, Math.min(rawMaxY, worldY));
+      for (let i = 0; i < zTransform.bands.length; i++) {
+        const b = zTransform.bands[i];
+        if (clampedY <= b.yMax + 1e-6 || i === zTransform.bands.length - 1) {
+          return b.index;
+        }
+      }
+      return null;
+    },
+    [zTransform.bands, rawMinY, rawMaxY, actualSpan]
+  );
+
+  const resolveBreakInsertionTarget = useCallback(
+    (unscaledY: number, disableSnap: boolean) => {
+      const worldPt = toWorld(effectivePaddingX, unscaledY);
+      let yNm = worldPt.y;
+      let snapped = false;
+
+      if (!disableSnap) {
+        const snapThreshPx = 8 / Math.max(0.25, zoom);
+        let bestDistPx = snapThreshPx;
+        for (const lm of zLandmarks) {
+          if (lm <= rawMinY + 5 || lm >= rawMaxY - 5) continue;
+          const lmScreenY = toScreen(0, lm).y;
+          const distPx = Math.abs(unscaledY - lmScreenY);
+          if (distPx < bestDistPx) {
+            bestDistPx = distPx;
+            yNm = lm;
+            snapped = true;
+          }
+        }
+      }
+
+      const valid =
+        yNm >= rawMinY + 5 &&
+        yNm <= rawMaxY - 5 &&
+        !zTransform.breakpoints.some((bp) => Math.abs(bp - yNm) < 5);
+
+      return { yNm, snapped, valid };
+    },
+    [toWorld, toScreen, effectivePaddingX, zoom, zLandmarks, rawMinY, rawMaxY, zTransform.breakpoints]
+  );
+
+  const handleUpdateCustomZoneGain = useCallback(
+    (zoneIdx: number, nextGain: number) => {
+      const safeGain = Math.max(0.001, Math.min(10000, nextGain));
+      const bps = [...customZConfig.breakpointsNm]
+        .filter((y) => Number.isFinite(y) && y > rawMinY + 1 && y < rawMaxY - 1)
+        .sort((a, b) => a - b);
+      const gains =
+        customZConfig.zoneGains.length === bps.length + 1
+          ? [...customZConfig.zoneGains]
+          : new Array(bps.length + 1).fill(1);
+      if (zoneIdx >= 0 && zoneIdx < gains.length) {
+        gains[zoneIdx] = safeGain;
+      }
+      setCustomZConfig({ breakpointsNm: bps, zoneGains: gains });
+      setLockedMetrics(null);
+    },
+    [customZConfig, rawMinY, rawMaxY, setCustomZConfig]
+  );
+
+  const handleRemoveCustomBreakpoint = useCallback(
+    (bpIdx: number) => {
+      const bps = [...customZConfig.breakpointsNm]
+        .filter((y) => Number.isFinite(y) && y > rawMinY + 1 && y < rawMaxY - 1)
+        .sort((a, b) => a - b);
+      if (bpIdx < 0 || bpIdx >= bps.length) return;
+      const gains =
+        customZConfig.zoneGains.length === bps.length + 1
+          ? [...customZConfig.zoneGains]
+          : new Array(bps.length + 1).fill(1);
+      const mergedGain = Math.sqrt(gains[bpIdx] * gains[bpIdx + 1]);
+      bps.splice(bpIdx, 1);
+      gains.splice(bpIdx, 2, Math.round(mergedGain * 1000) / 1000);
+      setCustomZConfig({ breakpointsNm: bps, zoneGains: gains });
+      setSelectedCustomZoneIdx((prev) =>
+        prev === null ? null : Math.min(prev, Math.max(0, bps.length))
+      );
+      setLockedMetrics(null);
+    },
+    [customZConfig, rawMinY, rawMaxY, setCustomZConfig]
+  );
+
+  const handleInsertCustomBreakpointAtY = useCallback(
+    (yNm: number) => {
+      const res = insertCustomZBreakpoint(customZConfig, rawMinY, rawMaxY, yNm);
+      if (!res) return false;
+      setCustomZConfig(res.nextConfig);
+      setSelectedCustomZoneIdx(res.upperZoneIdx);
+      setLockedMetrics(null);
+      return true;
+    },
+    [customZConfig, rawMinY, rawMaxY, setCustomZConfig]
+  );
+
+  const activateCustomZTool = useCallback(
+    (next: CustomZCanvasTool) => {
+      setCustomZTool(next);
+      if (next !== 'none') {
+        setRegionZoomMode(false);
+        setZoomSelection(null);
+        setMeasureMode(false);
+        setStackProbeMode(false);
+        if (pickReleaseMode && onTogglePickReleaseMode) {
+          onTogglePickReleaseMode();
+        }
+      }
+    },
+    [pickReleaseMode, onTogglePickReleaseMode]
+  );
 
   useEffect(() => {
     setLockedMetrics(null);
@@ -1101,6 +1304,10 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
           setMeasurePoints([]);
         } else if (stackProbeMode) {
           setStackProbeMode(false);
+        } else if (customZTool !== 'none') {
+          setCustomZTool('none');
+        } else if (selectedCustomZoneIdx !== null) {
+          setSelectedCustomZoneIdx(null);
         } else if (isCssFullscreen) {
           setIsCssFullscreen(false);
         }
@@ -1118,6 +1325,8 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     regionZoomMode,
     measureMode,
     stackProbeMode,
+    customZTool,
+    selectedCustomZoneIdx,
     isCssFullscreen,
   ]);
 
@@ -1209,6 +1418,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       setMeasureMode(false);
       setMeasurePoints([]);
       setStackProbeMode(false);
+      setCustomZTool('none');
     } else {
       setReleaseDragSelection(null);
       setHoveredGhostPolygon(null);
@@ -1568,6 +1778,123 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     };
   }, [draggingProbeId, clientToSvg, pan.x, pan.y, zoom, toWorld, waferWidth]);
 
+  // Drag custom piecewise Z break lines vertically across layers
+  useEffect(() => {
+    if (draggingBreakpointIdx === null) return;
+    const handleWindowPointerMove = (e: PointerEvent) => {
+      const svgP = clientToSvg(e.clientX, e.clientY);
+      if (!svgP) return;
+      const unscaledY = (svgP.y - pan.y) / zoom;
+      const bps = [...customZConfig.breakpointsNm]
+        .filter((y) => Number.isFinite(y) && y > rawMinY + 1 && y < rawMaxY - 1)
+        .sort((a, b) => a - b);
+      if (draggingBreakpointIdx < 0 || draggingBreakpointIdx >= bps.length) return;
+
+      const minAllowed = (draggingBreakpointIdx === 0 ? rawMinY : bps[draggingBreakpointIdx - 1]) + 5;
+      const maxAllowed = (draggingBreakpointIdx === bps.length - 1 ? rawMaxY : bps[draggingBreakpointIdx + 1]) - 5;
+      if (minAllowed >= maxAllowed) return;
+
+      let nextY = toWorld(effectivePaddingX, unscaledY).y;
+      if (!e.shiftKey) {
+        const snapThreshPx = 7 / Math.max(0.25, zoom);
+        let bestDistPx = snapThreshPx;
+        for (const lm of zLandmarks) {
+          if (lm < minAllowed || lm > maxAllowed) continue;
+          const distPx = Math.abs(unscaledY - toScreen(0, lm).y);
+          if (distPx < bestDistPx) {
+            bestDistPx = distPx;
+            nextY = lm;
+          }
+        }
+      }
+
+      const clampedNm = Math.round(Math.max(minAllowed, Math.min(maxAllowed, nextY)) * 100) / 100;
+      bps[draggingBreakpointIdx] = clampedNm;
+      const gains =
+        customZConfig.zoneGains.length === bps.length + 1
+          ? customZConfig.zoneGains
+          : new Array(bps.length + 1).fill(1);
+      setCustomZConfig({ breakpointsNm: bps, zoneGains: gains });
+    };
+    const handleWindowPointerUp = () => {
+      setDraggingBreakpointIdx(null);
+    };
+    window.addEventListener('pointermove', handleWindowPointerMove);
+    window.addEventListener('pointerup', handleWindowPointerUp);
+    window.addEventListener('pointercancel', handleWindowPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handleWindowPointerMove);
+      window.removeEventListener('pointerup', handleWindowPointerUp);
+      window.removeEventListener('pointercancel', handleWindowPointerUp);
+    };
+  }, [
+    draggingBreakpointIdx,
+    clientToSvg,
+    pan.y,
+    zoom,
+    customZConfig,
+    rawMinY,
+    rawMaxY,
+    toWorld,
+    toScreen,
+    effectivePaddingX,
+    zLandmarks,
+    setCustomZConfig,
+  ]);
+
+  // Drag measurement label around the canvas (active or pinned)
+  useEffect(() => {
+    if (!draggingMeasureLabel) return;
+    const handleWindowPointerMove = (e: PointerEvent) => {
+      const svgP = clientToSvg(e.clientX, e.clientY);
+      if (!svgP) return;
+      const dx =
+        draggingMeasureLabel.initialOffsetPx.dx +
+        (svgP.x - draggingMeasureLabel.startSvgX);
+      const dy =
+        draggingMeasureLabel.initialOffsetPx.dy +
+        (svgP.y - draggingMeasureLabel.startSvgY);
+      if (draggingMeasureLabel.target === 'active') {
+        setActiveMeasureLabelOffsetPx({ dx, dy });
+      } else {
+        const targetId = draggingMeasureLabel.target;
+        setPinnedMeasurements((prev) =>
+          prev.map((m) =>
+            m.id === targetId ? { ...m, labelOffsetPx: { dx, dy } } : m
+          )
+        );
+      }
+    };
+    const handleWindowPointerUp = () => {
+      setDraggingMeasureLabel(null);
+    };
+    window.addEventListener('pointermove', handleWindowPointerMove);
+    window.addEventListener('pointerup', handleWindowPointerUp);
+    window.addEventListener('pointercancel', handleWindowPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handleWindowPointerMove);
+      window.removeEventListener('pointerup', handleWindowPointerUp);
+      window.removeEventListener('pointercancel', handleWindowPointerUp);
+    };
+  }, [draggingMeasureLabel, clientToSvg]);
+
+  const handlePinActiveMeasurement = useCallback(() => {
+    if (measurePoints.length !== 2) return;
+    const [p1, p2] = measurePoints;
+    setPinnedMeasurements((prev) => [
+      ...prev,
+      {
+        id: `meas_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        p1: { ...p1 },
+        p2: { ...p2 },
+        labelOffsetPx: { ...activeMeasureLabelOffsetPx },
+        color: PINNED_MEASURE_COLORS[prev.length % PINNED_MEASURE_COLORS.length],
+      },
+    ]);
+    setMeasurePoints([]);
+    setActiveMeasureLabelOffsetPx(DEFAULT_MEASURE_LABEL_OFFSET_PX);
+  }, [measurePoints, activeMeasureLabelOffsetPx]);
+
   const probedStacks = useMemo(
     () =>
       stackProbes.map((probe, idx) => ({
@@ -1751,9 +2078,27 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
         const finalPt = useAngleLock
           ? constrainCaliperPoint(measurePoints[0], basePt).point
           : basePt;
-        setMeasurePoints([measurePoints[0], finalPt]);
+        if (autoPinMeasures) {
+          setPinnedMeasurements((prev) => [
+            ...prev,
+            {
+              id: `meas_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              p1: { ...measurePoints[0] },
+              p2: { ...finalPt },
+              labelOffsetPx: { ...DEFAULT_MEASURE_LABEL_OFFSET_PX },
+              color:
+                PINNED_MEASURE_COLORS[prev.length % PINNED_MEASURE_COLORS.length],
+            },
+          ]);
+          setMeasurePoints([]);
+          setActiveMeasureLabelOffsetPx(DEFAULT_MEASURE_LABEL_OFFSET_PX);
+        } else {
+          setMeasurePoints([measurePoints[0], finalPt]);
+          setActiveMeasureLabelOffsetPx(DEFAULT_MEASURE_LABEL_OFFSET_PX);
+        }
       } else {
         setMeasurePoints([basePt]);
+        setActiveMeasureLabelOffsetPx(DEFAULT_MEASURE_LABEL_OFFSET_PX);
       }
       return;
     }
@@ -1776,6 +2121,54 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       setDraggingProbeId(newId);
       return;
     }
+
+    if (piecewiseMode === 'custom' && svgP) {
+      const clickX = (svgP.x - pan.x) / zoom;
+      const clickY = (svgP.y - pan.y) / zoom;
+
+      if (customZTool === 'insert-break') {
+        const target = resolveBreakInsertionTarget(clickY, e.shiftKey);
+        if (target.valid) {
+          handleInsertCustomBreakpointAtY(target.yNm);
+        }
+        return;
+      }
+
+      // Check if grabbing an existing custom Z break line or spine zigzag
+      const bpHitThreshold = 7 / Math.max(0.25, zoom);
+      const hitHorizLeft = effectivePaddingX - 72 / Math.max(0.25, zoom);
+      const hitHorizRight = effectivePaddingX + effectiveContentWidth + 16 / Math.max(0.25, zoom);
+      if (clickX >= hitHorizLeft && clickX <= hitHorizRight && zTransform.breakpoints.length > 0) {
+        let closestBpIdx: number | null = null;
+        let closestDist = bpHitThreshold;
+        zTransform.breakpoints.forEach((bp, idx) => {
+          const dist = Math.abs(toScreen(0, bp).y - clickY);
+          if (dist < closestDist) {
+            closestDist = dist;
+            closestBpIdx = idx;
+          }
+        });
+        if (closestBpIdx !== null) {
+          setDraggingBreakpointIdx(closestBpIdx);
+          return;
+        }
+      }
+
+      if (customZTool === 'select-zone') {
+        const worldPt = toWorld(clickX, clickY);
+        const zIdx = findZoneIndexAtWorldY(worldPt.y);
+        if (zIdx !== null) {
+          setSelectedCustomZoneIdx((prev) => (prev === zIdx ? null : zIdx));
+        }
+        return;
+      }
+    }
+
+    pointerDownClientRef.current = {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      pointerId: e.pointerId,
+    };
 
     try {
       (e.currentTarget as Element).setPointerCapture(e.pointerId);
@@ -1830,7 +2223,37 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       const unscaledX = (svgP.x - pan.x) / zoom;
       const unscaledY = (svgP.y - pan.y) / zoom;
       setHoverSvgPos({ x: unscaledX, y: unscaledY });
-      setHoverWorldPos(toWorld(unscaledX, unscaledY));
+      const worldPt = toWorld(unscaledX, unscaledY);
+      setHoverWorldPos(worldPt);
+
+      if (piecewiseMode === 'custom' && !isPanning && draggingBreakpointIdx === null) {
+        if (
+          customZTool !== 'insert-break' &&
+          zTransform.breakpoints.length > 0 &&
+          unscaledX >= effectivePaddingX - 72 / Math.max(0.25, zoom) &&
+          unscaledX <= effectivePaddingX + effectiveContentWidth + 16 / Math.max(0.25, zoom)
+        ) {
+          const bpHitThreshold = 7 / Math.max(0.25, zoom);
+          let closestBpIdx: number | null = null;
+          let closestDist = bpHitThreshold;
+          zTransform.breakpoints.forEach((bp, idx) => {
+            const dist = Math.abs(toScreen(0, bp).y - unscaledY);
+            if (dist < closestDist) {
+              closestDist = dist;
+              closestBpIdx = idx;
+            }
+          });
+          setHoveredBreakpointIdx(closestBpIdx);
+        } else if (hoveredBreakpointIdx !== null) {
+          setHoveredBreakpointIdx(null);
+        }
+
+        if (customZTool === 'select-zone') {
+          setHoveredCustomZoneIdx(findZoneIndexAtWorldY(worldPt.y));
+        }
+      } else if (hoveredBreakpointIdx !== null) {
+        setHoveredBreakpointIdx(null);
+      }
     }
 
     if (isPanning) {
@@ -1856,6 +2279,39 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     if (activePointersRef.current.size < 2) {
       pinchStateRef.current = null;
     }
+
+    const down = pointerDownClientRef.current;
+    pointerDownClientRef.current = null;
+    if (
+      down &&
+      down.pointerId === e.pointerId &&
+      Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 4 &&
+      piecewiseMode === 'custom' &&
+      customZTool === 'none' &&
+      !pickReleaseMode &&
+      !regionZoomMode &&
+      !measureMode &&
+      !stackProbeMode &&
+      !draggingProbeId &&
+      draggingBreakpointIdx === null
+    ) {
+      const svgP = clientToSvg(e.clientX, e.clientY);
+      if (svgP) {
+        const unscaledX = (svgP.x - pan.x) / zoom;
+        const unscaledY = (svgP.y - pan.y) / zoom;
+        const wx = (unscaledX - effectivePaddingX) / scaleX;
+        if (wx >= -waferWidth * 0.05 && wx <= waferWidth * 1.05) {
+          const worldPt = toWorld(unscaledX, unscaledY);
+          const zIdx = findZoneIndexAtWorldY(worldPt.y);
+          if (zIdx !== null) {
+            setSelectedCustomZoneIdx((prev) => (prev === zIdx ? null : zIdx));
+          } else {
+            setSelectedCustomZoneIdx(null);
+          }
+        }
+      }
+    }
+
     setIsPanning(false);
   };
 
@@ -2109,6 +2565,14 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                   thicknessUnit={thicknessUnit}
                   onSeedCustomFromAuto={handleSeedCustomFromAuto}
                   onClose={() => setShowPiecewisePopover(false)}
+                  polygons={polygons}
+                  materials={materials}
+                  selectedZoneIdx={selectedCustomZoneIdx}
+                  onSelectZone={setSelectedCustomZoneIdx}
+                  hoveredZoneIdx={hoveredCustomZoneIdx}
+                  onHoverZone={setHoveredCustomZoneIdx}
+                  canvasToolMode={customZTool}
+                  onChangeCanvasToolMode={activateCustomZTool}
                 />
               )}
             </div>
@@ -2308,21 +2772,29 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                   setRegionZoomMode(false);
                   setZoomSelection(null);
                   setStackProbeMode(false);
+                  setCustomZTool('none');
                   if (pickReleaseMode && onTogglePickReleaseMode) {
                     onTogglePickReleaseMode();
                   }
                 }
               }}
               aria-pressed={measureMode}
-              className={`flex items-center justify-center px-1.5 h-full transition-colors ${
+              className={`flex items-center justify-center gap-0.5 px-1.5 h-full transition-colors ${
                 measureMode
                   ? 'bg-amber-500/20 text-amber-300'
+                  : pinnedMeasurements.length > 0
+                  ? 'text-amber-300 hover:bg-slate-700/60'
                   : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/60'
               }`}
-              title="Measure distances (Ruler)"
+              title="Measure distances (Ruler) — Pin multiple measurements and drag labels"
               aria-label="Measure distances (Ruler)"
             >
               <Ruler className="w-3 h-3" />
+              {pinnedMeasurements.length > 0 && (
+                <span className="px-1 rounded bg-amber-500/25 text-amber-200 font-mono text-[9px] leading-tight">
+                  {pinnedMeasurements.length}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -2355,6 +2827,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                   setRegionZoomMode(false);
                   setZoomSelection(null);
                   setMeasureMode(false);
+                  setCustomZTool('none');
                   if (pickReleaseMode && onTogglePickReleaseMode) {
                     onTogglePickReleaseMode();
                   }
@@ -2478,8 +2951,16 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
             ? ctrlKeyDown
               ? 'cursor-zoom-out'
               : 'cursor-zoom-in'
+            : draggingBreakpointIdx !== null || hoveredBreakpointIdx !== null
+            ? 'cursor-ns-resize'
+            : draggingMeasureLabel !== null
+            ? 'cursor-grabbing'
             : draggingProbeId
             ? 'cursor-ew-resize'
+            : piecewiseMode === 'custom' && customZTool === 'insert-break'
+            ? 'cursor-row-resize'
+            : piecewiseMode === 'custom' && customZTool === 'select-zone'
+            ? 'cursor-pointer'
             : pickReleaseMode || measureMode || stackProbeMode
             ? 'cursor-crosshair'
             : isPanning
@@ -2499,6 +2980,10 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
           onPointerLeave={() => {
             setHoverSvgPos(null);
             setHoverWorldPos(null);
+            setHoveredBreakpointIdx(null);
+            if (customZTool === 'select-zone') {
+              setHoveredCustomZoneIdx(null);
+            }
           }}
         >
           <SvgPatterns materials={materials} />
@@ -2949,43 +3434,47 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                       })()}
 
                       {/* Piecewise Z-Axis Elevation Spine, Break Zigzags & Local Scale Badges */}
-                      {zTransform.isActive && (() => {
+                      {(zTransform.isActive || piecewiseMode === 'custom') && (() => {
                         const invZ = Math.min(1.4, Math.max(0.45, 1 / Math.max(0.25, zoom)));
                         const hasFrames = (mesh.mountedFrames?.length ?? 0) > 0;
                         const spineX = effectivePaddingX - (hasFrames ? 42 : 12) * invZ;
                         const topY = toScreen(0, rawMaxY).y;
                         const botY = toScreen(0, rawMinY).y;
+                        const activeBpIdx = draggingBreakpointIdx ?? hoveredBreakpointIdx;
 
                         return (
-                          <g id="piecewise-z-axis" pointerEvents="none">
+                          <g id="piecewise-z-axis">
                             {/* Dashed horizontal regime boundary lines across wafer */}
                             {zTransform.breakpoints.map((bp, idx) => {
                               const bpY = toScreen(0, bp).y;
+                              const isHighlighted = activeBpIdx === idx;
+                              const isCustom = piecewiseMode === 'custom';
                               return (
-                                <g key={`pw_bp_${idx}`}>
+                                <g key={`pw_bp_${idx}`} pointerEvents="none">
                                   <line
                                     x1={spineX}
                                     y1={bpY}
                                     x2={effectivePaddingX + effectiveContentWidth}
                                     y2={bpY}
-                                    stroke="#38bdf8"
-                                    strokeOpacity="0.28"
-                                    strokeWidth={1 * invZ}
+                                    stroke={isHighlighted ? '#fbbf24' : '#38bdf8'}
+                                    strokeOpacity={isHighlighted ? 0.9 : isCustom ? 0.48 : 0.28}
+                                    strokeWidth={(isHighlighted ? 1.8 : 1.05) * invZ}
                                     strokeDasharray={`${5 * invZ} ${4 * invZ}`}
                                   />
                                   {/* Break zig-zag glyph on Z spine */}
                                   <path
                                     d={`M ${spineX - 4 * invZ} ${bpY + 2.5 * invZ} L ${spineX + 4 * invZ} ${bpY + 0.5 * invZ} M ${spineX - 4 * invZ} ${bpY - 0.5 * invZ} L ${spineX + 4 * invZ} ${bpY - 2.5 * invZ}`}
-                                    stroke="#38bdf8"
-                                    strokeWidth={1.3 * invZ}
+                                    stroke={isHighlighted ? '#fbbf24' : '#38bdf8'}
+                                    strokeWidth={(isHighlighted ? 1.9 : 1.3) * invZ}
                                     fill="none"
                                   />
                                   <text
                                     x={spineX - 7 * invZ}
                                     y={bpY + 3 * invZ}
                                     textAnchor="end"
-                                    fill="#7dd3fc"
+                                    fill={isHighlighted ? '#fde68a' : '#7dd3fc'}
                                     fontSize={8.5 * invZ}
+                                    fontWeight={isHighlighted ? '700' : '400'}
                                     fontFamily="JetBrains Mono, monospace"
                                   >
                                     {formatThickness(bp - rawMinY, thicknessUnit)}
@@ -3002,6 +3491,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                               y2={topY}
                               stroke="#94a3b8"
                               strokeWidth={1.2 * invZ}
+                              pointerEvents="none"
                             />
                             <text
                               x={spineX - 7 * invZ}
@@ -3010,6 +3500,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                               fill="#94a3b8"
                               fontSize={8.5 * invZ}
                               fontFamily="JetBrains Mono, monospace"
+                              pointerEvents="none"
                             >
                               {formatThickness(rawMaxY - rawMinY, thicknessUnit)}
                             </text>
@@ -3020,6 +3511,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                               y2={botY}
                               stroke="#94a3b8"
                               strokeWidth={1.2 * invZ}
+                              pointerEvents="none"
                             />
                             <text
                               x={spineX - 7 * invZ}
@@ -3028,6 +3520,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                               fill="#94a3b8"
                               fontSize={8.5 * invZ}
                               fontFamily="JetBrains Mono, monospace"
+                              pointerEvents="none"
                             >
                               0
                             </text>
@@ -3042,15 +3535,53 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                               const segH = Math.abs(segBot - segTop);
                               const isExpanded = band.localGain > 1.15;
                               const isCompressed = band.localGain < 0.85;
-                              const col = isExpanded
-                                ? '#22d3ee'
-                                : isCompressed
-                                ? '#f59e0b'
-                                : '#64748b';
+                              const isSelected = selectedCustomZoneIdx === band.index;
+                              const isHovered = hoveredCustomZoneIdx === band.index;
+                              const col =
+                                isSelected || isHovered
+                                  ? '#22d3ee'
+                                  : isExpanded
+                                  ? '#22d3ee'
+                                  : isCompressed
+                                  ? '#f59e0b'
+                                  : '#64748b';
                               const midY = (segTop + segBot) * 0.5;
 
                               return (
-                                <g key={`pw_spine_${band.id}`}>
+                                <g
+                                  key={`pw_spine_${band.id}`}
+                                  style={piecewiseMode === 'custom' ? { cursor: 'pointer' } : undefined}
+                                  pointerEvents={piecewiseMode === 'custom' ? 'auto' : 'none'}
+                                  onPointerEnter={() => {
+                                    if (piecewiseMode === 'custom') {
+                                      setHoveredCustomZoneIdx(band.index);
+                                    }
+                                  }}
+                                  onPointerLeave={() => {
+                                    if (piecewiseMode === 'custom') {
+                                      setHoveredCustomZoneIdx((prev) =>
+                                        prev === band.index ? null : prev
+                                      );
+                                    }
+                                  }}
+                                  onPointerDown={(e) => {
+                                    if (piecewiseMode === 'custom') {
+                                      e.stopPropagation();
+                                      setSelectedCustomZoneIdx((prev) =>
+                                        prev === band.index ? null : band.index
+                                      );
+                                    }
+                                  }}
+                                >
+                                  {piecewiseMode === 'custom' && segBot > segTop && (
+                                    <rect
+                                      x={spineX - 24 * invZ}
+                                      y={segTop}
+                                      width={32 * invZ}
+                                      height={segBot - segTop}
+                                      fill="transparent"
+                                    />
+                                  )}
                                   {segBot > segTop && (
                                     <line
                                       x1={spineX}
@@ -3058,7 +3589,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                                       x2={spineX}
                                       y2={segBot}
                                       stroke={col}
-                                      strokeWidth={2 * invZ}
+                                      strokeWidth={(isSelected || isHovered ? 3.2 : 2) * invZ}
                                     />
                                   )}
                                   {segH >= 16 * invZ && (
@@ -3068,7 +3599,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                                       textAnchor="end"
                                       fill={col}
                                       fontSize={8 * invZ}
-                                      fontWeight="600"
+                                      fontWeight={isSelected || isHovered ? '700' : '600'}
                                       fontFamily="JetBrains Mono, monospace"
                                     >
                                       {formatLocalGain(band.localGain)}
@@ -3080,6 +3611,212 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                           </g>
                         );
                       })()}
+
+                      {/* Highlighted Piecewise Z Zone Spotlight & Impacted Materials Callout */}
+                      {(() => {
+                        const activeZoneIdx =
+                          hoveredCustomZoneIdx !== null
+                            ? hoveredCustomZoneIdx
+                            : selectedCustomZoneIdx;
+                        if (activeZoneIdx === null) return null;
+                        const band = zTransform.bands.find((b) => b.index === activeZoneIdx);
+                        if (!band) return null;
+
+                        const invZ = 1 / Math.max(0.12, zoom);
+                        const bandTopY = toScreen(0, band.yMax).y;
+                        const bandBotY = toScreen(0, band.yMin).y;
+                        const outerTopY = toScreen(0, rawMaxY).y;
+                        const outerBotY = toScreen(0, rawMinY).y;
+                        const leftX = effectivePaddingX;
+                        const rightX = effectivePaddingX + effectiveContentWidth;
+                        const bandH = Math.max(2 * invZ, bandBotY - bandTopY);
+
+                        const bandMats = getMaterialsInZBand(
+                          polygons,
+                          materials,
+                          band.yMin,
+                          band.yMax
+                        );
+                        const headerLabel = `Zone ${band.index + 1} · ${formatThickness(
+                          band.worldSpan,
+                          thicknessUnit
+                        )} (${formatLocalGain(band.localGain)})`;
+                        const shownMats = bandMats.slice(0, 4);
+                        const extraMats = Math.max(0, bandMats.length - shownMats.length);
+                        const matSummary =
+                          shownMats.length > 0
+                            ? `${shownMats.map((m) => m.name).join(', ')}${
+                                extraMats > 0 ? ` +${extraMats}` : ''
+                              }`
+                            : 'No solid layers';
+                        const pillW = Math.max(
+                          156,
+                          Math.max(headerLabel.length, matSummary.length + 4) * 5.8 + 20
+                        ) * invZ;
+                        const pillH = 31 * invZ;
+                        const pillX = rightX - pillW - 6 * invZ;
+                        const rawPillY =
+                          bandH >= pillH + 10 * invZ
+                            ? bandTopY + 5 * invZ
+                            : Math.max(outerTopY - pillH - 4 * invZ, bandTopY - pillH - 4 * invZ);
+
+                        return (
+                          <g id="piecewise-zone-spotlight" pointerEvents="none">
+                            {bandTopY > outerTopY && (
+                              <rect
+                                x={leftX}
+                                y={outerTopY - 6 * invZ}
+                                width={effectiveContentWidth}
+                                height={bandTopY - (outerTopY - 6 * invZ)}
+                                fill="#060a12"
+                                fillOpacity={0.55}
+                              />
+                            )}
+                            {outerBotY > bandBotY && (
+                              <rect
+                                x={leftX}
+                                y={bandBotY}
+                                width={effectiveContentWidth}
+                                height={outerBotY + 6 * invZ - bandBotY}
+                                fill="#060a12"
+                                fillOpacity={0.55}
+                              />
+                            )}
+                            <rect
+                              x={leftX}
+                              y={bandTopY}
+                              width={effectiveContentWidth}
+                              height={bandH}
+                              fill="#22d3ee"
+                              fillOpacity={0.09}
+                              stroke="#22d3ee"
+                              strokeOpacity={0.85}
+                              strokeWidth={1.3 * invZ}
+                            />
+                            <line
+                              x1={leftX}
+                              y1={bandTopY}
+                              x2={leftX}
+                              y2={bandBotY}
+                              stroke="#22d3ee"
+                              strokeWidth={2.6 * invZ}
+                            />
+                            <line
+                              x1={rightX}
+                              y1={bandTopY}
+                              x2={rightX}
+                              y2={bandBotY}
+                              stroke="#22d3ee"
+                              strokeWidth={2.6 * invZ}
+                            />
+                            {/* Zone & Impacted Materials Tag */}
+                            <rect
+                              x={pillX}
+                              y={rawPillY}
+                              width={pillW}
+                              height={pillH}
+                              rx={5 * invZ}
+                              fill="#082f49"
+                              fillOpacity={0.94}
+                              stroke="#22d3ee"
+                              strokeWidth={1.05 * invZ}
+                            />
+                            <text
+                              x={pillX + 8 * invZ}
+                              y={rawPillY + 12 * invZ}
+                              fill="#ecfeff"
+                              fontSize={9 * invZ}
+                              fontWeight="700"
+                              fontFamily="JetBrains Mono, monospace"
+                            >
+                              {headerLabel}
+                            </text>
+                            {shownMats.map((m, mIdx) => (
+                              <rect
+                                key={`spot_mat_${m.id}`}
+                                x={pillX + (8 + mIdx * 8.5) * invZ}
+                                y={rawPillY + 18.5 * invZ}
+                                width={6.5 * invZ}
+                                height={6.5 * invZ}
+                                rx={1.5 * invZ}
+                                fill={m.color}
+                                stroke="#0f172a"
+                                strokeWidth={0.6 * invZ}
+                              />
+                            ))}
+                            <text
+                              x={pillX + (8 + (shownMats.length > 0 ? shownMats.length * 8.5 + 3 : 0)) * invZ}
+                              y={rawPillY + 24.5 * invZ}
+                              fill="#a5f3fc"
+                              fontSize={8 * invZ}
+                              fontWeight="500"
+                              fontFamily="Inter, system-ui, sans-serif"
+                            >
+                              {matSummary}
+                            </text>
+                          </g>
+                        );
+                      })()}
+
+                      {/* Live Horizontal Preview Laser when Inserting Custom Z Break Line */}
+                      {piecewiseMode === 'custom' &&
+                        customZTool === 'insert-break' &&
+                        hoverSvgPos &&
+                        (() => {
+                          const invZ = 1 / Math.max(0.12, zoom);
+                          const target = resolveBreakInsertionTarget(hoverSvgPos.y, shiftKeyDown);
+                          const previewY = toScreen(0, target.yNm).y;
+                          const color = !target.valid
+                            ? '#fb7185'
+                            : target.snapped
+                            ? '#34d399'
+                            : '#38bdf8';
+                          const zOffsetLabel = `Z = ${formatThickness(
+                            target.yNm - rawMinY,
+                            thicknessUnit
+                          )}${target.snapped ? ' · Snap' : ''}${
+                            !target.valid ? ' · Too close' : ''
+                          }`;
+                          const badgeW = Math.max(96, zOffsetLabel.length * 5.8 + 14) * invZ;
+                          const badgeH = 16 * invZ;
+                          const badgeX = effectivePaddingX + effectiveContentWidth - badgeW - 6 * invZ;
+
+                          return (
+                            <g id="piecewise-break-insert-preview" pointerEvents="none">
+                              <line
+                                x1={effectivePaddingX - 18 * invZ}
+                                y1={previewY}
+                                x2={effectivePaddingX + effectiveContentWidth}
+                                y2={previewY}
+                                stroke={color}
+                                strokeWidth={1.6 * invZ}
+                                strokeDasharray={`${5 * invZ} ${3 * invZ}`}
+                              />
+                              <rect
+                                x={badgeX}
+                                y={previewY - badgeH - 3 * invZ}
+                                width={badgeW}
+                                height={badgeH}
+                                rx={4 * invZ}
+                                fill="#0f172a"
+                                fillOpacity={0.94}
+                                stroke={color}
+                                strokeWidth={1 * invZ}
+                              />
+                              <text
+                                x={badgeX + badgeW / 2}
+                                y={previewY - 7 * invZ}
+                                textAnchor="middle"
+                                fill={color}
+                                fontSize={8.5 * invZ}
+                                fontWeight="600"
+                                fontFamily="JetBrains Mono, monospace"
+                              >
+                                {zOffsetLabel}
+                              </text>
+                            </g>
+                          );
+                        })()}
                     </>
                   );
                 })()}
@@ -3358,8 +4095,10 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                 );
               })()}
 
-            {/* Caliper measurement lines & geometry snap reticle */}
-            {(measurePoints.length > 0 || (measureMode && activeSnapTarget)) && (() => {
+            {/* Caliper measurement lines, pinned measurements & geometry snap reticle */}
+            {(pinnedMeasurements.length > 0 ||
+              measurePoints.length > 0 ||
+              (measureMode && activeSnapTarget)) && (() => {
               const invZ = 1 / Math.max(0.12, zoom);
               const rawPreviewEnd =
                 measureMode && measurePoints.length === 1
@@ -3382,8 +4121,16 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
               const renderMeasurementSpan = (
                 ptA: { x: number; y: number },
                 ptB: { x: number; y: number },
-                isPreview: boolean,
-                angleBadge?: 'H' | 'V' | '45°'
+                opts: {
+                  spanKey: string;
+                  isPreview?: boolean;
+                  angleBadge?: 'H' | 'V' | '45°';
+                  color?: string;
+                  labelOffsetPx?: { dx: number; dy: number };
+                  pinIndex?: number;
+                  pinnedId?: string;
+                  interactive?: boolean;
+                }
               ) => {
                 const p1 = toScreen(ptA.x, ptA.y);
                 const p2 = toScreen(ptB.x, ptB.y);
@@ -3391,51 +4138,314 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                 const dyNm = Math.abs(ptB.y - ptA.y);
                 const midX = (p1.x + p2.x) / 2;
                 const midY = (p1.y + p2.y) / 2;
-                const labelText = angleBadge
-                  ? `ΔX: ${formatThickness(dxNm, thicknessUnit)} | ΔY: ${formatThickness(dyNm, thicknessUnit)} · ${angleBadge}`
-                  : `ΔX: ${formatThickness(dxNm, thicknessUnit)} | ΔY: ${formatThickness(dyNm, thicknessUnit)}`;
-                const boxW = Math.max(152, labelText.length * 6.2 + 16) * invZ;
+
+                const offsetPx = opts.labelOffsetPx ?? DEFAULT_MEASURE_LABEL_OFFSET_PX;
+                const labelCx = midX + offsetPx.dx * invZ;
+                const labelCy = midY + offsetPx.dy * invZ;
+
+                const prefix =
+                  opts.pinIndex !== undefined ? `#${opts.pinIndex + 1} ` : '';
+                const baseText = `${prefix}ΔX: ${formatThickness(
+                  dxNm,
+                  thicknessUnit
+                )} | ΔY: ${formatThickness(dyNm, thicknessUnit)}`;
+                const labelText = opts.angleBadge
+                  ? `${baseText} · ${opts.angleBadge}`
+                  : baseText;
+
+                const actionSlotW = opts.interactive ? 20 * invZ : 0;
+                const textSlotW = Math.max(146, labelText.length * 6.1 + 14) * invZ;
+                const boxW = textSlotW + actionSlotW;
                 const boxH = 22 * invZ;
+                const boxX = labelCx - boxW / 2;
+                const boxY = labelCy - boxH / 2;
+
+                const strokeColor = opts.angleBadge
+                  ? '#a78bfa'
+                  : opts.isPreview
+                  ? '#38bdf8'
+                  : opts.color || '#f59e0b';
+                const textColor = opts.angleBadge
+                  ? '#ddd6fe'
+                  : opts.isPreview
+                  ? '#7dd3fc'
+                  : opts.color || '#fbbf24';
+
+                const showLeader =
+                  !opts.isPreview &&
+                  Math.hypot(offsetPx.dx, offsetPx.dy) > 28;
+                const isThisLabelDragging =
+                  draggingMeasureLabel?.target === (opts.pinnedId ?? 'active');
 
                 return (
-                  <g opacity={isPreview ? 0.88 : 1} pointerEvents="none">
+                  <g key={opts.spanKey} opacity={opts.isPreview ? 0.88 : 1}>
                     <line
                       x1={p1.x}
                       y1={p1.y}
                       x2={p2.x}
                       y2={p2.y}
-                      stroke={angleBadge ? '#a78bfa' : isPreview ? '#38bdf8' : '#f59e0b'}
+                      stroke={strokeColor}
                       strokeWidth={1.8 * invZ}
                       strokeDasharray={`${4 * invZ} ${3 * invZ}`}
+                      pointerEvents="none"
                     />
-                    <rect
-                      x={midX - boxW / 2}
-                      y={midY - 26 * invZ}
-                      width={boxW}
-                      height={boxH}
-                      rx={5 * invZ}
-                      fill="#0f172a"
-                      fillOpacity="0.94"
-                      stroke={angleBadge ? '#a78bfa' : isPreview ? '#38bdf8' : '#f59e0b'}
-                      strokeWidth={1.2 * invZ}
-                    />
-                    <text
-                      x={midX}
-                      y={midY - 12 * invZ}
-                      fill={angleBadge ? '#ddd6fe' : isPreview ? '#7dd3fc' : '#fbbf24'}
-                      fontSize={10 * invZ}
-                      fontWeight="600"
-                      fontFamily="JetBrains Mono, monospace"
-                      textAnchor="middle"
+                    {showLeader && (
+                      <g pointerEvents="none" opacity={0.78}>
+                        <line
+                          x1={midX}
+                          y1={midY}
+                          x2={labelCx}
+                          y2={labelCy}
+                          stroke={strokeColor}
+                          strokeWidth={1.1 * invZ}
+                          strokeDasharray={`${2.5 * invZ} ${2.5 * invZ}`}
+                        />
+                        <circle
+                          cx={midX}
+                          cy={midY}
+                          r={2.2 * invZ}
+                          fill={strokeColor}
+                        />
+                      </g>
+                    )}
+
+                    {/* Draggable Label Box */}
+                    <g
+                      pointerEvents={opts.interactive ? 'auto' : 'none'}
+                      className={
+                        opts.interactive
+                          ? isThisLabelDragging
+                            ? 'cursor-grabbing'
+                            : 'cursor-grab'
+                          : undefined
+                      }
+                      onPointerDown={
+                        opts.interactive
+                          ? (e) => {
+                              if (e.button !== 0 && e.pointerType === 'mouse') return;
+                              e.stopPropagation();
+                              e.preventDefault();
+                              const svgP = clientToSvg(e.clientX, e.clientY);
+                              if (!svgP) return;
+                              setDraggingMeasureLabel({
+                                target: opts.pinnedId ?? 'active',
+                                startSvgX: svgP.x,
+                                startSvgY: svgP.y,
+                                initialOffsetPx: { ...offsetPx },
+                              });
+                            }
+                          : undefined
+                      }
+                      onDoubleClick={
+                        opts.interactive
+                          ? (e) => {
+                              e.stopPropagation();
+                              if (opts.pinnedId) {
+                                setPinnedMeasurements((prev) =>
+                                  prev.map((m) =>
+                                    m.id === opts.pinnedId
+                                      ? {
+                                          ...m,
+                                          labelOffsetPx: {
+                                            ...DEFAULT_MEASURE_LABEL_OFFSET_PX,
+                                          },
+                                        }
+                                      : m
+                                  )
+                                );
+                              } else {
+                                setActiveMeasureLabelOffsetPx({
+                                  ...DEFAULT_MEASURE_LABEL_OFFSET_PX,
+                                });
+                              }
+                            }
+                          : undefined
+                      }
                     >
-                      {labelText}
-                    </text>
+                      {opts.interactive && (
+                        <title>Drag label to move · Double-click to reset position</title>
+                      )}
+                      <rect
+                        x={boxX}
+                        y={boxY}
+                        width={boxW}
+                        height={boxH}
+                        rx={5 * invZ}
+                        fill="#0f172a"
+                        fillOpacity="0.94"
+                        stroke={strokeColor}
+                        strokeWidth={(isThisLabelDragging ? 1.8 : 1.2) * invZ}
+                      />
+                      <text
+                        x={boxX + textSlotW / 2}
+                        y={labelCy + 3.5 * invZ}
+                        fill={textColor}
+                        fontSize={10 * invZ}
+                        fontWeight="600"
+                        fontFamily="JetBrains Mono, monospace"
+                        textAnchor="middle"
+                      >
+                        {labelText}
+                      </text>
+
+                      {/* Inline Action Button on Label: Remove (pinned) or Pin (active) */}
+                      {opts.interactive && opts.pinnedId && (() => {
+                        const btnX = boxX + textSlotW - 1 * invZ;
+                        const btnCx = btnX + 9 * invZ;
+                        return (
+                          <g
+                            className="cursor-pointer"
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              e.preventDefault();
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPinnedMeasurements((prev) =>
+                                prev.filter((m) => m.id !== opts.pinnedId)
+                              );
+                            }}
+                          >
+                            <title>Remove pinned measurement</title>
+                            <line
+                              x1={btnX}
+                              y1={boxY + 3 * invZ}
+                              x2={btnX}
+                              y2={boxY + boxH - 3 * invZ}
+                              stroke={strokeColor}
+                              strokeOpacity={0.35}
+                              strokeWidth={0.9 * invZ}
+                            />
+                            <rect
+                              x={btnX}
+                              y={boxY}
+                              width={20 * invZ}
+                              height={boxH}
+                              fill="transparent"
+                            />
+                            <line
+                              x1={btnCx - 3.2 * invZ}
+                              y1={labelCy - 3.2 * invZ}
+                              x2={btnCx + 3.2 * invZ}
+                              y2={labelCy + 3.2 * invZ}
+                              stroke="#94a3b8"
+                              strokeWidth={1.5 * invZ}
+                              strokeLinecap="round"
+                            />
+                            <line
+                              x1={btnCx + 3.2 * invZ}
+                              y1={labelCy - 3.2 * invZ}
+                              x2={btnCx - 3.2 * invZ}
+                              y2={labelCy + 3.2 * invZ}
+                              stroke="#94a3b8"
+                              strokeWidth={1.5 * invZ}
+                              strokeLinecap="round"
+                            />
+                          </g>
+                        );
+                      })()}
+
+                      {opts.interactive && !opts.pinnedId && !opts.isPreview && (() => {
+                        const btnX = boxX + textSlotW - 1 * invZ;
+                        const btnCx = btnX + 9.5 * invZ;
+                        return (
+                          <g
+                            className="cursor-pointer"
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              e.preventDefault();
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handlePinActiveMeasurement();
+                            }}
+                          >
+                            <title>Pin measurement to canvas</title>
+                            <line
+                              x1={btnX}
+                              y1={boxY + 3 * invZ}
+                              x2={btnX}
+                              y2={boxY + boxH - 3 * invZ}
+                              stroke={strokeColor}
+                              strokeOpacity={0.45}
+                              strokeWidth={0.9 * invZ}
+                            />
+                            <rect
+                              x={btnX}
+                              y={boxY}
+                              width={20 * invZ}
+                              height={boxH}
+                              fill="transparent"
+                            />
+                            {/* Minimal vector pushpin glyph */}
+                            <path
+                              d={`M ${btnCx - 2.6 * invZ} ${labelCy - 4 * invZ} L ${
+                                btnCx + 2.6 * invZ
+                              } ${labelCy - 4 * invZ} L ${btnCx + 1.8 * invZ} ${
+                                labelCy - 0.5 * invZ
+                              } L ${btnCx + 3.4 * invZ} ${labelCy + 1.2 * invZ} L ${
+                                btnCx - 3.4 * invZ
+                              } ${labelCy + 1.2 * invZ} L ${btnCx - 1.8 * invZ} ${
+                                labelCy - 0.5 * invZ
+                              } Z`}
+                              fill={strokeColor}
+                            />
+                            <line
+                              x1={btnCx}
+                              y1={labelCy + 1.2 * invZ}
+                              x2={btnCx}
+                              y2={labelCy + 4.8 * invZ}
+                              stroke={strokeColor}
+                              strokeWidth={1.4 * invZ}
+                              strokeLinecap="round"
+                            />
+                          </g>
+                        );
+                      })()}
+                    </g>
                   </g>
                 );
               };
 
               return (
-                <g id="caliper-measurement" pointerEvents="none">
+                <g id="caliper-measurement">
+                  {/* Pinned Measurements */}
+                  {pinnedMeasurements.map((pm, pmIdx) => {
+                    const s1 = toScreen(pm.p1.x, pm.p1.y);
+                    const s2 = toScreen(pm.p2.x, pm.p2.y);
+                    return (
+                      <g key={pm.id}>
+                        <circle
+                          cx={s1.x}
+                          cy={s1.y}
+                          r={3.5 * invZ}
+                          fill={pm.color}
+                          stroke="#fff"
+                          strokeWidth={1.3 * invZ}
+                          pointerEvents="none"
+                        />
+                        <circle
+                          cx={s2.x}
+                          cy={s2.y}
+                          r={3.5 * invZ}
+                          fill={pm.color}
+                          stroke="#fff"
+                          strokeWidth={1.3 * invZ}
+                          pointerEvents="none"
+                        />
+                        {renderMeasurementSpan(pm.p1, pm.p2, {
+                          spanKey: `pinned_span_${pm.id}`,
+                          color: pm.color,
+                          labelOffsetPx: pm.labelOffsetPx,
+                          pinIndex: pmIdx,
+                          pinnedId: pm.id,
+                          interactive: true,
+                        })}
+                      </g>
+                    );
+                  })}
+
+                  {/* Active Measurement Endpoints */}
                   {measurePoints.map((pt, i) => {
                     const s = toScreen(pt.x, pt.y);
                     return (
@@ -3447,21 +4457,27 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                         fill="#f59e0b"
                         stroke="#fff"
                         strokeWidth={1.5 * invZ}
+                        pointerEvents="none"
                       />
                     );
                   })}
 
                   {measurePoints.length === 1 &&
                     previewEnd &&
-                    renderMeasurementSpan(
-                      measurePoints[0],
-                      previewEnd,
-                      true,
-                      constrainedPreview?.modeLabel
-                    )}
+                    renderMeasurementSpan(measurePoints[0], previewEnd, {
+                      spanKey: 'active_preview_span',
+                      isPreview: true,
+                      angleBadge: constrainedPreview?.modeLabel,
+                      labelOffsetPx: DEFAULT_MEASURE_LABEL_OFFSET_PX,
+                    })}
 
                   {measurePoints.length === 2 &&
-                    renderMeasurementSpan(measurePoints[0], measurePoints[1], false)}
+                    renderMeasurementSpan(measurePoints[0], measurePoints[1], {
+                      spanKey: 'active_completed_span',
+                      isPreview: false,
+                      labelOffsetPx: activeMeasureLabelOffsetPx,
+                      interactive: true,
+                    })}
 
                   {measureMode && activeSnapTarget && (() => {
                     const s = toScreen(activeSnapTarget.point.x, activeSnapTarget.point.y);
@@ -3480,7 +4496,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                         : 'EDGE';
 
                     return (
-                      <g>
+                      <g pointerEvents="none">
                         {activeSnapTarget.kind === 'vertex' && (
                           <rect
                             x={s.x - sz}
@@ -3549,7 +4565,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
               return (
                 <g>
                   {/* Live hover guide when Stack Probe Mode is active */}
-                  {stackProbeMode && liveHoverStack && (() => {
+                  {stackProbeMode && liveHoverStack && !hoveredStackProbeId && (() => {
                     const sx = toScreen(liveHoverStack.xNm, 0).x;
                     const labelTxt = `${(liveHoverStack.xNm / 1000).toFixed(2)} µm · ${formatThickness(
                       liveHoverStack.totalMaterialThicknessNm,
@@ -3613,6 +4629,10 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                     )}`;
                     const pillW = Math.max(76, badgeTxt.length * 6 + 16) * invZ;
                     const pillH = 18 * invZ;
+                    const isLabelHovered =
+                      showStackLabelHoverInfo &&
+                      hoveredStackProbeId === probe.id &&
+                      !draggingProbeId;
                     return (
                       <g key={probe.id}>
                         <line
@@ -3621,7 +4641,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                           x2={sx}
                           y2={lineBotY}
                           stroke={color}
-                          strokeWidth={1.8 * invZ}
+                          strokeWidth={(isLabelHovered ? 2.3 : 1.8) * invZ}
                           strokeDasharray={`${5 * invZ} ${3 * invZ}`}
                           pointerEvents="none"
                         />
@@ -3653,9 +4673,18 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                         {/* Draggable top pin handle */}
                         <g
                           style={{ cursor: 'ew-resize' }}
+                          onPointerEnter={() => {
+                            if (showStackLabelHoverInfo && !draggingProbeId) {
+                              setHoveredStackProbeId(probe.id);
+                            }
+                          }}
+                          onPointerLeave={() => {
+                            setHoveredStackProbeId((cur) => (cur === probe.id ? null : cur));
+                          }}
                           onPointerDown={(e) => {
                             if (e.pointerType === 'mouse' && e.button !== 0) return;
                             e.stopPropagation();
+                            setHoveredStackProbeId(null);
                             setDraggingProbeId(probe.id);
                           }}
                         >
@@ -3665,10 +4694,10 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                             width={pillW}
                             height={pillH}
                             rx={4.5 * invZ}
-                            fill="#0f172a"
-                            fillOpacity="0.95"
+                            fill={isLabelHovered ? '#1e293b' : '#0f172a'}
+                            fillOpacity="0.96"
                             stroke={color}
-                            strokeWidth={1.3 * invZ}
+                            strokeWidth={(isLabelHovered ? 2 : 1.3) * invZ}
                           />
                           <text
                             x={sx}
@@ -3973,86 +5002,433 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
             </div>
           )}
 
+          {/* Custom Piecewise Z-Zones Canvas Toolbar & Selected Zone Inspector */}
+          {piecewiseMode === 'custom' &&
+            !regionZoomMode &&
+            !measureMode &&
+            !stackProbeMode &&
+            !pickReleaseMode && (() => {
+              const selectedBand =
+                selectedCustomZoneIdx !== null
+                  ? zTransform.bands.find((b) => b.index === selectedCustomZoneIdx) ?? null
+                  : null;
+              const selectedBandMats = selectedBand
+                ? getMaterialsInZBand(polygons, materials, selectedBand.yMin, selectedBand.yMax)
+                : [];
+              const selectedUserGain = selectedBand?.userGain ?? 1;
+              const adjacentBpIdx = selectedBand
+                ? selectedBand.index > 0
+                  ? selectedBand.index - 1
+                  : zTransform.breakpoints.length > 0
+                  ? 0
+                  : null
+                : null;
+
+              return (
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="pointer-events-auto flex flex-col gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900/92 border border-cyan-500/50 text-slate-200 text-[11px] shadow-lg backdrop-blur-md"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-[10px] font-semibold text-cyan-300 uppercase tracking-wider">
+                      Custom Z ({zTransform.bands.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        activateCustomZTool(customZTool === 'select-zone' ? 'none' : 'select-zone')
+                      }
+                      aria-pressed={customZTool === 'select-zone'}
+                      className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium transition-colors ${
+                        customZTool === 'select-zone'
+                          ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200'
+                          : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                      }`}
+                      title="Click or hover directly on the cross-section canvas to select a Z zone"
+                    >
+                      <MousePointerClick className="w-3 h-3" />
+                      <span>Pick Zone</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        activateCustomZTool(customZTool === 'insert-break' ? 'none' : 'insert-break')
+                      }
+                      aria-pressed={customZTool === 'insert-break'}
+                      className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium transition-colors ${
+                        customZTool === 'insert-break'
+                          ? 'bg-sky-500/25 border-sky-400 text-sky-200'
+                          : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                      }`}
+                      title="Click directly on the cross-section canvas to insert a horizontal Z break line (hold Shift to ignore layer snap)"
+                    >
+                      <SplitSquareVertical className="w-3 h-3" />
+                      <span>+ Insert Break</span>
+                    </button>
+                    {customZTool === 'insert-break' ? (
+                      <span className="text-[10px] text-sky-300">
+                        Click wafer to place break line · Hold Shift to disable snap
+                      </span>
+                    ) : !selectedBand ? (
+                      <span className="text-[10px] text-slate-400">
+                        Click a zone or Z-spine to inspect impacted materials · Drag break lines vertically
+                      </span>
+                    ) : null}
+                    {customZTool !== 'none' && (
+                      <button
+                        type="button"
+                        onClick={() => setCustomZTool('none')}
+                        className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px]"
+                      >
+                        Done
+                      </button>
+                    )}
+                  </div>
+
+                  {selectedBand && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/90 text-[10px]">
+                      <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-200 font-mono font-semibold">
+                        Zone {selectedBand.index + 1} ·{' '}
+                        {formatThickness(selectedBand.worldSpan, thicknessUnit)} ·{' '}
+                        {formatLocalGain(selectedBand.localGain)}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {selectedBandMats.length > 0 ? (
+                          selectedBandMats.map((mat) => (
+                            <span
+                              key={mat.id}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-[9.5px] text-slate-200"
+                            >
+                              <span
+                                className="w-2 h-2 rounded-xs shrink-0"
+                                style={{ backgroundColor: mat.color }}
+                              />
+                              <span className="truncate max-w-[100px]">{mat.name}</span>
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-slate-500 italic">No solid layers in zone</span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <span className="text-slate-400">Gain:</span>
+                        {[0.1, 1, 10, 50].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => handleUpdateCustomZoneGain(selectedBand.index, preset)}
+                            className={`px-1.5 py-0.5 rounded font-mono border transition-colors ${
+                              Math.abs(selectedUserGain - preset) < 1e-4
+                                ? 'bg-sky-600/35 border-sky-400 text-sky-200'
+                                : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {preset}×
+                          </button>
+                        ))}
+                      </div>
+                      {adjacentBpIdx !== null && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveCustomBreakpoint(adjacentBpIdx)}
+                          className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 border border-slate-700 hover:border-rose-500/50 text-slate-300 hover:text-rose-200 transition-colors"
+                          title={
+                            selectedBand.index > 0
+                              ? 'Remove lower break line & merge with zone below'
+                              : 'Remove upper break line & merge with zone above'
+                          }
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Remove Break</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCustomZoneIdx(null)}
+                        className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800"
+                        title="Clear zone selection"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
           {/* Active Caliper Mode Banner */}
           {measureMode && !regionZoomMode && (
             <div
               onPointerDown={(e) => e.stopPropagation()}
-              className="pointer-events-auto flex flex-wrap items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-900/92 border border-amber-500/60 text-amber-200 text-[11px] font-medium shadow-lg backdrop-blur-md"
+              className="pointer-events-auto flex flex-col gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900/92 border border-amber-500/60 text-amber-200 text-[11px] font-medium shadow-lg backdrop-blur-md max-w-[min(92vw,740px)]"
             >
-              <Ruler className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              {measurePoints.length === 2 ? (() => {
-                const dxNm = Math.abs(measurePoints[1].x - measurePoints[0].x);
-                const dyNm = Math.abs(measurePoints[1].y - measurePoints[0].y);
-                const distNm = Math.hypot(dxNm, dyNm);
-                return (
-                  <span className="font-mono text-[11px] text-amber-200">
-                    ΔX {formatThickness(dxNm, thicknessUnit)} · ΔY {formatThickness(dyNm, thicknessUnit)} · L {formatThickness(distNm, thicknessUnit)}
+              <div className="flex flex-wrap items-center gap-2">
+                <Ruler className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                {measurePoints.length === 2 ? (() => {
+                  const dxNm = Math.abs(measurePoints[1].x - measurePoints[0].x);
+                  const dyNm = Math.abs(measurePoints[1].y - measurePoints[0].y);
+                  const distNm = Math.hypot(dxNm, dyNm);
+                  return (
+                    <>
+                      <span className="font-mono text-[11px] text-amber-200">
+                        ΔX {formatThickness(dxNm, thicknessUnit)} · ΔY {formatThickness(dyNm, thicknessUnit)} · L {formatThickness(distNm, thicknessUnit)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handlePinActiveMeasurement}
+                        className="flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/70 text-amber-100 text-[10px] font-semibold transition-colors"
+                        title="Pin this measurement to canvas and start another"
+                      >
+                        <Pin className="w-3 h-3" />
+                        <span>Pin</span>
+                      </button>
+                    </>
+                  );
+                })() : (
+                  <span>
+                    {measurePoints.length === 0
+                      ? autoPinMeasures
+                        ? 'Click start & end points (auto-pins each span)'
+                        : 'Click start point to measure'
+                      : 'Click end point to measure'}
                   </span>
-                );
-              })() : (
-                <span>
-                  {measurePoints.length === 0
-                    ? 'Click start point to measure'
-                    : 'Click end point to measure'}
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => setCaliperSnap((v) => !v)}
-                aria-pressed={caliperSnap}
-                className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium transition-colors ${
-                  caliperSnap
-                    ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
-                    : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
-                }`}
-                title="Toggle snapping to polygon vertices, midpoints, and edges"
-              >
-                <Magnet className="w-3 h-3" />
-                <span>Snap: {caliperSnap ? 'On' : 'Off'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setCaliperAngleSnap((v) => !v)}
-                aria-pressed={caliperAngleSnap}
-                className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium transition-colors ${
-                  caliperAngleSnap
-                    ? shiftKeyDown && measurePoints.length === 1
-                      ? 'bg-violet-500/30 border-violet-400 text-violet-200'
-                      : 'bg-sky-500/20 border-sky-500/60 text-sky-300'
-                    : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
-                }`}
-                title="When On, holding Shift forces horizontal, vertical, or 45° measurement"
-              >
-                <span>Shift H/V/45°: {caliperAngleSnap ? 'On' : 'Off'}</span>
-              </button>
-              {caliperAngleSnap && shiftKeyDown && measurePoints.length === 1 && (
-                <span className="px-1.5 py-0.5 rounded bg-violet-500/25 border border-violet-400/60 text-violet-200 text-[10px] font-mono font-semibold">
-                  {(() => {
-                    const target = activeSnapTarget?.point ?? hoverWorldPos;
-                    if (!target) return '0/45/90°';
-                    const { modeLabel } = constrainCaliperPoint(measurePoints[0], target);
-                    return modeLabel === 'H' ? '0° (H)' : modeLabel === 'V' ? '90° (V)' : '45°';
-                  })()}
-                </span>
-              )}
-              {measurePoints.length > 0 && (
+                )}
                 <button
                   type="button"
-                  onClick={() => setMeasurePoints([])}
+                  onClick={() => setAutoPinMeasures((v) => !v)}
+                  aria-pressed={autoPinMeasures}
+                  className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium transition-colors ${
+                    autoPinMeasures
+                      ? 'bg-amber-500/25 border-amber-400/70 text-amber-100'
+                      : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
+                  }`}
+                  title="When On, every completed measurement is automatically pinned so you can place multiple measurements rapidly"
+                >
+                  <Pin className="w-3 h-3" />
+                  <span>Auto-Pin: {autoPinMeasures ? 'On' : 'Off'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCaliperSnap((v) => !v)}
+                  aria-pressed={caliperSnap}
+                  className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium transition-colors ${
+                    caliperSnap
+                      ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
+                  }`}
+                  title="Toggle snapping to polygon vertices, midpoints, and edges"
+                >
+                  <Magnet className="w-3 h-3" />
+                  <span>Snap: {caliperSnap ? 'On' : 'Off'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCaliperAngleSnap((v) => !v)}
+                  aria-pressed={caliperAngleSnap}
+                  className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium transition-colors ${
+                    caliperAngleSnap
+                      ? shiftKeyDown && measurePoints.length === 1
+                        ? 'bg-violet-500/30 border-violet-400 text-violet-200'
+                        : 'bg-sky-500/20 border-sky-500/60 text-sky-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
+                  }`}
+                  title="When On, holding Shift forces horizontal, vertical, or 45° measurement"
+                >
+                  <span>Shift H/V/45°: {caliperAngleSnap ? 'On' : 'Off'}</span>
+                </button>
+                {caliperAngleSnap && shiftKeyDown && measurePoints.length === 1 && (
+                  <span className="px-1.5 py-0.5 rounded bg-violet-500/25 border border-violet-400/60 text-violet-200 text-[10px] font-mono font-semibold">
+                    {(() => {
+                      const target = activeSnapTarget?.point ?? hoverWorldPos;
+                      if (!target) return '0/45/90°';
+                      const { modeLabel } = constrainCaliperPoint(measurePoints[0], target);
+                      return modeLabel === 'H' ? '0° (H)' : modeLabel === 'V' ? '90° (V)' : '45°';
+                    })()}
+                  </span>
+                )}
+                {measurePoints.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMeasurePoints([]);
+                      setActiveMeasureLabelOffsetPx(DEFAULT_MEASURE_LABEL_OFFSET_PX);
+                    }}
+                    className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px]"
+                  >
+                    Clear
+                  </button>
+                )}
+                {pinnedMeasurements.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setPinnedMeasurements([])}
+                    className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-500/20 border border-slate-700 hover:border-rose-500/40 text-rose-300 text-[10px]"
+                    title="Remove all pinned measurements"
+                  >
+                    Clear Pins ({pinnedMeasurements.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMeasureMode(false);
+                    setMeasurePoints([]);
+                  }}
                   className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px]"
                 >
-                  Clear
+                  Done
                 </button>
+              </div>
+
+              {pinnedMeasurements.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-slate-800/80 text-[10px]">
+                  <span className="text-slate-400 mr-0.5">Pinned:</span>
+                  {pinnedMeasurements.map((pm, pmIdx) => {
+                    const dx = Math.abs(pm.p2.x - pm.p1.x);
+                    const dy = Math.abs(pm.p2.y - pm.p1.y);
+                    const dist = Math.hypot(dx, dy);
+                    return (
+                      <span
+                        key={pm.id}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-950/80 border border-slate-700 font-mono text-slate-200"
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: pm.color }}
+                        />
+                        <span>
+                          #{pmIdx + 1}: L {formatThickness(dist, thicknessUnit)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPinnedMeasurements((prev) =>
+                              prev.map((item) =>
+                                item.id === pm.id
+                                  ? {
+                                      ...item,
+                                      labelOffsetPx: {
+                                        ...DEFAULT_MEASURE_LABEL_OFFSET_PX,
+                                      },
+                                    }
+                                  : item
+                              )
+                            )
+                          }
+                          className="text-slate-400 hover:text-sky-300"
+                          title="Reset label position"
+                        >
+                          <RotateCcw className="w-2.5 h-2.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPinnedMeasurements((prev) =>
+                              prev.filter((item) => item.id !== pm.id)
+                            )
+                          }
+                          className="text-slate-400 hover:text-rose-300"
+                          title="Remove pinned measurement"
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      </span>
+                    );
+                  })}
+                  <span className="text-slate-500 ml-auto hidden sm:inline">
+                    Drag labels on canvas to reposition
+                  </span>
+                </div>
               )}
+            </div>
+          )}
+
+          {/* Compact Pinned Measurements HUD when Ruler Mode is closed */}
+          {!measureMode && !regionZoomMode && pinnedMeasurements.length > 0 && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="pointer-events-auto flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/90 border border-amber-500/45 text-amber-200 text-[10.5px] font-medium shadow-lg backdrop-blur-md"
+            >
+              <Pin className="w-3 h-3 text-amber-400 shrink-0" />
+              <span className="font-mono text-amber-200">
+                {pinnedMeasurements.length}{' '}
+                {pinnedMeasurements.length === 1 ? 'measurement' : 'measurements'} pinned
+              </span>
+              <span className="text-[10px] text-slate-400 hidden sm:inline">
+                (drag labels to move)
+              </span>
               <button
                 type="button"
                 onClick={() => {
-                  setMeasureMode(false);
-                  setMeasurePoints([]);
+                  setMeasureMode(true);
+                  setRegionZoomMode(false);
+                  setStackProbeMode(false);
+                  setCustomZTool('none');
                 }}
-                className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px]"
+                className="px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 text-[10px]"
+                title="Open Ruler to add more measurements"
               >
-                Done
+                + Measure
+              </button>
+              <button
+                type="button"
+                onClick={() => setPinnedMeasurements([])}
+                className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-500/20 border border-slate-700 hover:border-rose-500/40 text-slate-300 hover:text-rose-200 text-[10px]"
+                title="Clear all pinned measurements"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+
+          {/* Compact Pinned Stack Probes HUD when Stack Drawer is closed */}
+          {!stackProbeMode && !measureMode && !regionZoomMode && probedStacks.length > 0 && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="pointer-events-auto flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/90 border border-cyan-500/45 text-cyan-200 text-[10.5px] font-medium shadow-lg backdrop-blur-md"
+            >
+              <Crosshair className="w-3 h-3 text-cyan-400 shrink-0" />
+              <span className="font-mono text-cyan-200">
+                {probedStacks.length}{' '}
+                {probedStacks.length === 1 ? 'stack probe' : 'stack probes'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowStackLabelHoverInfo((v) => !v)}
+                aria-pressed={showStackLabelHoverInfo}
+                className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] transition-colors ${
+                  showStackLabelHoverInfo
+                    ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-100'
+                    : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
+                }`}
+                title="Show layer-by-layer thickness info when hovering over a stack probe label"
+              >
+                <Layers className="w-2.5 h-2.5" />
+                <span>Hover Info: {showStackLabelHoverInfo ? 'On' : 'Off'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setStackProbeMode(true);
+                  setMeasureMode(false);
+                  setRegionZoomMode(false);
+                  setCustomZTool('none');
+                }}
+                className="px-1.5 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-[10px]"
+                title="Open Stack Thickness Inspector"
+              >
+                Inspect
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setStackProbes([]);
+                  setHoveredStackProbeId(null);
+                }}
+                className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-500/20 border border-slate-700 hover:border-rose-500/40 text-slate-300 hover:text-rose-200 text-[10px]"
+                title="Clear all stack probes"
+              >
+                Clear
               </button>
             </div>
           )}
@@ -4503,6 +5879,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
               if (next) {
                 setMeasureMode(false);
                 setStackProbeMode(false);
+                setCustomZTool('none');
                 if (pickReleaseMode && onTogglePickReleaseMode) {
                   onTogglePickReleaseMode();
                 }
@@ -4539,7 +5916,10 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
           !zoomSelection &&
           !measureMode &&
           !stackProbeMode &&
-          !draggingProbeId && (() => {
+          !draggingProbeId &&
+          !hoveredStackProbeId &&
+          draggingBreakpointIdx === null &&
+          customZTool === 'none' && (() => {
             const activePoly = (pickReleaseMode && hoveredGhostPolygon) || hoveredPolygon;
             if (!activePoly) return null;
             const isGhostTarget = Boolean(pickReleaseMode && hoveredGhostPolygon);
@@ -4622,6 +6002,143 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
               </div>
             );
           })()}
+
+        {/* Stack Probe Label Hover Thickness Breakdown Card */}
+        {showStackLabelHoverInfo &&
+          hoveredStackProbeId &&
+          !draggingProbeId &&
+          !zoomSelection && (() => {
+            const idx = probedStacks.findIndex((s) => s.probe.id === hoveredStackProbeId);
+            if (idx < 0) return null;
+            const { probe, label, color, sample } = probedStacks[idx];
+            const baseline = idx > 0 ? probedStacks[0].sample : null;
+            const deltaTopNm = baseline
+              ? Math.round(
+                  (sample.surfaceTopY - sample.stackBottomY) -
+                    (baseline.surfaceTopY - baseline.stackBottomY)
+                )
+              : null;
+
+            const invZ = 1 / Math.max(0.12, zoom);
+            const unscaledX = toScreen(probe.xNm, 0).x;
+            const unscaledLineTopY = toScreen(0, rawMaxY).y - 26 * invZ;
+            const anchorX = unscaledX * zoom + pan.x;
+            const anchorY = unscaledLineTopY * zoom + pan.y;
+
+            const cardW = 252;
+            const estCardH = Math.min(250, 74 + Math.max(1, sample.layersTopToBottom.length) * 20);
+            const leftPx = Math.max(10, Math.min(Math.max(10, svgWidth - cardW - 10), anchorX - cardW / 2));
+            const topPx =
+              anchorY + 4 + estCardH > svgHeight - 10
+                ? Math.max(10, anchorY - 24 - estCardH)
+                : Math.max(10, anchorY + 4);
+
+            return (
+              <div
+                className="absolute pointer-events-none z-30 w-[252px] rounded-xl bg-slate-900/96 border text-white shadow-2xl backdrop-blur-md overflow-hidden"
+                style={{
+                  left: `${leftPx}px`,
+                  top: `${topPx}px`,
+                  borderColor: `${color}88`,
+                }}
+              >
+                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-slate-950/85 border-b border-slate-800">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold shrink-0 border"
+                      style={{
+                        color,
+                        borderColor: `${color}66`,
+                        backgroundColor: `${color}1f`,
+                      }}
+                    >
+                      {label}
+                    </span>
+                    <span className="font-mono text-[10.5px] text-slate-300 truncate">
+                      X = {(probe.xNm / 1000).toFixed(2)} µm
+                    </span>
+                  </div>
+                  {deltaTopNm !== null && (
+                    <span className="font-mono text-[10px] text-amber-300 shrink-0">
+                      ΔP1 {deltaTopNm >= 0 ? '+' : '-'}
+                      {formatThickness(Math.abs(deltaTopNm), thicknessUnit)}
+                    </span>
+                  )}
+                </div>
+
+                <div className="px-2.5 py-1.5 bg-slate-950/55 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-x-2.5 gap-y-0.5 text-[10px] font-mono">
+                  <span className="text-slate-400">
+                    Total:{' '}
+                    <strong className="text-white">
+                      {formatThickness(sample.totalMaterialThicknessNm, thicknessUnit)}
+                    </strong>
+                  </span>
+                  {sample.hasSubstrateLayers && sample.hasOverlayers && (
+                    <span className="text-slate-400">
+                      Films:{' '}
+                      <strong className="text-sky-300">
+                        {formatThickness(sample.overlayerThicknessNm, thicknessUnit)}
+                      </strong>
+                    </span>
+                  )}
+                  <span className="text-slate-400">
+                    Top Z:{' '}
+                    <strong className="text-slate-200">
+                      {formatThickness(sample.surfaceTopY - sample.stackBottomY, thicknessUnit)}
+                    </strong>
+                  </span>
+                </div>
+
+                <div className="divide-y divide-slate-800/60 max-h-44 overflow-hidden">
+                  {sample.layersTopToBottom.length === 0 ? (
+                    <div className="px-2.5 py-2 text-[10px] text-slate-500 italic">
+                      No material at this X coordinate
+                    </div>
+                  ) : (
+                    sample.layersTopToBottom.slice(0, 8).map((layer, lIdx) => (
+                      <div
+                        key={`hover_probe_layer_${lIdx}`}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1 text-[10.5px]"
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`w-2.5 h-2.5 rounded-xs shrink-0 ${
+                              layer.kind === 'gap'
+                                ? 'border border-dashed border-slate-500 bg-transparent'
+                                : 'border border-white/20'
+                            }`}
+                            style={
+                              layer.kind === 'material'
+                                ? { backgroundColor: layer.materialColor }
+                                : undefined
+                            }
+                          />
+                          <span className="truncate text-slate-200">{layer.materialName}</span>
+                          {layer.isSubstrate && (
+                            <span className="text-[9px] font-mono text-slate-500 shrink-0">
+                              Sub
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className={`font-mono font-semibold shrink-0 ${
+                            layer.kind === 'gap' ? 'text-amber-300/85' : 'text-emerald-300'
+                          }`}
+                        >
+                          {formatThickness(layer.thicknessNm, thicknessUnit)}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                  {sample.layersTopToBottom.length > 8 && (
+                    <div className="px-2.5 py-1 text-[9.5px] text-slate-400 text-center bg-slate-950/60">
+                      +{sample.layersTopToBottom.length - 8} more layers
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
       </div>
 
       {/* Stack Thickness Multi-Location Inspector Drawer */}
@@ -4686,6 +6203,28 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
+          </div>
+
+          {/* Stack Label Hover Info Option */}
+          <div className="px-3 py-1.5 border-b border-slate-800/80 bg-slate-950/70 flex items-center justify-between gap-2 shrink-0">
+            <span className="flex items-center gap-1.5 text-[10.5px] text-slate-300">
+              <Layers className="w-3 h-3 text-cyan-400 shrink-0" />
+              <span>Thickness info in label on hover</span>
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showStackLabelHoverInfo}
+              onClick={() => setShowStackLabelHoverInfo((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-semibold transition-colors shrink-0 ${
+                showStackLabelHoverInfo
+                  ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200'
+                  : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
+              }`}
+              title="Show layer-by-layer thickness breakdown when hovering over a stack probe label"
+            >
+              <span>{showStackLabelHoverInfo ? 'On' : 'Off'}</span>
+            </button>
           </div>
 
           {/* Live Cursor Readout */}

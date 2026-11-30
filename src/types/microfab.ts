@@ -444,6 +444,35 @@ export interface GdsLayoutData {
   concat?: GdsConcatConfig;
 }
 
+export type ProcessSpecCategory =
+  | 'film-thickness'
+  | 'etch-depth'
+  | 'critical-dimension'
+  | 'overlay-alignment'
+  | 'uniformity'
+  | 'step-coverage'
+  | 'selectivity'
+  | 'surface-roughness'
+  | 'stress-bow'
+  | 'electrical'
+  | 'inspection-metrology'
+  | 'custom';
+
+export interface ProcessSpecification {
+  id: string;
+  name: string;
+  category: ProcessSpecCategory;
+  customCategory?: string;
+  target?: number;
+  usl?: number; // Upper Spec Limit
+  lsl?: number; // Lower Spec Limit
+  unit: string;
+  stepId?: string; // Optional link to a process step
+  metrologyMethod?: string;
+  notes?: string;
+  enabled: boolean;
+}
+
 export interface ProcessFlow {
   id: string;
   title: string;
@@ -462,6 +491,7 @@ export interface ProcessFlow {
   toolLibrary?: CleanroomTool[]; // Custom & saved cleanroom tools linked to mechanisms
   variables?: DesignVariable[]; // Parametric design variables
   paramBindings?: Record<string, string>; // Flow-level parameter bindings (e.g. substrateWidth)
+  specifications?: ProcessSpecification[]; // Process control specs (Target, USL, LSL & category)
 }
 
 /**

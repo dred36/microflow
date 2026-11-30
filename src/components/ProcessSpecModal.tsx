@@ -1,0 +1,1650 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useMemo } from 'react';
+import {
+  ProcessFlow,
+  ProcessStep,
+  ProcessSpecCategory,
+  ProcessSpecification,
+} from '../types/microfab';
+import { ThicknessUnit, formatCleanDecimal } from '../lib/units';
+import { getMaterialById } from '../lib/materials';
+import {
+  X,
+  Target,
+  Plus,
+  Trash2,
+  Copy,
+  Search,
+  Eye,
+  EyeOff,
+  ArrowUp,
+  ArrowDown,
+  AlertTriangle,
+  CheckCircle2,
+  Sparkles,
+  FileSpreadsheet,
+  Layers,
+  Link2,
+  RefreshCw,
+  ArrowUpRight,
+  FolderKanban,
+} from 'lucide-react';
+
+interface ProcessSpecModalProps {
+  flow: ProcessFlow;
+  thicknessUnit: ThicknessUnit;
+  onUpdateFlow: (updated: ProcessFlow) => void;
+  onSelectStepIndex?: (stepIndex: number) => void;
+  onClose: () => void;
+}
+
+export interface SpecCategoryMeta {
+  id: ProcessSpecCategory;
+  label: string;
+  shortLabel: string;
+  defaultUnit: string;
+  badgeClass: string;
+  defaultMetrology: string;
+}
+
+export const SPEC_CATEGORIES: SpecCategoryMeta[] = [
+  {
+    id: 'film-thickness',
+    label: 'Film Thickness',
+    shortLabel: 'Thickness',
+    defaultUnit: 'nm',
+    badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
+    defaultMetrology: 'Ellipsometry',
+  },
+  {
+    id: 'etch-depth',
+    label: 'Etch Depth',
+    shortLabel: 'Etch Depth',
+    defaultUnit: 'nm',
+    badgeClass: 'bg-rose-500/15 text-rose-300 border-rose-500/35',
+    defaultMetrology: 'Profilometer / FIB-SEM',
+  },
+  {
+    id: 'critical-dimension',
+    label: 'Critical Dimension (CD)',
+    shortLabel: 'CD / Linewidth',
+    defaultUnit: 'nm',
+    badgeClass: 'bg-violet-500/15 text-violet-300 border-violet-500/35',
+    defaultMetrology: 'CD-SEM',
+  },
+  {
+    id: 'overlay-alignment',
+    label: 'Overlay / Alignment',
+    shortLabel: 'Overlay',
+    defaultUnit: 'nm',
+    badgeClass: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/35',
+    defaultMetrology: 'Optical Overlay',
+  },
+  {
+    id: 'uniformity',
+    label: 'Cross-Wafer Uniformity',
+    shortLabel: 'Uniformity',
+    defaultUnit: '%',
+    badgeClass: 'bg-teal-500/15 text-teal-300 border-teal-500/35',
+    defaultMetrology: '49-Pt Map',
+  },
+  {
+    id: 'step-coverage',
+    label: 'Step Coverage / Conformality',
+    shortLabel: 'Step Cov.',
+    defaultUnit: '%',
+    badgeClass: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/35',
+    defaultMetrology: 'X-SEM / TEM',
+  },
+  {
+    id: 'selectivity',
+    label: 'Etch Selectivity',
+    shortLabel: 'Selectivity',
+    defaultUnit: ':1',
+    badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/35',
+    defaultMetrology: 'Blanket Rate Ratio',
+  },
+  {
+    id: 'surface-roughness',
+    label: 'Surface Roughness (Ra / RMS)',
+    shortLabel: 'Roughness',
+    defaultUnit: 'nm',
+    badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
+    defaultMetrology: 'AFM',
+  },
+  {
+    id: 'stress-bow',
+    label: 'Film Stress / Wafer Bow',
+    shortLabel: 'Stress / Bow',
+    defaultUnit: 'MPa',
+    badgeClass: 'bg-orange-500/15 text-orange-300 border-orange-500/35',
+    defaultMetrology: 'Laser Bow Gauge',
+  },
+  {
+    id: 'electrical',
+    label: 'Electrical / Sheet Resistance',
+    shortLabel: 'Electrical',
+    defaultUnit: 'Ω/sq',
+    badgeClass: 'bg-yellow-500/15 text-yellow-300 border-yellow-500/35',
+    defaultMetrology: '4-Point Probe',
+  },
+  {
+    id: 'inspection-metrology',
+    label: 'Inspection / Defectivity',
+    shortLabel: 'Defectivity',
+    defaultUnit: 'defects/cm²',
+    badgeClass: 'bg-pink-500/15 text-pink-300 border-pink-500/35',
+    defaultMetrology: 'Darkfield Inspection',
+  },
+  {
+    id: 'custom',
+    label: 'Custom Category',
+    shortLabel: 'Custom',
+    defaultUnit: 'nm',
+    badgeClass: 'bg-slate-700/60 text-slate-200 border-slate-600',
+    defaultMetrology: '',
+  },
+];
+
+const SPEC_UNITS = [
+  'nm',
+  'µm',
+  'Å',
+  '%',
+  '°',
+  'MPa',
+  'Ω/sq',
+  'nm/min',
+  ':1',
+  'defects/cm²',
+  'V',
+  'mA',
+];
+
+const CATEGORY_MAP = new Map<ProcessSpecCategory, SpecCategoryMeta>(
+  SPEC_CATEGORIES.map((c) => [c.id, c])
+);
+
+const SPEC_PRESET_PACKS: {
+  id: string;
+  label: string;
+  specs: Omit<ProcessSpecification, 'id'>[];
+}[] = [
+  {
+    id: 'cmos-feol',
+    label: 'CMOS Gate & FEOL Pack',
+    specs: [
+      {
+        name: 'Gate Oxide Thickness (SiO2)',
+        category: 'film-thickness',
+        target: 10,
+        lsl: 9.2,
+        usl: 10.8,
+        unit: 'nm',
+        metrologyMethod: 'Ellipsometry',
+        notes: 'High-accuracy optical gate dielectric control',
+        enabled: true,
+      },
+      {
+        name: 'Poly-Si Gate Critical Dimension',
+        category: 'critical-dimension',
+        target: 250,
+        lsl: 230,
+        usl: 270,
+        unit: 'nm',
+        metrologyMethod: 'CD-SEM',
+        notes: 'After gate etch ADI/AEI',
+        enabled: true,
+      },
+      {
+        name: 'Poly-to-Oxide Etch Selectivity',
+        category: 'selectivity',
+        target: 35,
+        lsl: 20,
+        unit: ':1',
+        metrologyMethod: 'Blanket Rate Ratio',
+        notes: 'Minimum selectivity required at gate oxide stop',
+        enabled: true,
+      },
+      {
+        name: 'Gate-to-Active Overlay Error',
+        category: 'overlay-alignment',
+        target: 0,
+        lsl: -35,
+        usl: 35,
+        unit: 'nm',
+        metrologyMethod: 'Optical Overlay',
+        notes: '3-sigma alignment tolerance',
+        enabled: true,
+      },
+    ],
+  },
+  {
+    id: 'mems-etch',
+    label: 'MEMS Deep Etch & Thin Film Pack',
+    specs: [
+      {
+        name: 'DRIE Trench Etch Depth',
+        category: 'etch-depth',
+        target: 50,
+        lsl: 47.5,
+        usl: 52.5,
+        unit: 'µm',
+        metrologyMethod: 'Profilometer / FIB-SEM',
+        notes: 'Bosch DRIE structural trench depth',
+        enabled: true,
+      },
+      {
+        name: 'Si3N4 Structural Film Stress',
+        category: 'stress-bow',
+        target: 150,
+        lsl: 50,
+        usl: 250,
+        unit: 'MPa',
+        metrologyMethod: 'Laser Bow Gauge',
+        notes: 'Low-stress tensile LPCVD nitride',
+        enabled: true,
+      },
+      {
+        name: 'Post-CMP Surface Roughness (Ra)',
+        category: 'surface-roughness',
+        target: 0.4,
+        usl: 1.0,
+        unit: 'nm',
+        metrologyMethod: 'AFM',
+        notes: 'Maximum roughness for direct wafer bonding',
+        enabled: true,
+      },
+      {
+        name: 'Wafer-Scale Etch Uniformity (WIWNU)',
+        category: 'uniformity',
+        target: 2.0,
+        usl: 5.0,
+        unit: '%',
+        metrologyMethod: '49-Pt Map',
+        notes: '1-sigma / mean across 200mm wafer',
+        enabled: true,
+      },
+    ],
+  },
+];
+
+function createSpecId(): string {
+  return `spec_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/**
+ * Extracts a nominal numeric value (in `unit` compatible with spec) from a linked process step
+ * when the spec category maps directly to a step geometric parameter.
+ */
+function getLinkedStepNominal(
+  step: ProcessStep,
+  category: ProcessSpecCategory,
+  specUnit: string
+): { value: number; unit: string; sourceLabel: string } | null {
+  const convertNmToSpecUnit = (nm: number): { value: number; unit: string } | null => {
+    if (specUnit === 'nm') return { value: nm, unit: 'nm' };
+    if (specUnit === 'µm' || specUnit === 'um') {
+      return { value: Number((nm / 1000).toFixed(4)), unit: specUnit };
+    }
+    if (specUnit === 'Å' || specUnit === 'A') {
+      return { value: Number((nm * 10).toFixed(2)), unit: specUnit };
+    }
+    return null;
+  };
+
+  if (category === 'film-thickness') {
+    let nm: number | undefined;
+    let src = 'Deposition thickness';
+    if (step.type === 'deposition') {
+      nm = step.deposition?.thickness ?? step.thickness;
+    } else if (step.type === 'lithography') {
+      nm = step.lithography?.resistThickness;
+      src = 'Resist thickness';
+    } else if (step.type === 'cmp' && step.cmp?.mode === 'target-height') {
+      nm = step.cmp.targetHeight;
+      src = 'CMP target height';
+    }
+    if (nm !== undefined && Number.isFinite(nm)) {
+      const conv = convertNmToSpecUnit(nm);
+      if (conv) return { ...conv, sourceLabel: src };
+    }
+  }
+
+  if (category === 'etch-depth') {
+    let nm: number | undefined;
+    let src = 'Etch depth';
+    if (step.type === 'etch') {
+      nm = step.etch?.depth ?? step.thickness;
+    } else if (step.type === 'cmp' && step.cmp?.mode === 'polish-depth') {
+      nm = step.cmp.depth;
+      src = 'CMP polish depth';
+    } else if (step.type === 'dicing') {
+      nm = step.dicing?.cutDepth;
+      src = 'Dicing cut depth';
+    }
+    if (nm !== undefined && Number.isFinite(nm)) {
+      const conv = convertNmToSpecUnit(nm);
+      if (conv) return { ...conv, sourceLabel: src };
+    }
+  }
+
+  if (category === 'critical-dimension' && step.type === 'lithography') {
+    const windows = step.lithography?.windows || [];
+    if (windows.length > 0) {
+      const minW = Math.min(...windows.map((w) => Math.max(1, Math.abs(w.xEnd - w.xStart))));
+      const conv = convertNmToSpecUnit(minW);
+      if (conv) return { ...conv, sourceLabel: 'Min mask aperture' };
+    }
+  }
+
+  if (category === 'step-coverage' && step.type === 'deposition') {
+    const cov = step.deposition?.stepCoverage;
+    if (cov !== undefined && Number.isFinite(cov) && specUnit === '%') {
+      return {
+        value: Number(cov.toFixed(1)),
+        unit: '%',
+        sourceLabel: 'Deposition step coverage',
+      };
+    }
+  }
+
+  if (category === 'selectivity' && step.type === 'etch') {
+    const sel = step.etch?.selectivityToMask;
+    if (sel !== undefined && Number.isFinite(sel) && specUnit === ':1') {
+      return { value: sel, unit: ':1', sourceLabel: 'Etch selectivity to mask' };
+    }
+  }
+
+  return null;
+}
+
+type SpecDiagnostic = {
+  hasConflict: boolean;
+  conflictMessage?: string;
+  nominalStatus?: 'in-spec' | 'out-of-spec';
+  nominalLabel?: string;
+  toleranceText: string;
+};
+
+function evaluateSpec(
+  spec: ProcessSpecification,
+  linkedStep?: ProcessStep
+): SpecDiagnostic {
+  const { lsl, target, usl, unit } = spec;
+  const hasLsl = typeof lsl === 'number' && Number.isFinite(lsl);
+  const hasTarget = typeof target === 'number' && Number.isFinite(target);
+  const hasUsl = typeof usl === 'number' && Number.isFinite(usl);
+
+  let hasConflict = false;
+  let conflictMessage: string | undefined;
+
+  if (hasLsl && hasUsl && (lsl as number) > (usl as number)) {
+    hasConflict = true;
+    conflictMessage = 'LSL exceeds USL';
+  } else if (hasTarget && hasLsl && (target as number) < (lsl as number)) {
+    hasConflict = true;
+    conflictMessage = 'Target is below LSL';
+  } else if (hasTarget && hasUsl && (target as number) > (usl as number)) {
+    hasConflict = true;
+    conflictMessage = 'Target exceeds USL';
+  }
+
+  let toleranceText = 'No limits set';
+  if (hasLsl && hasUsl) {
+    if (hasTarget) {
+      const plus = (usl as number) - (target as number);
+      const minus = (target as number) - (lsl as number);
+      if (Math.abs(plus - minus) < 1e-6) {
+        toleranceText = `±${formatCleanDecimal(plus)} ${unit}`;
+      } else {
+        toleranceText = `+${formatCleanDecimal(plus)} / -${formatCleanDecimal(minus)} ${unit}`;
+      }
+    } else {
+      toleranceText = `[${formatCleanDecimal(lsl as number)}, ${formatCleanDecimal(usl as number)}] ${unit}`;
+    }
+  } else if (hasUsl) {
+    toleranceText = `≤ ${formatCleanDecimal(usl as number)} ${unit}`;
+  } else if (hasLsl) {
+    toleranceText = `≥ ${formatCleanDecimal(lsl as number)} ${unit}`;
+  } else if (hasTarget) {
+    toleranceText = `Target ${formatCleanDecimal(target as number)} ${unit}`;
+  }
+
+  let nominalStatus: 'in-spec' | 'out-of-spec' | undefined;
+  let nominalLabel: string | undefined;
+  if (linkedStep) {
+    const nom = getLinkedStepNominal(linkedStep, spec.category, unit);
+    if (nom) {
+      nominalLabel = `${formatCleanDecimal(nom.value)} ${nom.unit}`;
+      if (hasLsl || hasUsl) {
+        const belowLsl = hasLsl && nom.value < (lsl as number) - 1e-9;
+        const aboveUsl = hasUsl && nom.value > (usl as number) + 1e-9;
+        nominalStatus = belowLsl || aboveUsl ? 'out-of-spec' : 'in-spec';
+      }
+    }
+  }
+
+  return {
+    hasConflict,
+    conflictMessage,
+    nominalStatus,
+    nominalLabel,
+    toleranceText,
+  };
+}
+
+export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
+  flow,
+  thicknessUnit,
+  onUpdateFlow,
+  onSelectStepIndex,
+  onClose,
+}) => {
+  const specs = useMemo(() => flow.specifications || [], [flow.specifications]);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [categoryFilter, setCategoryFilter] = useState<ProcessSpecCategory | 'all'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled' | 'alerts'>('all');
+  const [groupByCategory, setGroupByCategory] = useState<boolean>(false);
+  const [showPresetMenu, setShowPresetMenu] = useState<boolean>(false);
+  const [editingUnitIds, setEditingUnitIds] = useState<Record<string, boolean>>({});
+
+  const stepById = useMemo(() => {
+    const map = new Map<string, { step: ProcessStep; index: number }>();
+    flow.steps.forEach((step, index) => {
+      map.set(step.id, { step, index });
+    });
+    return map;
+  }, [flow.steps]);
+
+  const commitSpecs = (nextSpecs: ProcessSpecification[]) => {
+    onUpdateFlow({
+      ...flow,
+      specifications: nextSpecs,
+    });
+  };
+
+  const handleAddSpec = (category: ProcessSpecCategory = 'film-thickness') => {
+    const meta = CATEGORY_MAP.get(category) || SPEC_CATEGORIES[0];
+    const defaultUnit =
+      meta.defaultUnit === 'nm' && thicknessUnit === 'um' ? 'µm' : meta.defaultUnit;
+    const newSpec: ProcessSpecification = {
+      id: createSpecId(),
+      name: `${meta.shortLabel} Spec ${specs.length + 1}`,
+      category,
+      target: undefined,
+      lsl: undefined,
+      usl: undefined,
+      unit: defaultUnit,
+      metrologyMethod: meta.defaultMetrology,
+      enabled: true,
+    };
+    commitSpecs([...specs, newSpec]);
+  };
+
+  const handleUpdateSpec = (
+    specId: string,
+    patch: Partial<ProcessSpecification>
+  ) => {
+    commitSpecs(
+      specs.map((s) => (s.id === specId ? { ...s, ...patch } : s))
+    );
+  };
+
+  const handleDuplicateSpec = (specId: string) => {
+    const idx = specs.findIndex((s) => s.id === specId);
+    if (idx < 0) return;
+    const src = specs[idx];
+    const copy: ProcessSpecification = {
+      ...src,
+      id: createSpecId(),
+      name: `${src.name} (Copy)`,
+    };
+    const next = [...specs];
+    next.splice(idx + 1, 0, copy);
+    commitSpecs(next);
+  };
+
+  const handleDeleteSpec = (specId: string) => {
+    commitSpecs(specs.filter((s) => s.id !== specId));
+  };
+
+  const handleMoveSpec = (specId: string, direction: -1 | 1) => {
+    const idx = specs.findIndex((s) => s.id === specId);
+    const targetIdx = idx + direction;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= specs.length) return;
+    const next = [...specs];
+    const [moved] = next.splice(idx, 1);
+    next.splice(targetIdx, 0, moved);
+    commitSpecs(next);
+  };
+
+  const handlePullTargetFromStep = (spec: ProcessSpecification) => {
+    if (!spec.stepId) return;
+    const linked = stepById.get(spec.stepId);
+    if (!linked) return;
+    const nom = getLinkedStepNominal(linked.step, spec.category, spec.unit);
+    if (!nom) return;
+    const val = nom.value;
+    const tol =
+      spec.category === 'step-coverage'
+        ? 10
+        : spec.category === 'selectivity'
+        ? Math.max(2, Number((val * 0.2).toFixed(1)))
+        : Number((Math.abs(val) * 0.1).toFixed(2));
+    handleUpdateSpec(spec.id, {
+      target: val,
+      lsl:
+        spec.lsl !== undefined
+          ? spec.lsl
+          : spec.category === 'step-coverage' || spec.category === 'selectivity'
+          ? Math.max(0, Number((val - tol).toFixed(2)))
+          : Number((val - tol).toFixed(2)),
+      usl:
+        spec.usl !== undefined
+          ? spec.usl
+          : spec.category === 'step-coverage'
+          ? Math.min(100, Number((val + tol).toFixed(2)))
+          : spec.category === 'selectivity'
+          ? undefined
+          : Number((val + tol).toFixed(2)),
+    });
+  };
+
+  const handleAutoGenerateFromFlow = () => {
+    const existingStepCats = new Set(
+      specs.filter((s) => s.stepId).map((s) => `${s.stepId}:${s.category}`)
+    );
+    const generated: ProcessSpecification[] = [];
+    const preferUm = thicknessUnit === 'um';
+    const convertNm = (nm: number) =>
+      preferUm ? Number((nm / 1000).toFixed(3)) : Number(nm.toFixed(1));
+    const lenUnit = preferUm ? 'µm' : 'nm';
+
+    flow.steps.forEach((step, idx) => {
+      if (!step.enabled) return;
+      if (step.type === 'deposition') {
+        const thick = step.deposition?.thickness ?? step.thickness;
+        if (thick && thick > 0 && !existingStepCats.has(`${step.id}:film-thickness`)) {
+          const mat = step.materialId
+            ? getMaterialById(flow.materials, step.materialId)
+            : undefined;
+          const target = convertNm(thick);
+          const margin = Number((target * 0.08).toFixed(preferUm ? 3 : 1));
+          generated.push({
+            id: createSpecId() + idx,
+            name: `${mat?.formula || mat?.name || step.title} Thickness`,
+            category: 'film-thickness',
+            target,
+            lsl: Math.max(0, Number((target - margin).toFixed(3))),
+            usl: Number((target + margin).toFixed(3)),
+            unit: lenUnit,
+            stepId: step.id,
+            metrologyMethod: 'Ellipsometry',
+            notes: `Step ${idx + 1}: ${step.title}`,
+            enabled: true,
+          });
+        }
+      } else if (step.type === 'etch') {
+        const depth = step.etch?.depth ?? step.thickness;
+        if (depth && depth > 0 && !existingStepCats.has(`${step.id}:etch-depth`)) {
+          const target = convertNm(depth);
+          const margin = Number((target * 0.1).toFixed(preferUm ? 3 : 1));
+          generated.push({
+            id: createSpecId() + idx,
+            name: `${step.title} Depth`,
+            category: 'etch-depth',
+            target,
+            lsl: Math.max(0, Number((target - margin).toFixed(3))),
+            usl: Number((target + margin).toFixed(3)),
+            unit: lenUnit,
+            stepId: step.id,
+            metrologyMethod: 'Profilometer / FIB-SEM',
+            notes: `Step ${idx + 1}: ${step.title}`,
+            enabled: true,
+          });
+        }
+      } else if (step.type === 'lithography') {
+        const windows = step.lithography?.windows || [];
+        if (windows.length > 0 && !existingStepCats.has(`${step.id}:critical-dimension`)) {
+          const minW = Math.min(
+            ...windows.map((w) => Math.max(1, Math.abs(w.xEnd - w.xStart)))
+          );
+          const target = convertNm(minW);
+          const margin = Number((target * 0.08).toFixed(preferUm ? 3 : 1));
+          generated.push({
+            id: createSpecId() + idx,
+            name: `${step.lithography?.maskName || step.title} Min CD`,
+            category: 'critical-dimension',
+            target,
+            lsl: Math.max(0, Number((target - margin).toFixed(3))),
+            usl: Number((target + margin).toFixed(3)),
+            unit: lenUnit,
+            stepId: step.id,
+            metrologyMethod: 'CD-SEM',
+            notes: `Step ${idx + 1}: ${step.title}`,
+            enabled: true,
+          });
+        }
+      } else if (
+        step.type === 'cmp' &&
+        step.cmp?.mode === 'target-height' &&
+        step.cmp.targetHeight !== undefined
+      ) {
+        if (!existingStepCats.has(`${step.id}:film-thickness`)) {
+          const target = convertNm(step.cmp.targetHeight);
+          const margin = Number((target * 0.05).toFixed(preferUm ? 3 : 1));
+          generated.push({
+            id: createSpecId() + idx,
+            name: `${step.title} Post-CMP Height`,
+            category: 'film-thickness',
+            target,
+            lsl: Math.max(0, Number((target - margin).toFixed(3))),
+            usl: Number((target + margin).toFixed(3)),
+            unit: lenUnit,
+            stepId: step.id,
+            metrologyMethod: 'Ellipsometry',
+            notes: `Step ${idx + 1}: ${step.title}`,
+            enabled: true,
+          });
+        }
+      } else if (
+        step.type === 'cmp' &&
+        step.cmp?.mode === 'polish-depth' &&
+        step.cmp.depth !== undefined
+      ) {
+        if (!existingStepCats.has(`${step.id}:etch-depth`)) {
+          const target = convertNm(step.cmp.depth);
+          const margin = Number((target * 0.08).toFixed(preferUm ? 3 : 1));
+          generated.push({
+            id: createSpecId() + idx,
+            name: `${step.title} CMP Polish Depth`,
+            category: 'etch-depth',
+            target,
+            lsl: Math.max(0, Number((target - margin).toFixed(3))),
+            usl: Number((target + margin).toFixed(3)),
+            unit: lenUnit,
+            stepId: step.id,
+            metrologyMethod: 'Profilometer',
+            notes: `Step ${idx + 1}: ${step.title}`,
+            enabled: true,
+          });
+        }
+      }
+    });
+
+    if (generated.length > 0) {
+      commitSpecs([...specs, ...generated]);
+    }
+  };
+
+  const handleApplyPresetPack = (packId: string) => {
+    const pack = SPEC_PRESET_PACKS.find((p) => p.id === packId);
+    if (!pack) return;
+    const existingNames = new Set(specs.map((s) => s.name.toLowerCase()));
+    const toAdd = pack.specs
+      .filter((s) => !existingNames.has(s.name.toLowerCase()))
+      .map((s) => ({ ...s, id: createSpecId() }));
+    if (toAdd.length > 0) {
+      commitSpecs([...specs, ...toAdd]);
+    }
+    setShowPresetMenu(false);
+  };
+
+  const handleExportSpecsCsv = () => {
+    const escapeCsv = (val: string | number | undefined) => {
+      if (val === undefined || val === null) return '';
+      const str = String(val);
+      if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+        return `"${str.replace(/"/g, '""')}"`;
+      }
+      return str;
+    };
+
+    const headers = [
+      'Spec #',
+      'Enabled',
+      'Name',
+      'Category',
+      'Custom Category',
+      'LSL',
+      'Target',
+      'USL',
+      'Unit',
+      'Linked Step',
+      'Metrology Method',
+      'Notes',
+    ];
+    const rows = specs.map((spec, idx) => {
+      const catMeta = CATEGORY_MAP.get(spec.category);
+      const linked = spec.stepId ? stepById.get(spec.stepId) : undefined;
+      return [
+        idx + 1,
+        spec.enabled ? 'Active' : 'Disabled',
+        spec.name,
+        catMeta?.label || spec.category,
+        spec.category === 'custom' ? spec.customCategory || '' : '',
+        spec.lsl ?? '',
+        spec.target ?? '',
+        spec.usl ?? '',
+        spec.unit,
+        linked ? `Step ${linked.index + 1}: ${linked.step.title}` : 'Flow-level',
+        spec.metrologyMethod || '',
+        spec.notes || '',
+      ]
+        .map(escapeCsv)
+        .join(',');
+    });
+
+    const csvContent = [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const slug = (flow.title || 'process_flow')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '');
+    a.download = `${slug || 'process'}_specifications.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const diagnosticsById = useMemo(() => {
+    const map = new Map<string, SpecDiagnostic>();
+    for (const spec of specs) {
+      const linked = spec.stepId ? stepById.get(spec.stepId)?.step : undefined;
+      map.set(spec.id, evaluateSpec(spec, linked));
+    }
+    return map;
+  }, [specs, stepById]);
+
+  const summaryStats = useMemo(() => {
+    let activeCount = 0;
+    let linkedCount = 0;
+    let alertCount = 0;
+    const categoriesUsed = new Set<string>();
+    for (const spec of specs) {
+      if (spec.enabled) activeCount += 1;
+      if (spec.stepId && stepById.has(spec.stepId)) linkedCount += 1;
+      categoriesUsed.add(
+        spec.category === 'custom' && spec.customCategory?.trim()
+          ? `custom:${spec.customCategory.trim().toLowerCase()}`
+          : spec.category
+      );
+      const diag = diagnosticsById.get(spec.id);
+      if (diag?.hasConflict || diag?.nominalStatus === 'out-of-spec') {
+        alertCount += 1;
+      }
+    }
+    return {
+      total: specs.length,
+      activeCount,
+      linkedCount,
+      alertCount,
+      categoryCount: categoriesUsed.size,
+    };
+  }, [specs, stepById, diagnosticsById]);
+
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<ProcessSpecCategory, number>();
+    for (const spec of specs) {
+      counts.set(spec.category, (counts.get(spec.category) || 0) + 1);
+    }
+    return counts;
+  }, [specs]);
+
+  const filteredSpecs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return specs.filter((spec) => {
+      if (categoryFilter !== 'all' && spec.category !== categoryFilter) {
+        return false;
+      }
+      const diag = diagnosticsById.get(spec.id);
+      if (statusFilter === 'enabled' && !spec.enabled) return false;
+      if (statusFilter === 'disabled' && spec.enabled) return false;
+      if (
+        statusFilter === 'alerts' &&
+        !diag?.hasConflict &&
+        diag?.nominalStatus !== 'out-of-spec'
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      const catLabel =
+        spec.category === 'custom' && spec.customCategory
+          ? spec.customCategory
+          : CATEGORY_MAP.get(spec.category)?.label || spec.category;
+      const linked = spec.stepId ? stepById.get(spec.stepId) : undefined;
+      const haystack = [
+        spec.name,
+        catLabel,
+        spec.customCategory || '',
+        spec.unit,
+        spec.metrologyMethod || '',
+        spec.notes || '',
+        linked ? `step ${linked.index + 1} ${linked.step.title}` : '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [specs, categoryFilter, statusFilter, searchQuery, diagnosticsById, stepById]);
+
+  const groupedSpecs = useMemo(() => {
+    if (!groupByCategory) {
+      return [{ key: 'all', label: '', badgeClass: '', items: filteredSpecs }];
+    }
+    const groups = new Map<
+      string,
+      { key: string; label: string; badgeClass: string; items: ProcessSpecification[] }
+    >();
+    for (const spec of filteredSpecs) {
+      const meta = CATEGORY_MAP.get(spec.category) || SPEC_CATEGORIES[0];
+      const customName =
+        spec.category === 'custom' && spec.customCategory?.trim()
+          ? spec.customCategory.trim()
+          : null;
+      const groupKey = customName ? `custom:${customName.toLowerCase()}` : spec.category;
+      const label = customName ? `Custom · ${customName}` : meta.label;
+      if (!groups.has(groupKey)) {
+        groups.set(groupKey, {
+          key: groupKey,
+          label,
+          badgeClass: meta.badgeClass,
+          items: [],
+        });
+      }
+      groups.get(groupKey)!.items.push(spec);
+    }
+    return Array.from(groups.values());
+  }, [filteredSpecs, groupByCategory]);
+
+  const renderSpecRow = (spec: ProcessSpecification) => {
+    const globalIdx = specs.findIndex((s) => s.id === spec.id);
+    const catMeta = CATEGORY_MAP.get(spec.category) || SPEC_CATEGORIES[0];
+    const linked = spec.stepId ? stepById.get(spec.stepId) : undefined;
+    const diag = diagnosticsById.get(spec.id) || evaluateSpec(spec, linked?.step);
+    const isCustomUnitMode =
+      editingUnitIds[spec.id] || !SPEC_UNITS.includes(spec.unit);
+    const stepNominalAvailable =
+      linked !== undefined &&
+      getLinkedStepNominal(linked.step, spec.category, spec.unit) !== null;
+
+    // Visual gauge positioning for LSL - Target - USL
+    const hasLsl = typeof spec.lsl === 'number' && Number.isFinite(spec.lsl);
+    const hasTarget = typeof spec.target === 'number' && Number.isFinite(spec.target);
+    const hasUsl = typeof spec.usl === 'number' && Number.isFinite(spec.usl);
+    const targetPct =
+      hasLsl && hasUsl && hasTarget && !diag.hasConflict && (spec.usl as number) > (spec.lsl as number)
+        ? Math.max(
+            0,
+            Math.min(
+              100,
+              (((spec.target as number) - (spec.lsl as number)) /
+                ((spec.usl as number) - (spec.lsl as number))) *
+                100
+            )
+          )
+        : 50;
+
+    return (
+      <tr
+        key={spec.id}
+        className={`border-b border-slate-800/80 transition-colors align-top ${
+          !spec.enabled
+            ? 'bg-slate-950/50 opacity-60'
+            : diag.hasConflict || diag.nominalStatus === 'out-of-spec'
+            ? 'bg-rose-950/15 hover:bg-rose-950/25'
+            : 'hover:bg-slate-800/35'
+        }`}
+      >
+        {/* Index & Enabled */}
+        <td className="px-2.5 py-2.5 whitespace-nowrap">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleUpdateSpec(spec.id, { enabled: !spec.enabled })}
+              className={`p-1 rounded-md border transition-colors ${
+                spec.enabled
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25'
+                  : 'bg-slate-800 border-slate-700 text-slate-500 hover:text-slate-300'
+              }`}
+              title={spec.enabled ? 'Disable specification' : 'Enable specification'}
+            >
+              {spec.enabled ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+            </button>
+            <span className="font-mono text-[11px] text-slate-400 tabular-nums w-5 text-center">
+              {globalIdx + 1}
+            </span>
+          </div>
+        </td>
+
+        {/* Spec Name, Metrology & Notes */}
+        <td className="px-2.5 py-2.5 min-w-[210px]">
+          <input
+            type="text"
+            value={spec.name}
+            onChange={(e) => handleUpdateSpec(spec.id, { name: e.target.value })}
+            placeholder="Specification name (e.g. Gate Oxide Thickness)"
+            className="w-full px-2 py-1 rounded-md bg-slate-950 border border-slate-700/80 text-xs font-semibold text-white placeholder-slate-500 focus:outline-none focus:border-teal-400"
+          />
+          <div className="mt-1.5 flex items-center gap-1.5">
+            <input
+              type="text"
+              value={spec.metrologyMethod || ''}
+              onChange={(e) =>
+                handleUpdateSpec(spec.id, { metrologyMethod: e.target.value })
+              }
+              placeholder="Metrology (e.g. Ellipsometry)"
+              className="w-36 px-1.5 py-0.5 rounded bg-slate-900/90 border border-slate-800 text-[10.5px] text-slate-300 placeholder-slate-600 focus:outline-none focus:border-teal-500/70"
+            />
+            <input
+              type="text"
+              value={spec.notes || ''}
+              onChange={(e) => handleUpdateSpec(spec.id, { notes: e.target.value })}
+              placeholder="Notes / sampling plan..."
+              className="flex-1 min-w-[90px] px-1.5 py-0.5 rounded bg-slate-900/90 border border-slate-800 text-[10.5px] text-slate-400 placeholder-slate-600 focus:outline-none focus:border-teal-500/70"
+            />
+          </div>
+        </td>
+
+        {/* Category */}
+        <td className="px-2.5 py-2.5 min-w-[170px]">
+          <select
+            value={spec.category}
+            onChange={(e) => {
+              const nextCat = e.target.value as ProcessSpecCategory;
+              const nextMeta = CATEGORY_MAP.get(nextCat);
+              const patch: Partial<ProcessSpecification> = { category: nextCat };
+              if (nextMeta && !spec.metrologyMethod?.trim()) {
+                patch.metrologyMethod = nextMeta.defaultMetrology;
+              }
+              if (nextMeta && nextCat !== 'custom') {
+                const prevMeta = CATEGORY_MAP.get(spec.category);
+                if (!spec.unit || (prevMeta && spec.unit === prevMeta.defaultUnit)) {
+                  patch.unit =
+                    nextMeta.defaultUnit === 'nm' && thicknessUnit === 'um'
+                      ? 'µm'
+                      : nextMeta.defaultUnit;
+                }
+              }
+              handleUpdateSpec(spec.id, patch);
+            }}
+            className="w-full px-2 py-1 rounded-md bg-slate-950 border border-slate-700/80 text-xs font-medium text-slate-100 focus:outline-none focus:border-teal-400"
+          >
+            {SPEC_CATEGORIES.map((cat) => (
+              <option key={cat.id} value={cat.id}>
+                {cat.label}
+              </option>
+            ))}
+          </select>
+
+          {spec.category === 'custom' ? (
+            <input
+              type="text"
+              value={spec.customCategory || ''}
+              onChange={(e) =>
+                handleUpdateSpec(spec.id, { customCategory: e.target.value })
+              }
+              placeholder="Enter custom category..."
+              className="mt-1.5 w-full px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10.5px] text-slate-200 placeholder-slate-500 focus:outline-none focus:border-teal-400"
+            />
+          ) : (
+            <div className="mt-1.5">
+              <span
+                className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[9.5px] font-mono font-semibold ${catMeta.badgeClass}`}
+              >
+                {catMeta.shortLabel}
+              </span>
+            </div>
+          )}
+        </td>
+
+        {/* Linked Step */}
+        <td className="px-2.5 py-2.5 min-w-[175px]">
+          <div className="flex items-center gap-1">
+            <select
+              value={spec.stepId || ''}
+              onChange={(e) =>
+                handleUpdateSpec(spec.id, {
+                  stepId: e.target.value || undefined,
+                })
+              }
+              className="flex-1 min-w-0 px-2 py-1 rounded-md bg-slate-950 border border-slate-700/80 text-[11px] text-slate-200 focus:outline-none focus:border-teal-400"
+            >
+              <option value="">Flow-level (General)</option>
+              {flow.steps.map((st, idx) => (
+                <option key={st.id} value={st.id}>
+                  Step {idx + 1}: {st.title}
+                </option>
+              ))}
+            </select>
+            {linked && onSelectStepIndex && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectStepIndex(linked.index);
+                  onClose();
+                }}
+                className="p-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-400 shrink-0"
+                title={`Jump to Step ${linked.index + 1}`}
+              >
+                <ArrowUpRight className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+
+          <div className="mt-1.5 flex items-center justify-between gap-1">
+            {diag.nominalLabel ? (
+              <span
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono text-[9.5px] ${
+                  diag.nominalStatus === 'out-of-spec'
+                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-300 font-semibold'
+                    : diag.nominalStatus === 'in-spec'
+                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                    : 'bg-slate-800 border-slate-700 text-slate-300'
+                }`}
+                title="Current nominal parameter from linked step"
+              >
+                <Link2 className="w-2.5 h-2.5 shrink-0" />
+                <span>Step: {diag.nominalLabel}</span>
+              </span>
+            ) : (
+              <span className="text-[10px] text-slate-500 font-mono">
+                {linked ? 'Manual check' : 'Unlinked'}
+              </span>
+            )}
+
+            {stepNominalAvailable && (
+              <button
+                type="button"
+                onClick={() => handlePullTargetFromStep(spec)}
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-teal-300 text-[9.5px] font-medium shrink-0"
+                title="Pull nominal value from linked step as Target (and fill missing limits)"
+              >
+                <RefreshCw className="w-2.5 h-2.5" />
+                <span>Sync</span>
+              </button>
+            )}
+          </div>
+        </td>
+
+        {/* LSL */}
+        <td className="px-2 py-2.5 w-[96px]">
+          <input
+            type="number"
+            step="any"
+            value={spec.lsl ?? ''}
+            onChange={(e) => {
+              const raw = e.target.value;
+              const num = raw === '' ? undefined : Number(raw);
+              if (num === undefined || Number.isFinite(num)) {
+                handleUpdateSpec(spec.id, { lsl: num });
+              }
+            }}
+            placeholder="None"
+            className={`w-full px-2 py-1 rounded-md bg-slate-950 border font-mono text-xs text-right tabular-nums focus:outline-none ${
+              diag.hasConflict
+                ? 'border-rose-500/70 text-rose-200 focus:border-rose-400'
+                : 'border-slate-700/80 text-slate-100 focus:border-teal-400'
+            }`}
+          />
+          <div className="mt-1 text-[9.5px] font-mono text-slate-500 text-right">
+            LSL
+          </div>
+        </td>
+
+        {/* Target */}
+        <td className="px-2 py-2.5 w-[100px]">
+          <input
+            type="number"
+            step="any"
+            value={spec.target ?? ''}
+            onChange={(e) => {
+              const raw = e.target.value;
+              const num = raw === '' ? undefined : Number(raw);
+              if (num === undefined || Number.isFinite(num)) {
+                handleUpdateSpec(spec.id, { target: num });
+              }
+            }}
+            placeholder="None"
+            className={`w-full px-2 py-1 rounded-md bg-slate-950 border font-mono text-xs font-semibold text-right tabular-nums focus:outline-none ${
+              diag.hasConflict
+                ? 'border-rose-500/70 text-rose-200 focus:border-rose-400'
+                : 'border-teal-500/45 text-teal-200 focus:border-teal-400'
+            }`}
+          />
+          <div className="mt-1 text-[9.5px] font-mono text-teal-400/80 text-right">
+            Target
+          </div>
+        </td>
+
+        {/* USL */}
+        <td className="px-2 py-2.5 w-[96px]">
+          <input
+            type="number"
+            step="any"
+            value={spec.usl ?? ''}
+            onChange={(e) => {
+              const raw = e.target.value;
+              const num = raw === '' ? undefined : Number(raw);
+              if (num === undefined || Number.isFinite(num)) {
+                handleUpdateSpec(spec.id, { usl: num });
+              }
+            }}
+            placeholder="None"
+            className={`w-full px-2 py-1 rounded-md bg-slate-950 border font-mono text-xs text-right tabular-nums focus:outline-none ${
+              diag.hasConflict
+                ? 'border-rose-500/70 text-rose-200 focus:border-rose-400'
+                : 'border-slate-700/80 text-slate-100 focus:border-teal-400'
+            }`}
+          />
+          <div className="mt-1 text-[9.5px] font-mono text-slate-500 text-right">
+            USL
+          </div>
+        </td>
+
+        {/* Unit */}
+        <td className="px-2 py-2.5 w-[96px]">
+          {isCustomUnitMode ? (
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                value={spec.unit}
+                onChange={(e) => handleUpdateSpec(spec.id, { unit: e.target.value })}
+                placeholder="unit"
+                className="w-full px-1.5 py-1 rounded-md bg-slate-950 border border-slate-700 font-mono text-xs text-slate-100 focus:outline-none focus:border-teal-400"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingUnitIds((prev) => ({ ...prev, [spec.id]: false }));
+                  if (!SPEC_UNITS.includes(spec.unit)) {
+                    handleUpdateSpec(spec.id, { unit: 'nm' });
+                  }
+                }}
+                className="p-1 rounded bg-slate-800 text-slate-400 hover:text-white text-[10px]"
+                title="Switch back to unit presets"
+              >
+                ×
+              </button>
+            </div>
+          ) : (
+            <select
+              value={spec.unit}
+              onChange={(e) => {
+                if (e.target.value === '__custom__') {
+                  setEditingUnitIds((prev) => ({ ...prev, [spec.id]: true }));
+                } else {
+                  handleUpdateSpec(spec.id, { unit: e.target.value });
+                }
+              }}
+              className="w-full px-1.5 py-1 rounded-md bg-slate-950 border border-slate-700/80 font-mono text-xs text-slate-200 focus:outline-none focus:border-teal-400"
+            >
+              {SPEC_UNITS.map((u) => (
+                <option key={u} value={u}>
+                  {u}
+                </option>
+              ))}
+              <option value="__custom__">Custom...</option>
+            </select>
+          )}
+        </td>
+
+        {/* Spec Window & Validation */}
+        <td className="px-2.5 py-2.5 min-w-[145px]">
+          <div className="flex items-center justify-between gap-1.5 text-[10.5px] font-mono">
+            <span
+              className={
+                diag.hasConflict
+                  ? 'text-rose-300 font-semibold'
+                  : diag.nominalStatus === 'out-of-spec'
+                  ? 'text-rose-300 font-semibold'
+                  : 'text-slate-200'
+              }
+            >
+              {diag.hasConflict ? diag.conflictMessage : diag.toleranceText}
+            </span>
+            {diag.hasConflict ? (
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+            ) : diag.nominalStatus === 'out-of-spec' ? (
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+            ) : diag.nominalStatus === 'in-spec' ? (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            ) : null}
+          </div>
+
+          {/* Visual Tolerance Bar */}
+          <div className="mt-2 h-2 rounded-full bg-slate-950 border border-slate-800 relative overflow-hidden">
+            {(hasLsl || hasUsl) && !diag.hasConflict && (
+              <div
+                className={`absolute inset-y-0 rounded-full ${
+                  diag.nominalStatus === 'out-of-spec'
+                    ? 'bg-rose-500/35'
+                    : 'bg-teal-500/30'
+                }`}
+                style={{
+                  left: hasLsl ? '10%' : '0%',
+                  right: hasUsl ? '10%' : '0%',
+                }}
+              />
+            )}
+            {hasTarget && !diag.hasConflict && (
+              <div
+                className="absolute top-0 bottom-0 w-1 -ml-0.5 rounded-full bg-teal-300 shadow"
+                style={{
+                  left: `${10 + targetPct * 0.8}%`,
+                }}
+                title={`Target: ${spec.target} ${spec.unit}`}
+              />
+            )}
+          </div>
+          {diag.nominalStatus === 'out-of-spec' && (
+            <div className="mt-1 text-[9.5px] text-rose-300 font-mono">
+              Linked step out of limits
+            </div>
+          )}
+        </td>
+
+        {/* Actions */}
+        <td className="px-2 py-2.5 whitespace-nowrap">
+          <div className="flex items-center justify-end gap-0.5">
+            <button
+              type="button"
+              onClick={() => handleMoveSpec(spec.id, -1)}
+              disabled={globalIdx === 0}
+              className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none"
+              title="Move up"
+            >
+              <ArrowUp className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleMoveSpec(spec.id, 1)}
+              disabled={globalIdx === specs.length - 1}
+              className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none"
+              title="Move down"
+            >
+              <ArrowDown className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDuplicateSpec(spec.id)}
+              className="p-1 rounded text-slate-400 hover:text-sky-300 hover:bg-slate-800"
+              title="Duplicate specification"
+            >
+              <Copy className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDeleteSpec(spec.id)}
+              className="p-1 rounded text-slate-400 hover:text-rose-400 hover:bg-slate-800"
+              title="Delete specification"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </td>
+      </tr>
+    );
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-100">
+      <div className="w-full max-w-6xl h-[90vh] flex flex-col rounded-2xl bg-slate-900 border border-slate-700/90 shadow-2xl overflow-hidden text-slate-200">
+        {/* Top Modal Header */}
+        <div className="px-4 sm:px-5 py-3 bg-slate-950/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-teal-500/15 border border-teal-500/40 flex items-center justify-center text-teal-300 shrink-0">
+              <Target className="w-4 h-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-sm sm:text-base font-bold text-white tracking-tight">
+                  Process Specification Manager
+                </h2>
+                <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 font-mono text-[10.5px] text-teal-300">
+                  {summaryStats.total} {summaryStats.total === 1 ? 'spec' : 'specs'}
+                </span>
+                {summaryStats.alertCount > 0 && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/40 font-mono text-[10.5px] text-rose-300">
+                    <AlertTriangle className="w-3 h-3" />
+                    {summaryStats.alertCount} alert{summaryStats.alertCount > 1 ? 's' : ''}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 truncate">
+                Define Target, Lower Spec Limit (LSL), Upper Spec Limit (USL), and specification categories for {flow.title}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={handleAutoGenerateFromFlow}
+              disabled={flow.steps.length === 0}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-xs font-medium disabled:opacity-40 transition-colors"
+              title="Auto-create draft specs from enabled deposition, etch, lithography, and CMP steps"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Pull from Flow</span>
+            </button>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowPresetMenu((v) => !v)}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium transition-colors"
+              >
+                <Layers className="w-3.5 h-3.5 text-indigo-400" />
+                <span>Templates</span>
+              </button>
+              {showPresetMenu && (
+                <div className="absolute right-0 mt-1.5 w-64 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl py-1.5 z-30 text-xs">
+                  <div className="px-3 py-1 text-[10px] font-mono uppercase tracking-wider text-slate-500">
+                    Add Spec Starter Pack
+                  </div>
+                  {SPEC_PRESET_PACKS.map((pack) => (
+                    <button
+                      key={pack.id}
+                      type="button"
+                      onClick={() => handleApplyPresetPack(pack.id)}
+                      className="w-full px-3 py-2 text-left hover:bg-slate-800 text-slate-200 flex items-center justify-between gap-2"
+                    >
+                      <span>{pack.label}</span>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        +{pack.specs.length}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleExportSpecsCsv}
+              disabled={specs.length === 0}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 text-xs font-medium disabled:opacity-40 transition-colors"
+              title="Export Process Specifications table as CSV"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>CSV</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                handleAddSpec(categoryFilter === 'all' ? 'film-thickness' : categoryFilter)
+              }
+              className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-md transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Spec</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition-colors ml-1"
+              aria-label="Close Process Specification Manager"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Summary & Filter Toolbar */}
+        <div className="px-4 sm:px-5 py-2.5 bg-slate-900/95 border-b border-slate-800 space-y-2 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {/* Search & Status Filters */}
+            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+              <div className="relative flex-1 max-w-xs">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search specs, categories, metrology, steps..."
+                  className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-teal-400"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[11px]">
+                {(
+                  [
+                    { id: 'all', label: `All (${summaryStats.total})` },
+                    { id: 'enabled', label: `Active (${summaryStats.activeCount})` },
+                    {
+                      id: 'disabled',
+                      label: `Off (${summaryStats.total - summaryStats.activeCount})`,
+                    },
+                    { id: 'alerts', label: `Alerts (${summaryStats.alertCount})` },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setStatusFilter(tab.id)}
+                    className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                      statusFilter === tab.id
+                        ? tab.id === 'alerts' && summaryStats.alertCount > 0
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-teal-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Grouping Toggle & Quick Metrics */}
+            <div className="flex items-center gap-2 text-[11px]">
+              <span className="hidden md:inline text-slate-400 font-mono">
+                {summaryStats.categoryCount} {summaryStats.categoryCount === 1 ? 'category' : 'categories'} · {summaryStats.linkedCount} step-linked
+              </span>
+              <button
+                type="button"
+                onClick={() => setGroupByCategory((v) => !v)}
+                aria-pressed={groupByCategory}
+                className={`flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                  groupByCategory
+                    ? 'bg-teal-600/20 border-teal-500/50 text-teal-200'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
+                }`}
+              >
+                <FolderKanban className="w-3.5 h-3.5" />
+                <span>Group by Category</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Category Filter Strip */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <button
+              type="button"
+              onClick={() => setCategoryFilter('all')}
+              className={`px-2 py-0.5 rounded-md border text-[10.5px] font-medium whitespace-nowrap transition-colors ${
+                categoryFilter === 'all'
+                  ? 'bg-teal-600 border-teal-500 text-white'
+                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              All Categories
+            </button>
+            {SPEC_CATEGORIES.map((cat) => {
+              const count = categoryCounts.get(cat.id) || 0;
+              const isSelected = categoryFilter === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() =>
+                    setCategoryFilter(isSelected ? 'all' : cat.id)
+                  }
+                  className={`px-2 py-0.5 rounded-md border text-[10.5px] font-medium whitespace-nowrap transition-colors flex items-center gap-1 ${
+                    isSelected
+                      ? 'bg-teal-600 border-teal-500 text-white'
+                      : count > 0
+                      ? 'bg-slate-950 border-slate-700 text-slate-200 hover:border-slate-500'
+                      : 'bg-slate-950/60 border-slate-800/80 text-slate-500 hover:text-slate-300'
+                  }`}
+                >
+                  <span>{cat.shortLabel}</span>
+                  {count > 0 && (
+                    <span className="font-mono text-[9.5px] opacity-80">
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Specifications Table Body */}
+        <div className="flex-1 overflow-auto bg-slate-950/40">
+          {specs.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center p-8 text-center space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-teal-500/10 border border-teal-500/30 flex items-center justify-center text-teal-400">
+                <Target className="w-6 h-6" />
+              </div>
+              <div className="space-y-1 max-w-md">
+                <h3 className="text-sm font-bold text-white">
+                  No Process Specifications Defined Yet
+                </h3>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Add process control limits (LSL, Target, USL) by specification category such as Film Thickness, Etch Depth, Critical Dimension, Overlay, Uniformity, or custom metrics.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleAddSpec('film-thickness')}
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-lg transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add First Specification</span>
+                </button>
+                {flow.steps.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleAutoGenerateFromFlow}
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-xs font-medium transition-colors"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Auto-Generate from Flow Steps</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleApplyPresetPack('cmos-feol')}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium transition-colors"
+                >
+                  <Layers className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>Load CMOS Starter Specs</span>
+                </button>
+              </div>
+            </div>
+          ) : filteredSpecs.length === 0 ? (
+            <div className="p-10 text-center space-y-2">
+              <div className="text-xs font-semibold text-slate-300">
+                No specifications match the active filters
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setCategoryFilter('all');
+                  setStatusFilter('all');
+                }}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-teal-300 text-xs font-medium"
+              >
+                Reset Filters
+              </button>
+            </div>
+          ) : (
+            <table className="w-full border-collapse text-left">
+              <thead className="sticky top-0 z-10 bg-slate-900/95 backdrop-blur-sm border-b border-slate-800 text-[10.5px] font-mono uppercase tracking-wider text-slate-400">
+                <tr>
+                  <th className="px-2.5 py-2 w-16"># / On</th>
+                  <th className="px-2.5 py-2">Specification / Metrology / Notes</th>
+                  <th className="px-2.5 py-2">Category</th>
+                  <th className="px-2.5 py-2">Linked Step</th>
+                  <th className="px-2 py-2 text-right">LSL</th>
+                  <th className="px-2 py-2 text-right text-teal-300">Target</th>
+                  <th className="px-2 py-2 text-right">USL</th>
+                  <th className="px-2 py-2">Unit</th>
+                  <th className="px-2.5 py-2">Spec Window</th>
+                  <th className="px-2 py-2 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {groupedSpecs.map((group) => (
+                  <React.Fragment key={group.key}>
+                    {groupByCategory && (
+                      <tr className="bg-slate-900/80 border-b border-slate-800">
+                        <td colSpan={10} className="px-3 py-1.5">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`px-2 py-0.5 rounded border text-[10px] font-mono font-semibold ${group.badgeClass}`}
+                            >
+                              {group.label}
+                            </span>
+                            <span className="text-[10.5px] font-mono text-slate-400">
+                              {group.items.length}{' '}
+                              {group.items.length === 1 ? 'spec' : 'specs'}
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    {group.items.map((spec) => renderSpecRow(spec))}
+                  </React.Fragment>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="px-4 sm:px-5 py-2.5 bg-slate-950/90 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 shrink-0">
+          <div className="flex items-center gap-3 flex-wrap">
+            <span>
+              Leave <strong className="text-slate-300">LSL</strong> or{' '}
+              <strong className="text-slate-300">USL</strong> blank for one-sided specifications (e.g. max roughness or min selectivity).
+            </span>
+            <span className="hidden sm:inline text-slate-600">|</span>
+            <span className="hidden sm:inline">
+              Saved automatically with your recipe JSON.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-xs transition-colors"
+          >
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
