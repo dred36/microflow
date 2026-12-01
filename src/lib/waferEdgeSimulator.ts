@@ -9,8 +9,13 @@ import {
   Material,
   WaferEdgeConfig,
   WaferEdgeBevelProfile,
+  EtchConfig,
   EtchRecipe,
 } from '../types/microfab';
+
+export function isWetEtchType(etchType?: EtchConfig['etchType']): boolean {
+  return etchType === 'wet-isotropic' || etchType === 'wet-koh';
+}
 import {
   getMaterialById,
   isSiliconOxideMaterial,
@@ -51,11 +56,16 @@ export interface WaferEdgeColumn {
   backLayers: EdgeFilmSegment[];
   /** Diagnostic flags per radial column */
   subEtchedNm: number;
+  subEtchedTopNm: number;
+  subEtchedBotNm: number;
   hasEdgeBead: boolean;
   hasClampOnResist: boolean;
   hasExposedGapEtch: boolean;
   hasBevelAttack: boolean;
+  hasBackBevelAttack: boolean;
   hasBevelMetalContamination: boolean;
+  hasFrontBevelMetal: boolean;
+  hasBackBevelMetal: boolean;
 }
 
 export type EdgeDiagnosticSeverity = 'nominal' | 'caution' | 'critical';
@@ -76,6 +86,8 @@ export interface WaferEdgeHardwareOverlay {
   edgeRingActive: boolean;
   edgeRingExclusionMm?: number;
   edgeRingType?: 'focus-ring' | 'clamp-ring' | 'bevel-shield';
+  etchCategory?: 'dry' | 'wet';
+  etchSide?: 'front' | 'back' | 'both';
   shadowShieldActive?: boolean;
   shadowShieldWidthMm?: number;
 }
@@ -261,6 +273,8 @@ function inspectBevelMetalExposure(
   const bevelLimit = bevelWidthMm + 0.15;
   for (const col of columns) {
     col.hasBevelMetalContamination = false;
+    col.hasFrontBevelMetal = false;
+    col.hasBackBevelMetal = false;
     if (col.distFromEdgeMm > bevelLimit) continue;
 
     const topFront =
@@ -272,14 +286,18 @@ function inspectBevelMetalExposure(
         ? col.backLayers[col.backLayers.length - 1]
         : undefined;
 
-    const candidates = [topFront, topBack].filter(
-      (s): s is EdgeFilmSegment => Boolean(s && s.thicknessNm >= 1.5)
-    );
+    const checks: { seg?: EdgeFilmSegment; side: 'front' | 'back' }[] = [
+      { seg: topFront, side: 'front' },
+      { seg: topBack, side: 'back' },
+    ];
 
-    for (const seg of candidates) {
+    for (const { seg, side } of checks) {
+      if (!seg || seg.thicknessNm < 1.5) continue;
       const mat = getMaterialById(materials, seg.materialId);
       if (mat.category === 'metal') {
         col.hasBevelMetalContamination = true;
+        if (side === 'front') col.hasFrontBevelMetal = true;
+        else col.hasBackBevelMetal = true;
         metalFormulaSet.add(mat.formula || mat.name);
         minD = Math.min(minD, col.distFromEdgeMm);
         maxD = Math.max(maxD, col.distFromEdgeMm);
@@ -436,11 +454,16 @@ export function simulateWaferEdge(
       frontLayers: [],
       backLayers: [],
       subEtchedNm: 0,
+      subEtchedTopNm: 0,
+      subEtchedBotNm: 0,
       hasEdgeBead: false,
       hasClampOnResist: false,
       hasExposedGapEtch: false,
       hasBevelAttack: false,
+      hasBackBevelAttack: false,
       hasBevelMetalContamination: false,
+      hasFrontBevelMetal: false,
+      hasBackBevelMetal: false,
     });
   }
 
@@ -491,6 +514,10 @@ export function simulateWaferEdge(
   let currentCols = cloneColumns(initialCols);
   let lastEbrActive = false;
   let lastEbrWidthMm: number | null = null;
+  let lastFrontEbrActive = false;
+  let lastFrontEbrWidthMm: number | null = null;
+  let lastBackEbrActive = false;
+  let lastBackEbrWidthMm: number | null = null;
   let lastLithoHadResidue = false;
 
   flow.steps.forEach((step, idx) => {
@@ -502,7 +529,10 @@ export function simulateWaferEdge(
       c.hasClampOnResist = false;
       c.hasExposedGapEtch = false;
       c.hasBevelAttack = false;
+      c.hasBackBevelAttack = false;
       c.hasBevelMetalContamination = false;
+      c.hasFrontBevelMetal = false;
+      c.hasBackBevelMetal = false;
     }
 
     const side = step.side || 'front';
@@ -774,6 +804,16 @@ export function simulateWaferEdge(
       hardware.ebrBacksideRinse = ebrBacksideRinse;
       lastEbrActive = ebrEnabled;
       lastEbrWidthMm = ebrEnabled ? ebrWidthMm : null;
+      const coatFront = side === 'front' || side === 'both';
+      const coatBack = side === 'back' || side === 'both';
+      if (coatFront) {
+        lastFrontEbrActive = ebrEnabled;
+        lastFrontEbrWidthMm = ebrEnabled ? ebrWidthMm : null;
+      }
+      if (coatBack) {
+        lastBackEbrActive = ebrEnabled;
+        lastBackEbrWidthMm = ebrEnabled ? ebrWidthMm : null;
+      }
 
       for (const col of cols) {
         const d = col.distFromEdgeMm;
@@ -784,22 +824,27 @@ export function simulateWaferEdge(
           const cutoff = ebrEnabled ? Math.max(0.8, ebrWidthMm) : 0.8;
           if (d >= cutoff) {
             const taper = Math.min(1, (d - cutoff) / 0.12);
-            const targetList = side === 'back' ? col.backLayers : col.frontLayers;
-            const updated = mergeTopLayer(targetList, {
-              materialId: prMatId,
-              thicknessNm: prThickNm * taper,
-              stepId: step.id,
-              isResist: true,
-            });
-            if (side === 'back') col.backLayers = updated;
-            else col.frontLayers = updated;
+            if (coatFront) {
+              col.frontLayers = mergeTopLayer(col.frontLayers, {
+                materialId: prMatId,
+                thicknessNm: prThickNm * taper,
+                stepId: step.id,
+                isResist: true,
+              });
+            }
+            if (coatBack) {
+              col.backLayers = mergeTopLayer(col.backLayers, {
+                materialId: prMatId,
+                thicknessNm: prThickNm * taper,
+                stepId: step.id,
+                isResist: true,
+              });
+            }
           }
           continue;
         }
 
         // Spin-coated resist + edge bead profile
-        // Negative resist without flood exposure dissolves partially inland, leaving a sticky outer edge-bead skin;
-        // Positive resist outside the stepper exposure field remains unexposed all across the edge shoulder & bevel.
         const beadCenterMm = 0.95;
         const beadPeak = Math.exp(-Math.pow((d - beadCenterMm) / 0.45, 2));
         const bevelFactor = onBevel
@@ -828,7 +873,7 @@ export function simulateWaferEdge(
         const localLorNm = lorThickNm * (1 + 0.25 * beadPeak) * bevelFactor * ebrKeepFactor;
         const isBeadHere = !ebrEnabled && (beadPeak > 0.2 || d < config.bevelWidthMm + 0.8);
 
-        if (side === 'back') {
+        if (coatBack) {
           if (localLorNm > 2) {
             col.backLayers = mergeTopLayer(col.backLayers, {
               materialId: lorMatId,
@@ -847,7 +892,8 @@ export function simulateWaferEdge(
               isEdgeBead: isBeadHere,
             });
           }
-        } else {
+        }
+        if (coatFront) {
           if (localLorNm > 2) {
             col.frontLayers = mergeTopLayer(col.frontLayers, {
               materialId: lorMatId,
@@ -866,8 +912,8 @@ export function simulateWaferEdge(
               isEdgeBead: isBeadHere,
             });
           }
-          // Backside wrap-around resist droplet lip if EBR or backside rinse is OFF
-          if ((!ebrEnabled || !ebrBacksideRinse) && d <= 0.75) {
+          // Backside wrap-around resist droplet lip if EBR or backside rinse is OFF (and backside wasn't already coated)
+          if (!coatBack && (!ebrEnabled || !ebrBacksideRinse) && d <= 0.75) {
             const backWrapNm = prThickNm * 0.28 * Math.max(0, 1 - d / 0.75);
             if (backWrapNm > 5) {
               col.backLayers = mergeTopLayer(col.backLayers, {
@@ -928,16 +974,19 @@ export function simulateWaferEdge(
         : undefined;
       const selectivityToMask = Math.max(1, etch.selectivityToMask ?? 18);
 
-      const edgeRingEnabled = Boolean(etch.edgeRingEnabled);
+      const isWet = isWetEtchType(etch.etchType);
+      const edgeRingEnabled = !isWet && Boolean(etch.edgeRingEnabled);
       const edgeRingExclusionMm = Math.max(
         0.3,
         Math.min(6.0, etch.edgeRingExclusionMm ?? 2.0)
       );
       const edgeRingType = etch.edgeRingType ?? 'focus-ring';
 
+      hardware.etchCategory = isWet ? 'wet' : 'dry';
+      hardware.etchSide = side;
       hardware.edgeRingActive = edgeRingEnabled;
-      hardware.edgeRingExclusionMm = edgeRingExclusionMm;
-      hardware.edgeRingType = edgeRingType;
+      hardware.edgeRingExclusionMm = edgeRingEnabled ? edgeRingExclusionMm : undefined;
+      hardware.edgeRingType = edgeRingEnabled ? edgeRingType : undefined;
 
       // Determine reference rate if linked recipe is present
       const refMatId =
@@ -945,168 +994,226 @@ export function simulateWaferEdge(
         (targetMatId !== 'all' ? targetMatId : linkedRecipe?.primaryMaterialId || 'mat_si_sub');
       const refRate = linkedRecipe ? getEtchRateNmMin(linkedRecipe, refMatId) : 0;
 
+      const targetSides: ('front' | 'back')[] =
+        side === 'both' ? ['front', 'back'] : [side];
+
       let clampTouchedResistCount = 0;
-      let gapEtchedCount = 0;
-      let gapMaxDepthNm = 0;
-      let bevelEtchedCount = 0;
-      let bevelMaxDepthNm = 0;
+      let frontGapEtchedCount = 0;
+      let frontGapMaxDepthNm = 0;
+      let backGapEtchedCount = 0;
+      let backGapMaxDepthNm = 0;
+      let frontBevelEtchedCount = 0;
+      let frontBevelMaxDepthNm = 0;
+      let backBevelEtchedCount = 0;
+      let backBevelMaxDepthNm = 0;
 
       for (const col of cols) {
         const d = col.distFromEdgeMm;
         const onBevel = d < config.bevelWidthMm;
         const shielded = edgeRingEnabled && d <= edgeRingExclusionMm;
 
-        const hasResistHere = (side === 'back' ? col.backLayers : col.frontLayers).some(
-          (l) => l.isResist && l.thicknessNm > 5
-        );
+        for (const tSide of targetSides) {
+          const sideLayers = tSide === 'back' ? col.backLayers : col.frontLayers;
+          const hasResistHere = sideLayers.some(
+            (l) => l.isResist && l.thicknessNm > 5
+          );
 
-        if (shielded) {
-          if (hasResistHere) {
-            col.hasClampOnResist = true;
-            clampTouchedResistCount += 1;
-            if (edgeRingType === 'clamp-ring') {
-              // Mechanical clamp cracks/damages top resist segment
-              const arr = side === 'back' ? col.backLayers : col.frontLayers;
-              arr.forEach((l) => {
-                if (l.isResist) l.isDamaged = true;
-              });
-            }
-          }
-          // Focus-ring has minimal ~4% neutral radical bleed near inner edge; clamp/bevel-shield = 0%
-          const bleedFactor =
-            edgeRingType === 'focus-ring' && d > edgeRingExclusionMm - 0.15
-              ? 0.04
-              : 0;
-          if (bleedFactor === 0) continue;
-        }
-
-        // Effective etch budget at this radial column
-        const isInteriorProtected = hasResistHere;
-        // Outside EBR / without Edge Ring, unmasked films & bevel are exposed!
-        let budgetNm = depthNm * (isInteriorProtected ? 1 / selectivityToMask : 1.0);
-        if (shielded && edgeRingType === 'focus-ring') {
-          budgetNm *= 0.04;
-        }
-
-        // Check if this column is in the unprotected EBR/Ring gap or bare bevel
-        const inExposedEbrZone =
-          !isInteriorProtected && !shielded && lastEbrActive && lastEbrWidthMm !== null && d <= lastEbrWidthMm;
-
-        // Etch top-down through frontLayers -> upperSubstrateLayers -> base substrate
-        let remaining = budgetNm;
-        let actualRemovedSubstrateOrFilm = 0;
-
-        const targetList = side === 'back' ? col.backLayers : col.frontLayers;
-        for (let li = targetList.length - 1; li >= 0 && remaining > 0.5; li--) {
-          const seg = targetList[li];
-          const mat = getMaterialById(materials, seg.materialId);
-          if (stopMatId && seg.materialId === stopMatId) {
-            remaining = 0;
-            break;
-          }
-          if (targetMatId !== 'all' && seg.materialId !== targetMatId && !seg.isResist) {
-            // Selective etch skips non-target films unless ash/isotropy hits resist
-            if (linkedRecipe) {
-              const rate = getEtchRateNmMin(linkedRecipe, seg.materialId);
-              if (rate <= 0) {
-                remaining = 0;
-                break;
+          if (shielded) {
+            if (hasResistHere) {
+              col.hasClampOnResist = true;
+              clampTouchedResistCount += 1;
+              if (edgeRingType === 'clamp-ring') {
+                sideLayers.forEach((l) => {
+                  if (l.isResist) l.isDamaged = true;
+                });
               }
-            } else {
-              // Selective etch stops on non-target film
-              remaining = 0;
-              break;
             }
+            const bleedFactor =
+              edgeRingType === 'focus-ring' && d > edgeRingExclusionMm - 0.15
+                ? 0.04
+                : 0;
+            if (bleedFactor === 0) continue;
           }
 
-          let relRate = 1.0;
-          if (seg.isResist) {
-            relRate =
-              etch.etchType === 'ashing'
-                ? 1.0
-                : linkedRecipe && refRate > 0
-                ? getEtchRateNmMin(linkedRecipe, seg.materialId) / refRate
-                : 1 / selectivityToMask;
-          } else if (linkedRecipe && refRate > 0) {
-            relRate = getEtchRateNmMin(linkedRecipe, seg.materialId) / refRate;
-          }
-          if (relRate <= 0.001) {
-            remaining = 0;
-            break;
+          const isInteriorProtected = hasResistHere;
+          let budgetNm = depthNm * (isInteriorProtected ? 1 / selectivityToMask : 1.0);
+          if (shielded && edgeRingType === 'focus-ring') {
+            budgetNm *= 0.04;
           }
 
-          const maxEtchHere = remaining * relRate;
-          const cut = Math.min(seg.thicknessNm, maxEtchHere);
-          seg.thicknessNm -= cut;
-          remaining -= cut / relRate;
-          if (!seg.isResist) actualRemovedSubstrateOrFilm += cut;
-        }
+          const sideEbrActive =
+            tSide === 'back' ? lastBackEbrActive || lastEbrActive : lastFrontEbrActive || lastEbrActive;
+          const sideEbrWidthMm =
+            tSide === 'back'
+              ? lastBackEbrWidthMm ?? lastEbrWidthMm
+              : lastFrontEbrWidthMm ?? lastEbrWidthMm;
 
-        if (side === 'back') {
-          col.backLayers = col.backLayers.filter((l) => l.thicknessNm > 0.5);
-        } else {
-          col.frontLayers = col.frontLayers.filter((l) => l.thicknessNm > 0.5);
-        }
+          const inExposedEbrZone =
+            !isInteriorProtected &&
+            !shielded &&
+            sideEbrActive &&
+            sideEbrWidthMm !== null &&
+            d <= sideEbrWidthMm;
 
-        // Upper substrate layers (front side only)
-        if (side !== 'back' && remaining > 0.5 && col.upperSubstrateLayers.length > 0) {
-          for (
-            let ui = col.upperSubstrateLayers.length - 1;
-            ui >= 0 && remaining > 0.5;
-            ui--
-          ) {
-            const seg = col.upperSubstrateLayers[ui];
+          let remaining = budgetNm;
+          let actualRemovedSubstrateOrFilm = 0;
+
+          for (let li = sideLayers.length - 1; li >= 0 && remaining > 0.5; li--) {
+            const seg = sideLayers[li];
             if (stopMatId && seg.materialId === stopMatId) {
               remaining = 0;
               break;
             }
-            if (targetMatId !== 'all' && seg.materialId !== targetMatId) {
+            if (targetMatId !== 'all' && seg.materialId !== targetMatId && !seg.isResist) {
+              if (linkedRecipe) {
+                const rate = getEtchRateNmMin(linkedRecipe, seg.materialId);
+                if (rate <= 0) {
+                  remaining = 0;
+                  break;
+                }
+              } else {
+                remaining = 0;
+                break;
+              }
+            }
+
+            let relRate = 1.0;
+            if (seg.isResist) {
+              relRate =
+                etch.etchType === 'ashing'
+                  ? 1.0
+                  : linkedRecipe && refRate > 0
+                  ? getEtchRateNmMin(linkedRecipe, seg.materialId) / refRate
+                  : 1 / selectivityToMask;
+            } else if (linkedRecipe && refRate > 0) {
+              relRate = getEtchRateNmMin(linkedRecipe, seg.materialId) / refRate;
+            }
+            if (relRate <= 0.001) {
               remaining = 0;
               break;
             }
-            const cut = Math.min(seg.thicknessNm, remaining);
+
+            const maxEtchHere = remaining * relRate;
+            const cut = Math.min(seg.thicknessNm, maxEtchHere);
             seg.thicknessNm -= cut;
-            remaining -= cut;
-            actualRemovedSubstrateOrFilm += cut;
+            remaining -= cut / relRate;
+            if (!seg.isResist) actualRemovedSubstrateOrFilm += cut;
           }
-          col.upperSubstrateLayers = col.upperSubstrateLayers.filter(
-            (l) => l.thicknessNm > 0.5
-          );
-        }
 
-        // Base substrate silicon etch (front or back)
-        const baseBlocked =
-          (stopMatId && stopMatId === baseSubLayer.materialId) ||
-          (targetMatId !== 'all' && targetMatId !== baseSubLayer.materialId);
-        if (remaining > 0.5 && !baseBlocked) {
-          const siCut = Math.min(
-            Math.max(0, (col.subTopUm - col.subBotUm) * 1000 * 0.45),
-            remaining * (onBevel ? Math.max(0.35, col.slopeCos) : 1.0)
-          );
-          if (siCut > 0.5) {
-            if (side === 'back') {
-              col.subBotUm += siCut / 1000;
-            } else {
-              col.subTopUm -= siCut / 1000;
+          if (tSide === 'back') {
+            col.backLayers = sideLayers.filter((l) => l.thicknessNm > 0.5);
+          } else {
+            col.frontLayers = sideLayers.filter((l) => l.thicknessNm > 0.5);
+          }
+
+          // Upper substrate layers (front side only)
+          if (tSide === 'front' && remaining > 0.5 && col.upperSubstrateLayers.length > 0) {
+            for (
+              let ui = col.upperSubstrateLayers.length - 1;
+              ui >= 0 && remaining > 0.5;
+              ui--
+            ) {
+              const seg = col.upperSubstrateLayers[ui];
+              if (stopMatId && seg.materialId === stopMatId) {
+                remaining = 0;
+                break;
+              }
+              if (targetMatId !== 'all' && seg.materialId !== targetMatId) {
+                remaining = 0;
+                break;
+              }
+              const cut = Math.min(seg.thicknessNm, remaining);
+              seg.thicknessNm -= cut;
+              remaining -= cut;
+              actualRemovedSubstrateOrFilm += cut;
             }
-            col.subEtchedNm += siCut;
-            actualRemovedSubstrateOrFilm += siCut;
+            col.upperSubstrateLayers = col.upperSubstrateLayers.filter(
+              (l) => l.thicknessNm > 0.5
+            );
           }
-        }
 
-        if (inExposedEbrZone && actualRemovedSubstrateOrFilm > 5) {
-          col.hasExposedGapEtch = true;
-          gapEtchedCount += 1;
-          gapMaxDepthNm = Math.max(gapMaxDepthNm, actualRemovedSubstrateOrFilm);
-        } else if (!shielded && !isInteriorProtected && onBevel && actualRemovedSubstrateOrFilm > 5) {
-          col.hasBevelAttack = true;
-          bevelEtchedCount += 1;
-          bevelMaxDepthNm = Math.max(bevelMaxDepthNm, actualRemovedSubstrateOrFilm);
+          // Base substrate silicon etch (front or back; wet etches full rate around bevel, directional dry scales with bevel slopeCos)
+          const baseBlocked =
+            (stopMatId && stopMatId === baseSubLayer.materialId) ||
+            (targetMatId !== 'all' && targetMatId !== baseSubLayer.materialId);
+          if (remaining > 0.5 && !baseBlocked) {
+            const bevelRateFactor =
+              !onBevel || isWet || etch.etchType === 'ashing'
+                ? 1.0
+                : Math.max(0.35, col.slopeCos);
+            const siCut = Math.min(
+              Math.max(0, (col.subTopUm - col.subBotUm) * 1000 * 0.45),
+              remaining * bevelRateFactor
+            );
+            if (siCut > 0.5) {
+              if (tSide === 'back') {
+                col.subBotUm += siCut / 1000;
+                col.subEtchedBotNm += siCut;
+              } else {
+                col.subTopUm -= siCut / 1000;
+                col.subEtchedTopNm += siCut;
+              }
+              col.subEtchedNm += siCut;
+              actualRemovedSubstrateOrFilm += siCut;
+            }
+          }
+
+          if (inExposedEbrZone && actualRemovedSubstrateOrFilm > 5) {
+            col.hasExposedGapEtch = true;
+            if (tSide === 'back') {
+              backGapEtchedCount += 1;
+              backGapMaxDepthNm = Math.max(backGapMaxDepthNm, actualRemovedSubstrateOrFilm);
+            } else {
+              frontGapEtchedCount += 1;
+              frontGapMaxDepthNm = Math.max(frontGapMaxDepthNm, actualRemovedSubstrateOrFilm);
+            }
+          } else if (!shielded && !isInteriorProtected && onBevel && actualRemovedSubstrateOrFilm > 5) {
+            if (tSide === 'back') {
+              col.hasBackBevelAttack = true;
+              backBevelEtchedCount += 1;
+              backBevelMaxDepthNm = Math.max(backBevelMaxDepthNm, actualRemovedSubstrateOrFilm);
+            } else {
+              col.hasBevelAttack = true;
+              frontBevelEtchedCount += 1;
+              frontBevelMaxDepthNm = Math.max(frontBevelMaxDepthNm, actualRemovedSubstrateOrFilm);
+            }
+          }
         }
       }
 
+      const sideDesc =
+        side === 'both' ? 'front & back sides' : side === 'back' ? 'backside' : 'front side';
+      const totalGapCount = frontGapEtchedCount + backGapEtchedCount;
+      const gapMaxDepthNm = Math.max(frontGapMaxDepthNm, backGapMaxDepthNm);
+      const totalBevelCount = frontBevelEtchedCount + backBevelEtchedCount;
+      const bevelMaxDepthNm = Math.max(frontBevelMaxDepthNm, backBevelMaxDepthNm);
+
       // Generate diagnostic summary for this etch step
-      if (edgeRingEnabled) {
+      if (isWet) {
+        const wetLabel =
+          etch.etchType === 'wet-koh'
+            ? 'Wet KOH/TMAH Etch'
+            : 'Wet Chemical Etch (Isotropic)';
+        const wetAttackPeak = Math.max(gapMaxDepthNm, bevelMaxDepthNm);
+        if (wetAttackPeak > 5) {
+          stepDiags.push({
+            id: `etch_wet_bevel_${step.id}`,
+            severity: wetAttackPeak > 200 ? 'critical' : 'caution',
+            title: `${wetLabel} Attacks Exposed Bevel (${sideDesc})`,
+            detail: `Wet chemical etching has no edge ring hardware: etchant attacks ~${Math.round(wetAttackPeak)} nm across exposed ${sideDesc}${lastEbrActive ? ` and the 0.00–${lastEbrWidthMm?.toFixed(2)} mm EBR-cleared perimeter` : ' and wafer bevel'}.`,
+            zoneMm: [0, lastEbrWidthMm ?? config.bevelWidthMm],
+            stepIndex: idx,
+          });
+        } else {
+          stepDiags.push({
+            id: `etch_wet_safe_${step.id}`,
+            severity: 'nominal',
+            title: `${wetLabel} (${sideDesc}, No Edge Ring)`,
+            detail: `Wet bath selectively avoided eroding the bevel substrate (${sideDesc}; no edge ring applicable for wet etching).`,
+            stepIndex: idx,
+          });
+        }
+      } else if (edgeRingEnabled) {
         if (clampTouchedResistCount > 2) {
           const isClamp = edgeRingType === 'clamp-ring';
           stepDiags.push({
@@ -1126,18 +1233,18 @@ export function simulateWaferEdge(
           });
         }
 
-        if (gapEtchedCount > 2) {
+        if (totalGapCount > 2) {
           stepDiags.push({
             id: `etch_ebr_gap_${step.id}`,
             severity: gapMaxDepthNm > 180 ? 'critical' : 'caution',
             title: 'EBR / Edge-Ring Exclusion Mismatch Trench',
-            detail: `EBR cut (${lastEbrWidthMm?.toFixed(2)} mm) extends beyond Edge Ring shield (${edgeRingExclusionMm.toFixed(2)} mm), etching ~${Math.round(gapMaxDepthNm)} nm into bare edge films/Si across ${edgeRingExclusionMm.toFixed(2)}–${lastEbrWidthMm?.toFixed(2)} mm.`,
+            detail: `EBR cut (${lastEbrWidthMm?.toFixed(2)} mm) extends beyond Edge Ring shield (${edgeRingExclusionMm.toFixed(2)} mm), etching ~${Math.round(gapMaxDepthNm)} nm into bare edge films/Si on ${sideDesc} across ${edgeRingExclusionMm.toFixed(2)}–${lastEbrWidthMm?.toFixed(2)} mm.`,
             zoneMm: [edgeRingExclusionMm, lastEbrWidthMm ?? edgeRingExclusionMm],
             stepIndex: idx,
           });
         }
 
-        if (clampTouchedResistCount <= 2 && gapEtchedCount <= 2) {
+        if (clampTouchedResistCount <= 2 && totalGapCount <= 2) {
           const ringLabel =
             edgeRingType === 'clamp-ring'
               ? 'Clamp Ring'
@@ -1147,28 +1254,35 @@ export function simulateWaferEdge(
           stepDiags.push({
             id: `etch_ring_ok_${step.id}`,
             severity: 'nominal',
-            title: `${ringLabel} (${edgeRingExclusionMm.toFixed(2)} mm) Protected Edge`,
+            title: `${ringLabel} (${edgeRingExclusionMm.toFixed(2)} mm) Protected Edge (${sideDesc})`,
             detail: lastEbrActive
               ? `Matched edge exclusion: EBR (${lastEbrWidthMm?.toFixed(2)} mm) aligns cleanly with ${ringLabel} (${edgeRingExclusionMm.toFixed(2)} mm), preventing bevel trenching and resist flaking.`
-              : `${ringLabel} shields the 0.00–${edgeRingExclusionMm.toFixed(2)} mm bevel & perimeter from plasma/chemical attack.`,
+              : `${ringLabel} shields the 0.00–${edgeRingExclusionMm.toFixed(2)} mm bevel & perimeter on ${sideDesc} from plasma attack.`,
             zoneMm: [0, edgeRingExclusionMm],
             stepIndex: idx,
           });
         }
       } else {
-        // Edge ring OFF
-        if (gapEtchedCount > 0 || bevelEtchedCount > 0) {
+        // Dry etch with Edge Ring OFF
+        if (totalGapCount > 0 || totalBevelCount > 0) {
           const peakAttack = Math.max(gapMaxDepthNm, bevelMaxDepthNm);
+          const attackedSidesLabel =
+            frontBevelEtchedCount + frontGapEtchedCount > 0 &&
+            backBevelEtchedCount + backGapEtchedCount > 0
+              ? 'top & bottom bevels'
+              : backBevelEtchedCount + backGapEtchedCount > 0
+              ? 'bottom bevel'
+              : 'top bevel';
           stepDiags.push({
             id: `etch_no_ring_${step.id}`,
             severity: peakAttack > 200 || etch.etchType === 'drie-bosch' ? 'critical' : 'caution',
             title:
               etch.etchType === 'drie-bosch'
-                ? 'Unprotected Bevel — Silicon Grass & Edge Trenching Risk'
-                : 'No Edge Ring — Exposed Bevel & Perimeter Etched',
+                ? `Unprotected Bevel (${attackedSidesLabel}) — Silicon Grass & Edge Trenching Risk`
+                : `No Edge Ring — Exposed Bevel & Perimeter Etched (${attackedSidesLabel})`,
             detail: lastEbrActive
-              ? `Edge Ring is OFF: EBR-cleared zone (0.00–${lastEbrWidthMm?.toFixed(2)} mm) and wafer bevel etched ~${Math.round(peakAttack)} nm without perimeter shielding.`
-              : `Edge Ring is OFF${lastLithoHadResidue ? ' (with unstripped resist edge bead)' : ''}: plasma/etchant attacks ~${Math.round(peakAttack)} nm on the wafer bevel apex & shoulder.`,
+              ? `Dry Edge Ring is OFF: EBR-cleared zone (0.00–${lastEbrWidthMm?.toFixed(2)} mm) and ${attackedSidesLabel} etched ~${Math.round(peakAttack)} nm without perimeter shielding.`
+              : `Dry Edge Ring is OFF${lastLithoHadResidue ? ' (with unstripped resist edge bead)' : ''}: plasma attacks ~${Math.round(peakAttack)} nm on the ${attackedSidesLabel} & shoulder.`,
             zoneMm: [0, lastEbrWidthMm ?? config.bevelWidthMm],
             stepIndex: idx,
           });
@@ -1176,7 +1290,7 @@ export function simulateWaferEdge(
           stepDiags.push({
             id: `etch_ring_off_safe_${step.id}`,
             severity: 'nominal',
-            title: 'Edge Ring OFF (Masked/Stop-Protected)',
+            title: `Edge Ring OFF (${sideDesc}, Masked/Stop-Protected)`,
             detail: 'Etch selectivity or overlying mask prevented bevel substrate erosion.',
             stepIndex: idx,
           });
@@ -1185,41 +1299,64 @@ export function simulateWaferEdge(
     } else if (step.type === 'strip' && step.strip) {
       const stripType = step.strip.stripType;
       const targetMatId = step.strip.targetMaterialId;
+      const stripFront = side === 'front' || side === 'both';
+      const stripBack = side === 'back' || side === 'both';
 
       for (const col of cols) {
         const d = col.distFromEdgeMm;
         if (stripType === 'resist-strip' || stripType === 'metal-liftoff') {
-          col.frontLayers = col.frontLayers.filter((l) => {
-            if (l.isResist) return false;
-            // In metal liftoff, directional films deposited on top of resist also lift off
-            return true;
-          });
-          col.backLayers = col.backLayers.filter((l) => !l.isResist);
-          col.hasEdgeBead = false;
-          if (stripType === 'resist-strip') {
-            // Check if any remaining front layer is resist
+          if (stripFront) {
+            col.frontLayers = col.frontLayers.filter((l) => !l.isResist);
+            col.hasEdgeBead = false;
+          }
+          if (stripBack) {
+            col.backLayers = col.backLayers.filter((l) => !l.isResist);
           }
         } else if (stripType === 'sacrificial-release' && targetMatId) {
-          // Lateral sacrificial release penetrates inward from exposed bevel edge (~1.4 mm)
           if (d <= 1.4) {
-            const beforeLen = col.frontLayers.length;
-            col.frontLayers = col.frontLayers.filter(
-              (l) => l.materialId !== targetMatId
-            );
-            col.upperSubstrateLayers = col.upperSubstrateLayers.filter(
-              (l) => l.materialId !== targetMatId
-            );
-            if (col.frontLayers.length < beforeLen) {
-              col.hasBevelAttack = true;
+            if (stripFront) {
+              const beforeLen = col.frontLayers.length;
+              col.frontLayers = col.frontLayers.filter(
+                (l) => l.materialId !== targetMatId
+              );
+              col.upperSubstrateLayers = col.upperSubstrateLayers.filter(
+                (l) => l.materialId !== targetMatId
+              );
+              if (col.frontLayers.length < beforeLen) {
+                col.hasBevelAttack = true;
+              }
+            }
+            if (stripBack) {
+              const beforeBackLen = col.backLayers.length;
+              col.backLayers = col.backLayers.filter(
+                (l) => l.materialId !== targetMatId
+              );
+              if (col.backLayers.length < beforeBackLen) {
+                col.hasBackBevelAttack = true;
+              }
             }
           }
         }
       }
 
       if (stripType === 'resist-strip' || stripType === 'metal-liftoff') {
-        lastEbrActive = false;
-        lastEbrWidthMm = null;
-        lastLithoHadResidue = false;
+        if (stripFront) {
+          lastFrontEbrActive = false;
+          lastFrontEbrWidthMm = null;
+        }
+        if (stripBack) {
+          lastBackEbrActive = false;
+          lastBackEbrWidthMm = null;
+        }
+        if (stripFront && stripBack) {
+          lastEbrActive = false;
+          lastEbrWidthMm = null;
+          lastLithoHadResidue = false;
+        } else if (stripFront) {
+          lastEbrActive = false;
+          lastEbrWidthMm = null;
+          lastLithoHadResidue = false;
+        }
         stepDiags.push({
           id: `strip_pr_${step.id}`,
           severity: 'nominal',
@@ -1244,27 +1381,48 @@ export function simulateWaferEdge(
       }
     } else if (step.type === 'cmp' && step.cmp) {
       const removeNm = Math.max(0, step.cmp.depth ?? step.thickness ?? 150);
+      const polishFront = side === 'front' || side === 'both';
+      const polishBack = side === 'back' || side === 'both';
       for (const col of cols) {
         const d = col.distFromEdgeMm;
-        // CMP pad does not polish steep bevel (< bevelWidthMm), and causes slight edge roll-off (0.45..1.5 mm)
         if (d < config.bevelWidthMm) continue;
         const rollOffBoost = d < 1.6 ? 1 + 0.22 * (1 - (d - config.bevelWidthMm) / 1.15) : 1;
-        let rem = removeNm * rollOffBoost;
-        for (let i = col.frontLayers.length - 1; i >= 0 && rem > 0.5; i--) {
-          const seg = col.frontLayers[i];
-          if (
-            step.cmp.mode === 'stop-on-layer' &&
-            step.cmp.stopMaterialId &&
-            seg.materialId === step.cmp.stopMaterialId
-          ) {
-            rem = 0;
-            break;
+        if (polishFront) {
+          let rem = removeNm * rollOffBoost;
+          for (let i = col.frontLayers.length - 1; i >= 0 && rem > 0.5; i--) {
+            const seg = col.frontLayers[i];
+            if (
+              step.cmp.mode === 'stop-on-layer' &&
+              step.cmp.stopMaterialId &&
+              seg.materialId === step.cmp.stopMaterialId
+            ) {
+              rem = 0;
+              break;
+            }
+            const cut = Math.min(seg.thicknessNm, rem);
+            seg.thicknessNm -= cut;
+            rem -= cut;
           }
-          const cut = Math.min(seg.thicknessNm, rem);
-          seg.thicknessNm -= cut;
-          rem -= cut;
+          col.frontLayers = col.frontLayers.filter((l) => l.thicknessNm > 0.5);
         }
-        col.frontLayers = col.frontLayers.filter((l) => l.thicknessNm > 0.5);
+        if (polishBack) {
+          let rem = removeNm * rollOffBoost;
+          for (let i = col.backLayers.length - 1; i >= 0 && rem > 0.5; i--) {
+            const seg = col.backLayers[i];
+            if (
+              step.cmp.mode === 'stop-on-layer' &&
+              step.cmp.stopMaterialId &&
+              seg.materialId === step.cmp.stopMaterialId
+            ) {
+              rem = 0;
+              break;
+            }
+            const cut = Math.min(seg.thicknessNm, rem);
+            seg.thicknessNm -= cut;
+            rem -= cut;
+          }
+          col.backLayers = col.backLayers.filter((l) => l.thicknessNm > 0.5);
+        }
       }
       stepDiags.push({
         id: `cmp_${step.id}`,

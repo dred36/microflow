@@ -59,6 +59,7 @@ import {
 } from '../lib/variantUtils';
 import { resolveFlowParameters } from '../lib/variableUtils';
 import { simulateCrossSection, buildRenderPolygons } from '../lib/simulationEngine';
+import { isWetEtchType } from '../lib/waferEdgeSimulator';
 import { ThicknessInput } from './ThicknessInput';
 import {
   ParametricThicknessInput,
@@ -3274,6 +3275,9 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                               nextEtchType === 'drie-bosch'
                                 ? step.etch?.oxideNotchHeight ?? 150
                                 : step.etch?.oxideNotchHeight,
+                            ...(isWetEtchType(nextEtchType)
+                              ? { edgeRingEnabled: false }
+                              : {}),
                           },
                         });
                       }}
@@ -3852,94 +3856,105 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                   </div>
                 )}
 
-                {/* Edge Ring / Clamp Protection Controls */}
+                {/* Edge Ring / Clamp Protection Controls (Dry Etch Only) */}
                 <div className="pt-2 border-t border-slate-800 space-y-1.5">
-                  <label className="flex items-start gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(step.etch?.edgeRingEnabled)}
-                      onChange={(e) =>
-                        handleUpdate({
-                          etch: {
-                            ...(step.etch || {
-                              etchType: 'rie',
-                              depth: step.thickness || 300,
-                              targetMaterialId: 'all',
-                              isotropy: 0.05,
-                              sidewallAngle: 90,
-                            }),
-                            edgeRingEnabled: e.target.checked,
-                            edgeRingExclusionMm:
-                              step.etch?.edgeRingExclusionMm ?? 2.0,
-                            edgeRingType: step.etch?.edgeRingType ?? 'focus-ring',
-                          },
-                        })
-                      }
-                      className="mt-0.5 rounded bg-slate-800 border-slate-700 text-amber-500 focus:ring-0"
-                    />
-                    <div>
-                      <span className="text-[10.5px] font-medium text-slate-200 flex items-center gap-1 leading-tight">
-                        <Shield className="w-3 h-3 text-amber-400" />
-                        <span>Edge Ring / Clamp Protection</span>
+                  {isWetEtchType(currentEtchType) ? (
+                    <div className="px-2 py-1.5 rounded bg-slate-900/70 border border-slate-800 text-[9.5px] text-slate-400 leading-tight">
+                      <span className="text-slate-200 font-medium block mb-0.5">
+                        Wet Chemical Etch (No Edge Ring)
                       </span>
-                      <span className="text-[9.5px] text-slate-400 leading-tight block">
-                        Shields wafer bevel &amp; outer exclusion zone from plasma/chemical attack.
-                      </span>
+                      Edge rings are not used in wet chemical etching; exposed front, bevel, and backside surfaces etch without perimeter hardware shielding.
                     </div>
-                  </label>
-
-                  {step.etch?.edgeRingEnabled && (
-                    <div className="space-y-1.5 pl-1">
-                      <div>
-                        <label className="block text-[10px] text-slate-400 mb-0.5">
-                          Protection Hardware Type
-                        </label>
-                        <select
-                          value={step.etch?.edgeRingType ?? 'focus-ring'}
+                  ) : (
+                    <>
+                      <label className="flex items-start gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(step.etch?.edgeRingEnabled)}
                           onChange={(e) =>
                             handleUpdate({
                               etch: {
-                                ...step.etch!,
-                                edgeRingType: e.target.value as
-                                  | 'focus-ring'
-                                  | 'clamp-ring'
-                                  | 'bevel-shield',
+                                ...(step.etch || {
+                                  etchType: 'rie',
+                                  depth: step.thickness || 300,
+                                  targetMaterialId: 'all',
+                                  isotropy: 0.05,
+                                  sidewallAngle: 90,
+                                }),
+                                edgeRingEnabled: e.target.checked,
+                                edgeRingExclusionMm:
+                                  step.etch?.edgeRingExclusionMm ?? 2.0,
+                                edgeRingType: step.etch?.edgeRingType ?? 'focus-ring',
                               },
                             })
                           }
-                          className="w-full px-1.5 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[10.5px] focus:outline-none focus:border-amber-500"
-                        >
-                          <option value="focus-ring">Focus / Shadow Ring (Non-contact)</option>
-                          <option value="clamp-ring">Mechanical Clamp Ring (Contact)</option>
-                          <option value="bevel-shield">Bevel Guard Shroud (Plasma/Wet)</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <div className="flex justify-between text-[10.5px] text-slate-400 mb-0.5">
-                          <span>Shield Exclusion Width</span>
-                          <span className="font-mono text-amber-400 tabular-nums">
-                            {(step.etch?.edgeRingExclusionMm ?? 2.0).toFixed(2)} mm
+                          className="mt-0.5 rounded bg-slate-800 border-slate-700 text-amber-500 focus:ring-0"
+                        />
+                        <div>
+                          <span className="text-[10.5px] font-medium text-slate-200 flex items-center gap-1 leading-tight">
+                            <Shield className="w-3 h-3 text-amber-400" />
+                            <span>Edge Ring / Clamp Protection</span>
+                          </span>
+                          <span className="text-[9.5px] text-slate-400 leading-tight block">
+                            Shields wafer bevel &amp; outer exclusion zone from dry plasma attack.
                           </span>
                         </div>
-                        <input
-                          type="range"
-                          min="0.5"
-                          max="5.0"
-                          step="0.1"
-                          value={step.etch?.edgeRingExclusionMm ?? 2.0}
-                          onChange={(e) =>
-                            handleUpdate({
-                              etch: {
-                                ...step.etch!,
-                                edgeRingExclusionMm: parseFloat(e.target.value),
-                              },
-                            })
-                          }
-                          className="w-full accent-amber-500"
-                        />
-                      </div>
-                    </div>
+                      </label>
+
+                      {step.etch?.edgeRingEnabled && (
+                        <div className="space-y-1.5 pl-1">
+                          <div>
+                            <label className="block text-[10px] text-slate-400 mb-0.5">
+                              Protection Hardware Type
+                            </label>
+                            <select
+                              value={step.etch?.edgeRingType ?? 'focus-ring'}
+                              onChange={(e) =>
+                                handleUpdate({
+                                  etch: {
+                                    ...step.etch!,
+                                    edgeRingType: e.target.value as
+                                      | 'focus-ring'
+                                      | 'clamp-ring'
+                                      | 'bevel-shield',
+                                  },
+                                })
+                              }
+                              className="w-full px-1.5 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[10.5px] focus:outline-none focus:border-amber-500"
+                            >
+                              <option value="focus-ring">Focus / Shadow Ring (Non-contact)</option>
+                              <option value="clamp-ring">Mechanical Clamp Ring (Contact)</option>
+                              <option value="bevel-shield">Bevel Guard Shroud (Plasma Shield)</option>
+                            </select>
+                          </div>
+
+                          <div>
+                            <div className="flex justify-between text-[10.5px] text-slate-400 mb-0.5">
+                              <span>Shield Exclusion Width</span>
+                              <span className="font-mono text-amber-400 tabular-nums">
+                                {(step.etch?.edgeRingExclusionMm ?? 2.0).toFixed(2)} mm
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min="0.5"
+                              max="5.0"
+                              step="0.1"
+                              value={step.etch?.edgeRingExclusionMm ?? 2.0}
+                              onChange={(e) =>
+                                handleUpdate({
+                                  etch: {
+                                    ...step.etch!,
+                                    edgeRingExclusionMm: parseFloat(e.target.value),
+                                  },
+                                })
+                              }
+                              className="w-full accent-amber-500"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </>
                   )}
 
                   {onOpenEdgeSimulator && (

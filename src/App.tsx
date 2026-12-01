@@ -1580,6 +1580,15 @@ export default function App() {
             setActiveStepIndex(idx);
             setIsPlaying(false);
           }}
+          onJumpToProcessStep={(idx) => {
+            setActiveStepIndex(idx);
+            setIsPlaying(false);
+            setShowEdgeSimulator(false);
+            setLeftSidebarOpen(true);
+            if (!isCompactViewport()) {
+              setRightSidebarOpen(true);
+            }
+          }}
           onClose={() => setShowEdgeSimulator(false)}
         />
       )}
