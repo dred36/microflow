@@ -32,6 +32,7 @@ import { ToolLibraryModal } from './components/ToolLibraryModal';
 import { RunSheetModal } from './components/RunSheetModal';
 import { ProcessPropertiesModal } from './components/ProcessPropertiesModal';
 import { ProcessSpecModal } from './components/ProcessSpecModal';
+import { WaferEdgeModal } from './components/WaferEdgeModal';
 import { PresetPickerModal } from './components/PresetPickerModal';
 import { MaskLevelsModal } from './components/MaskLevelsModal';
 import { VariablesModal } from './components/VariablesModal';
@@ -174,6 +175,7 @@ export default function App() {
   const [showVariantManager, setShowVariantManager] = useState<boolean>(false);
   const [showPropertiesManager, setShowPropertiesManager] = useState<boolean>(false);
   const [showSpecManager, setShowSpecManager] = useState<boolean>(false);
+  const [showEdgeSimulator, setShowEdgeSimulator] = useState<boolean>(false);
   const [showRunSheet, setShowRunSheet] = useState<boolean>(false);
   const [showMultiStep, setShowMultiStep] = useState<boolean>(false);
   const [showBatchExport, setShowBatchExport] = useState<boolean>(false);
@@ -978,6 +980,7 @@ export default function App() {
           onOpenPropertiesManager={() => setShowPropertiesManager(true)}
           onOpenSpecManager={() => setShowSpecManager(true)}
           specCount={flow.specifications?.length || 0}
+          onOpenEdgeSimulator={() => setShowEdgeSimulator(true)}
           onOpenRunSheet={() => setShowRunSheet(true)}
           onOpenMultiStepView={() => setShowMultiStep(true)}
           onOpenBatchExport={() => setShowBatchExport(true)}
@@ -1145,6 +1148,7 @@ export default function App() {
                   onTogglePickReleaseMode={handleTogglePickReleaseMode}
                   isMaskTrackOpen={isMaskTrackOpen}
                   onToggleMaskTrack={() => setIsMaskTrackOpen((prev) => !prev)}
+                  onOpenEdgeSimulator={() => setShowEdgeSimulator(true)}
                   onOpenMaskLevelsModal={(maskId) => {
                     setFocusMaskId(maskId);
                     setShowMaskLevels(true);
@@ -1555,6 +1559,28 @@ export default function App() {
             setIsPlaying(false);
           }}
           onClose={() => setShowSpecManager(false)}
+        />
+      )}
+
+      {showEdgeSimulator && (
+        <WaferEdgeModal
+          flow={flow}
+          activeStepIndex={activeStepIndex}
+          thicknessUnit={thicknessUnit}
+          onUpdateFlow={handleUpdateFlow}
+          onUpdateStepAtIndex={(stepIdx, updatedStep) => {
+            setFlow((prev) => {
+              const idx = prev.steps.findIndex((s) => s.id === updatedStep.id);
+              const targetIdx = idx >= 0 ? idx : stepIdx;
+              if (targetIdx < 0 || targetIdx >= prev.steps.length) return prev;
+              return applyStepUpdateToFlow(prev, targetIdx, updatedStep, false);
+            });
+          }}
+          onSelectStepIndex={(idx) => {
+            setActiveStepIndex(idx);
+            setIsPlaying(false);
+          }}
+          onClose={() => setShowEdgeSimulator(false)}
         />
       )}
 

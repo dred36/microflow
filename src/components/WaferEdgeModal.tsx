@@ -1,0 +1,1795 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useMemo, useState, useEffect, useRef } from 'react';
+import {
+  ProcessFlow,
+  ProcessStep,
+  WaferEdgeBevelProfile,
+  WaferEdgeConfig,
+} from '../types/microfab';
+import {
+  simulateWaferEdge,
+  resolveWaferEdgeConfig,
+  EdgeFilmSegment,
+  WaferEdgeColumn,
+  EdgeDiagnosticSeverity,
+} from '../lib/waferEdgeSimulator';
+import { getMaterialById } from '../lib/materials';
+import { ThicknessUnit, formatThickness } from '../lib/units';
+import { SvgPatterns } from './SvgPatterns';
+import {
+  X,
+  ChevronLeft,
+  ChevronRight,
+  Play,
+  Pause,
+  Shield,
+  Droplets,
+  AlertTriangle,
+  CheckCircle2,
+  XCircle,
+  ZoomIn,
+  Eye,
+  SlidersHorizontal,
+  ArrowLeftRight,
+} from 'lucide-react';
+
+interface WaferEdgeModalProps {
+  flow: ProcessFlow;
+  activeStepIndex: number;
+  thicknessUnit: ThicknessUnit;
+  onUpdateFlow: (updated: ProcessFlow) => void;
+  onUpdateStepAtIndex: (stepIndex: number, updatedStep: ProcessStep) => void;
+  onSelectStepIndex: (stepIndex: number) => void;
+  onClose: () => void;
+}
+
+const SVG_W = 920;
+const SVG_H = 440;
+const PAD_L = 54;
+const PAD_R = 74; // Space past wafer apex (r = 0 mm) for bevel wrap & hardware ring edge
+const PAD_T = 62;
+const PAD_B = 46;
+
+function statusMeta(sev: EdgeDiagnosticSeverity) {
+  if (sev === 'critical') {
+    return {
+      glyph: '✖',
+      label: 'Critical',
+      textClass: 'text-rose-300',
+      borderClass: 'border-rose-500/40 bg-rose-950/30',
+      icon: XCircle,
+    };
+  }
+  if (sev === 'caution') {
+    return {
+      glyph: '▲',
+      label: 'Caution',
+      textClass: 'text-amber-300',
+      borderClass: 'border-amber-500/40 bg-amber-950/25',
+      icon: AlertTriangle,
+    };
+  }
+  return {
+    glyph: '●',
+    label: 'Nominal',
+    textClass: 'text-emerald-300',
+    borderClass: 'border-emerald-500/35 bg-emerald-950/20',
+    icon: CheckCircle2,
+  };
+}
+
+interface LayerBand {
+  key: string;
+  materialId: string;
+  isResist?: boolean;
+  isEdgeBead?: boolean;
+  isDamaged?: boolean;
+  pointsTop: { x: number; zUm: number }[];
+  pointsBot: { x: number; zUm: number }[];
+}
+
+/**
+ * Extracts contiguous radial polygons for front/upper/back film layers across columns.
+ */
+function buildFilmBands(
+  columns: WaferEdgeColumn[],
+  side: 'front' | 'upper' | 'back',
+  filmScale: number,
+  visualHalfWaferUm: number,
+  nominalHalfWaferUm: number
+): LayerBand[] {
+  // Compute baseline substrate top/bot visual Z per column
+  const subTopVis = (c: WaferEdgeColumn) => {
+    const ratio = nominalHalfWaferUm > 0 ? c.subTopUm / nominalHalfWaferUm : c.bevelNormZ;
+    return ratio * visualHalfWaferUm;
+  };
+  const subBotVis = (c: WaferEdgeColumn) => {
+    const ratio = nominalHalfWaferUm > 0 ? c.subBotUm / nominalHalfWaferUm : -c.bevelNormZ;
+    return ratio * visualHalfWaferUm;
+  };
+
+  // For each column, stack cumulative thickness (in visual µm units)
+  interface ColSlice {
+    colIdx: number;
+    xMm: number;
+    seg: EdgeFilmSegment;
+    zBot: number;
+    zTop: number;
+  }
+
+  const perColSlices: ColSlice[][] = columns.map((col, colIdx) => {
+    const slices: ColSlice[] = [];
+    if (side === 'back') {
+      let curZ = subBotVis(col);
+      for (const seg of col.backLayers) {
+        const dz = (seg.thicknessNm / 1000) * filmScale;
+        const nextZ = curZ - dz;
+        slices.push({
+          colIdx,
+          xMm: col.xMm,
+          seg,
+          zBot: nextZ,
+          zTop: curZ,
+        });
+        curZ = nextZ;
+      }
+      return slices;
+    }
+
+    let curZ = subTopVis(col);
+    const upper = col.upperSubstrateLayers;
+    for (const seg of upper) {
+      const dz = (seg.thicknessNm / 1000) * filmScale;
+      const nextZ = curZ + dz;
+      if (side === 'upper') {
+        slices.push({
+          colIdx,
+          xMm: col.xMm,
+          seg,
+          zBot: curZ,
+          zTop: nextZ,
+        });
+      }
+      curZ = nextZ;
+    }
+    if (side === 'front') {
+      for (const seg of col.frontLayers) {
+        const dz = (seg.thicknessNm / 1000) * filmScale;
+        const nextZ = curZ + dz;
+        slices.push({
+          colIdx,
+          xMm: col.xMm,
+          seg,
+          zBot: curZ,
+          zTop: nextZ,
+        });
+        curZ = nextZ;
+      }
+    }
+    return slices;
+  });
+
+  // Match contiguous slices by layer index + materialId + stepId across consecutive columns
+  const maxDepth = Math.max(0, ...perColSlices.map((s) => s.length));
+  const bands: LayerBand[] = [];
+
+  for (let level = 0; level < maxDepth; level++) {
+    let activeBand: LayerBand | null = null;
+    let prevKey = '';
+
+    for (let ci = 0; ci < columns.length; ci++) {
+      const slice = perColSlices[ci][level];
+      if (!slice) {
+        if (activeBand) {
+          bands.push(activeBand);
+          activeBand = null;
+          prevKey = '';
+        }
+        continue;
+      }
+      const matchKey = `${slice.seg.materialId}::${slice.seg.stepId || 'sub'}`;
+      if (!activeBand || matchKey !== prevKey) {
+        if (activeBand) bands.push(activeBand);
+        activeBand = {
+          key: `${side}_${level}_${ci}_${matchKey}`,
+          materialId: slice.seg.materialId,
+          isResist: slice.seg.isResist,
+          isEdgeBead: slice.seg.isEdgeBead,
+          isDamaged: slice.seg.isDamaged,
+          pointsTop: [{ x: slice.xMm, zUm: slice.zTop }],
+          pointsBot: [{ x: slice.xMm, zUm: slice.zBot }],
+        };
+        prevKey = matchKey;
+      } else {
+        activeBand.pointsTop.push({ x: slice.xMm, zUm: slice.zTop });
+        activeBand.pointsBot.push({ x: slice.xMm, zUm: slice.zBot });
+        if (slice.seg.isEdgeBead) activeBand.isEdgeBead = true;
+        if (slice.seg.isDamaged) activeBand.isDamaged = true;
+      }
+    }
+    if (activeBand) bands.push(activeBand);
+  }
+
+  return bands;
+}
+
+export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
+  flow,
+  activeStepIndex,
+  thicknessUnit,
+  onUpdateFlow,
+  onUpdateStepAtIndex,
+  onSelectStepIndex,
+  onClose,
+}) => {
+  const edgeConfig = useMemo(() => resolveWaferEdgeConfig(flow), [flow]);
+
+  const simResult = useMemo(
+    () => simulateWaferEdge(flow, edgeConfig),
+    [flow, edgeConfig]
+  );
+
+  // Map activeStepIndex from parent flow to snapshot index
+  const initialSnapIdx = useMemo(() => {
+    const found = simResult.snapshots.findIndex(
+      (s) => s.stepIndex === activeStepIndex
+    );
+    if (found >= 0) return found;
+    return simResult.snapshots.length - 1;
+  }, []);
+
+  const [snapIndex, setSnapIndex] = useState<number>(initialSnapIdx);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [filmMagnify, setFilmMagnify] = useState<'auto' | 2 | 5 | 12>('auto');
+  const [focusView, setFocusView] = useState<'full-bevel' | 'top-shoulder'>('full-bevel');
+  const [showEbrOverlay, setShowEbrOverlay] = useState<boolean>(true);
+  const [showRingOverlay, setShowRingOverlay] = useState<boolean>(true);
+  const [hoverColIdx, setHoverColIdx] = useState<number | null>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+
+  // Clamp snapshot index when steps change
+  const clampedSnapIndex = Math.max(
+    0,
+    Math.min(simResult.snapshots.length - 1, snapIndex)
+  );
+  const activeSnapshot = simResult.snapshots[clampedSnapIndex];
+
+  // Auto-play scrubbed step progression
+  useEffect(() => {
+    if (!isPlaying) return;
+    const timer = setInterval(() => {
+      setSnapIndex((prev) => {
+        if (prev >= simResult.snapshots.length - 1) {
+          setIsPlaying(false);
+          return prev;
+        }
+        return prev + 1;
+      });
+    }, 1150);
+    return () => clearInterval(timer);
+  }, [isPlaying, simResult.snapshots.length]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  const updateWaferEdgeConfig = (patch: Partial<WaferEdgeConfig>) => {
+    onUpdateFlow({
+      ...flow,
+      waferEdge: {
+        ...edgeConfig,
+        ...patch,
+      },
+    });
+  };
+
+  const baseSubMat = getMaterialById(
+    flow.materials,
+    flow.substrateLayers?.[0]?.materialId || flow.substrateMaterialId || 'mat_si_sub'
+  );
+
+  // Coordinate mapping for SVG
+  const plotW = SVG_W - PAD_L - PAD_R;
+  const plotH = SVG_H - PAD_T - PAD_B;
+  const spanMm = simResult.config.viewSpanMm;
+
+  const mapX = (xMm: number) => PAD_L + (xMm / spanMm) * plotW;
+
+  // Visual wafer half-thickness & thin-film scaling so nanometer films & millimeter bevel both stay legible
+  const nominalHalfUm = simResult.nominalWaferThicknessUm / 2;
+  const visualHalfWaferUm = focusView === 'top-shoulder' ? 22 : 34;
+
+  // Compute max physical film thickness across all snapshots for stable 'auto' magnification
+  const maxPhysicalFilmUm = useMemo(() => {
+    let maxNm = 400;
+    for (const snap of simResult.snapshots) {
+      for (const col of snap.columns) {
+        const fSum =
+          col.frontLayers.reduce((a, l) => a + l.thicknessNm, 0) +
+          col.upperSubstrateLayers.reduce((a, l) => a + l.thicknessNm, 0);
+        if (fSum > maxNm) maxNm = fSum;
+      }
+    }
+    return maxNm / 1000;
+  }, [simResult.snapshots]);
+
+  const effectiveFilmScale = useMemo(() => {
+    if (filmMagnify !== 'auto') return filmMagnify;
+    // Target ~18 visual µm for the tallest film stack so films are crisp above the wafer shoulder
+    const targetVisUm = focusView === 'top-shoulder' ? 20 : 16;
+    return Math.max(1.5, Math.min(28, targetVisUm / Math.max(0.25, maxPhysicalFilmUm)));
+  }, [filmMagnify, maxPhysicalFilmUm, focusView]);
+
+  const zMinVis = focusView === 'top-shoulder' ? -4 : -visualHalfWaferUm - 16;
+  const zMaxVis =
+    focusView === 'top-shoulder'
+      ? visualHalfWaferUm + 26
+      : visualHalfWaferUm + 24;
+
+  const mapZ = (zUm: number) => {
+    const t = (zUm - zMinVis) / Math.max(1, zMaxVis - zMinVis);
+    return PAD_T + plotH * (1 - t);
+  };
+
+  const cols = activeSnapshot.columns;
+
+  // Build base substrate bevel polygon
+  const substratePath = useMemo(() => {
+    if (cols.length === 0) return '';
+    const topPts = cols.map((c) => {
+      const r = nominalHalfUm > 0 ? c.subTopUm / nominalHalfUm : c.bevelNormZ;
+      return `${mapX(c.xMm).toFixed(1)},${mapZ(r * visualHalfWaferUm).toFixed(1)}`;
+    });
+    const botPts = [...cols].reverse().map((c) => {
+      const r = nominalHalfUm > 0 ? c.subBotUm / nominalHalfUm : -c.bevelNormZ;
+      return `${mapX(c.xMm).toFixed(1)},${mapZ(r * visualHalfWaferUm).toFixed(1)}`;
+    });
+    return `M ${topPts.join(' L ')} L ${botPts.join(' L ')} Z`;
+  }, [cols, nominalHalfUm, visualHalfWaferUm, spanMm, focusView]);
+
+  const upperBands = useMemo(
+    () =>
+      buildFilmBands(
+        cols,
+        'upper',
+        effectiveFilmScale,
+        visualHalfWaferUm,
+        nominalHalfUm
+      ),
+    [cols, effectiveFilmScale, visualHalfWaferUm, nominalHalfUm]
+  );
+
+  const frontBands = useMemo(
+    () =>
+      buildFilmBands(
+        cols,
+        'front',
+        effectiveFilmScale,
+        visualHalfWaferUm,
+        nominalHalfUm
+      ),
+    [cols, effectiveFilmScale, visualHalfWaferUm, nominalHalfUm]
+  );
+
+  const backBands = useMemo(
+    () =>
+      buildFilmBands(
+        cols,
+        'back',
+        effectiveFilmScale,
+        visualHalfWaferUm,
+        nominalHalfUm
+      ),
+    [cols, effectiveFilmScale, visualHalfWaferUm, nominalHalfUm]
+  );
+
+  const bandToPath = (band: LayerBand) => {
+    const topStr = band.pointsTop
+      .map((p) => `${mapX(p.x).toFixed(1)},${mapZ(p.zUm).toFixed(1)}`)
+      .join(' L ');
+    const botStr = [...band.pointsBot]
+      .reverse()
+      .map((p) => `${mapX(p.x).toFixed(1)},${mapZ(p.zUm).toFixed(1)}`)
+      .join(' L ');
+    return `M ${topStr} L ${botStr} Z`;
+  };
+
+  // Active step in flow.steps (if any) for inline editing
+  const activeFlowStep =
+    activeSnapshot.stepIndex >= 0 ? flow.steps[activeSnapshot.stepIndex] : undefined;
+
+  // Radial ruler ticks (distFromEdgeMm = 0, 1, 2, 3, 4, 5...)
+  const rulerTicksMm = useMemo(() => {
+    const ticks: number[] = [];
+    for (let d = 0; d <= Math.floor(spanMm); d += 1) {
+      ticks.push(d);
+    }
+    return ticks;
+  }, [spanMm]);
+
+  const handleSvgMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (!svgRef.current || cols.length === 0) return;
+    const rect = svgRef.current.getBoundingClientRect();
+    const scaleX = SVG_W / Math.max(1, rect.width);
+    const svgX = (e.clientX - rect.left) * scaleX;
+    const xMm = ((svgX - PAD_L) / plotW) * spanMm;
+    if (xMm < -0.15 || xMm > spanMm + 0.15) {
+      setHoverColIdx(null);
+      return;
+    }
+    const clampedX = Math.max(0, Math.min(spanMm, xMm));
+    const idx = Math.round((clampedX / spanMm) * (cols.length - 1));
+    setHoverColIdx(Math.max(0, Math.min(cols.length - 1, idx)));
+  };
+
+  const hoveredCol = hoverColIdx !== null ? cols[hoverColIdx] : null;
+  const activeMeta = statusMeta(activeSnapshot.overallStatus);
+
+  // Quick helper to match Edge Ring shield width to last active EBR cut width
+  const handleMatchRingToPreviousEbr = () => {
+    if (!activeFlowStep || activeFlowStep.type !== 'etch') return;
+    let prevEbrWidth: number | undefined;
+    for (let i = activeSnapshot.stepIndex - 1; i >= 0; i--) {
+      const s = flow.steps[i];
+      if (!s.enabled) continue;
+      if (s.type === 'strip' && s.strip?.stripType === 'resist-strip') break;
+      if (s.type === 'lithography' && s.lithography?.ebrEnabled) {
+        prevEbrWidth = s.lithography.ebrWidthMm ?? 2.0;
+        break;
+      }
+    }
+    const nextWidth = prevEbrWidth ?? 2.0;
+    onUpdateStepAtIndex(activeSnapshot.stepIndex, {
+      ...activeFlowStep,
+      etch: {
+        ...(activeFlowStep.etch || {
+          etchType: 'rie',
+          depth: activeFlowStep.thickness || 300,
+          targetMaterialId: 'all',
+          isotropy: 0.05,
+          sidewallAngle: 90,
+        }),
+        edgeRingEnabled: true,
+        edgeRingExclusionMm: nextWidth,
+      },
+    });
+  };
+
+  const handleEnableShadowShieldForPvd = () => {
+    if (!activeFlowStep || activeFlowStep.type !== 'deposition' || !activeFlowStep.deposition) {
+      return;
+    }
+    const targetMm = Math.max(
+      2.0,
+      +(simResult.config.bevelWidthMm + 1.0).toFixed(1)
+    );
+    onUpdateStepAtIndex(activeSnapshot.stepIndex, {
+      ...activeFlowStep,
+      deposition: {
+        ...activeFlowStep.deposition,
+        edgeShadowShieldEnabled: true,
+        edgeShadowShieldMm: Math.max(
+          targetMm,
+          activeFlowStep.deposition.edgeShadowShieldMm ?? targetMm
+        ),
+      },
+    });
+  };
+
+  // Highlight defect zones for SVG overlays
+  const hw = activeSnapshot.hardware;
+  const ebrCutX = hw.ebrWidthMm !== undefined ? mapX(spanMm - hw.ebrWidthMm) : null;
+  const ringCutX =
+    hw.edgeRingExclusionMm !== undefined ? mapX(spanMm - hw.edgeRingExclusionMm) : null;
+  const shadowCutX =
+    hw.shadowShieldWidthMm !== undefined ? mapX(spanMm - hw.shadowShieldWidthMm) : null;
+  const apexX = mapX(spanMm);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="w-[96vw] max-w-[1440px] h-[92vh] bg-slate-900 border border-slate-700/90 rounded-xl shadow-2xl flex flex-col overflow-hidden text-slate-100">
+        {/* Top Modal Header */}
+        <div className="shrink-0 px-4 py-2.5 bg-slate-950/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-500/40 flex items-center justify-center shrink-0">
+              <Shield className="w-4 h-4 text-cyan-400" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-sm font-semibold text-white tracking-tight">
+                  Wafer Edge Condition Simulator
+                </h2>
+                <span className="text-slate-600">·</span>
+                <span className="text-xs font-mono text-slate-400 tabular-nums">
+                  {simResult.config.diameterMm} mm {simResult.config.bevelProfile} bevel ·{' '}
+                  {Math.round(simResult.nominalWaferThicknessUm)} µm thick ·{' '}
+                  {spanMm.toFixed(1)} mm perimeter
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 truncate">
+                Simulates spin-coat edge beads, EBR solvent cuts, clamp/focus edge rings, thermal bevel oxidation &amp; exclusion mismatches across {flow.steps.filter((s) => s.enabled).length} process steps
+              </p>
+            </div>
+          </div>
+
+          {/* Step Scrubber & Close */}
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center bg-slate-900 border border-slate-700 rounded-lg p-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPlaying(false);
+                  setSnapIndex((i) => Math.max(0, i - 1));
+                }}
+                disabled={clampedSnapIndex <= 0}
+                className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 transition-colors"
+                title="Previous Step"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (clampedSnapIndex >= simResult.snapshots.length - 1) {
+                    setSnapIndex(0);
+                  }
+                  setIsPlaying((p) => !p);
+                }}
+                className="px-2 py-1 rounded text-sky-300 hover:text-white hover:bg-slate-800 flex items-center gap-1 text-[11px] font-medium whitespace-nowrap"
+                title={isPlaying ? 'Pause Progression' : 'Play Edge Progression'}
+              >
+                {isPlaying ? (
+                  <Pause className="w-3 h-3" />
+                ) : (
+                  <Play className="w-3 h-3" />
+                )}
+                <span className="font-mono tabular-nums">
+                  {activeSnapshot.stepNumber === 0
+                    ? 'Sub'
+                    : `Step ${activeSnapshot.stepNumber}`}
+                  /{simResult.snapshots.length - 1}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPlaying(false);
+                  setSnapIndex((i) =>
+                    Math.min(simResult.snapshots.length - 1, i + 1)
+                  );
+                }}
+                disabled={clampedSnapIndex >= simResult.snapshots.length - 1}
+                className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 transition-colors"
+                title="Next Step"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition-colors"
+              title="Close (Esc)"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Main Asymmetric Split Console */}
+        <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
+          {/* Left Console: Wafer Edge Parameters & Interactive Step Timeline */}
+          <aside className="w-full lg:w-[355px] shrink-0 border-b lg:border-b-0 lg:border-r border-slate-800 bg-slate-900/70 flex flex-col min-h-0 max-h-[38vh] lg:max-h-none">
+            {/* Wafer Geometry Config */}
+            <div className="p-3 border-b border-slate-800 space-y-2.5 shrink-0">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-cyan-400" />
+                  Wafer Bevel Geometry
+                </span>
+                <span className="text-[10.5px] font-mono text-slate-400 tabular-nums">
+                  {simResult.config.diameterMm} mm
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] text-slate-400 mb-0.5">
+                    Wafer Diameter
+                  </label>
+                  <select
+                    value={simResult.config.diameterMm}
+                    onChange={(e) =>
+                      updateWaferEdgeConfig({
+                        diameterMm: parseInt(e.target.value, 10),
+                      })
+                    }
+                    className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-200 text-[11px] font-mono focus:outline-none focus:border-cyan-500"
+                  >
+                    <option value={100}>100 mm (4&quot; · 525 µm)</option>
+                    <option value={150}>150 mm (6&quot; · 675 µm)</option>
+                    <option value={200}>200 mm (8&quot; · 725 µm)</option>
+                    <option value={300}>300 mm (12&quot; · 775 µm)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] text-slate-400 mb-0.5">
+                    Bevel Profile
+                  </label>
+                  <select
+                    value={simResult.config.bevelProfile}
+                    onChange={(e) =>
+                      updateWaferEdgeConfig({
+                        bevelProfile: e.target.value as WaferEdgeBevelProfile,
+                      })
+                    }
+                    className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-200 text-[11px] focus:outline-none focus:border-cyan-500"
+                  >
+                    <option value="rounded">Rounded (SEMI T-Profile)</option>
+                    <option value="chamfered">Chamfered (22° Facet)</option>
+                    <option value="square">Square / Diced Edge</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <div className="flex justify-between text-[10px] text-slate-400 mb-0.5">
+                    <span>Bevel Width</span>
+                    <span className="font-mono text-cyan-300 tabular-nums">
+                      {simResult.config.bevelWidthMm.toFixed(2)} mm
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.20"
+                    max="0.90"
+                    step="0.05"
+                    value={simResult.config.bevelWidthMm}
+                    onChange={(e) =>
+                      updateWaferEdgeConfig({
+                        bevelWidthMm: parseFloat(e.target.value),
+                      })
+                    }
+                    className="w-full accent-cyan-500"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-[10px] text-slate-400 mb-0.5">
+                    <span>Radial Window</span>
+                    <span className="font-mono text-cyan-300 tabular-nums">
+                      {simResult.config.viewSpanMm.toFixed(1)} mm
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="3.5"
+                    max="8.0"
+                    step="0.5"
+                    value={simResult.config.viewSpanMm}
+                    onChange={(e) =>
+                      updateWaferEdgeConfig({
+                        viewSpanMm: parseFloat(e.target.value),
+                      })
+                    }
+                    className="w-full accent-cyan-500"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Process Steps & Inline EBR / Edge Ring Editor */}
+            <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5 min-h-0">
+              <div className="px-1 pb-1 flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
+                <span>Process Edge Timeline</span>
+                <span className="font-mono text-slate-500 tabular-nums">
+                  {simResult.snapshots.length} states
+                </span>
+              </div>
+
+              {simResult.snapshots.map((snap, sIdx) => {
+                const isSelected = sIdx === clampedSnapIndex;
+                const sm = statusMeta(snap.overallStatus);
+                const flowStep =
+                  snap.stepIndex >= 0 ? flow.steps[snap.stepIndex] : undefined;
+                const isLitho = flowStep?.type === 'lithography';
+                const isEtch = flowStep?.type === 'etch';
+                const isPvdDep =
+                  flowStep?.type === 'deposition' &&
+                  (flowStep.deposition?.method === 'Sputter' ||
+                    flowStep.deposition?.method === 'E-Beam Evaporation');
+
+                return (
+                  <div
+                    key={snap.stepId}
+                    className={`rounded-lg border transition-colors ${
+                      isSelected
+                        ? 'bg-slate-800/90 border-cyan-500/60'
+                        : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsPlaying(false);
+                        setSnapIndex(sIdx);
+                        if (snap.stepIndex >= 0) {
+                          onSelectStepIndex(snap.stepIndex);
+                        }
+                      }}
+                      className="w-full px-2.5 py-2 text-left flex items-start justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-200 truncate">
+                          <span className="font-mono text-slate-400 shrink-0 tabular-nums">
+                            {snap.stepNumber === 0 ? '0.' : `${snap.stepNumber}.`}
+                          </span>
+                          <span className="truncate">{snap.title}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-slate-400 font-mono tabular-nums">
+                          <span>{snap.stepType}</span>
+                          {isLitho && (
+                            <>
+                              <span className="text-slate-600">·</span>
+                              <span
+                                className={
+                                  flowStep.lithography?.ebrEnabled
+                                    ? 'text-cyan-300'
+                                    : 'text-amber-300'
+                                }
+                              >
+                                {flowStep.lithography?.ebrEnabled
+                                  ? `EBR ${(flowStep.lithography.ebrWidthMm ?? 2.0).toFixed(1)} mm`
+                                  : 'EBR OFF'}
+                              </span>
+                            </>
+                          )}
+                          {isEtch && (
+                            <>
+                              <span className="text-slate-600">·</span>
+                              <span
+                                className={
+                                  flowStep.etch?.edgeRingEnabled
+                                    ? 'text-emerald-300'
+                                    : 'text-rose-300'
+                                }
+                              >
+                                {flowStep.etch?.edgeRingEnabled
+                                  ? `Ring ${(flowStep.etch.edgeRingExclusionMm ?? 2.0).toFixed(1)} mm`
+                                  : 'Ring OFF'}
+                              </span>
+                            </>
+                          )}
+                          {isPvdDep && (
+                            <>
+                              <span className="text-slate-600">·</span>
+                              <span
+                                className={
+                                  flowStep.deposition?.edgeShadowShieldEnabled
+                                    ? 'text-violet-300'
+                                    : 'text-amber-300'
+                                }
+                              >
+                                {flowStep.deposition?.edgeShadowShieldEnabled
+                                  ? `Shield ${(flowStep.deposition.edgeShadowShieldMm ?? 2.0).toFixed(1)} mm`
+                                  : 'No Shield'}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <span
+                        className={`text-[10px] font-mono shrink-0 whitespace-nowrap ${sm.textClass}`}
+                      >
+                        {sm.glyph} {sm.label}
+                      </span>
+                    </button>
+
+                    {/* Quick Inline EBR Controls for Lithography Steps */}
+                    {isSelected && isLitho && flowStep?.lithography && (
+                      <div className="px-2.5 pb-2.5 pt-1.5 border-t border-slate-700/70 space-y-2 bg-slate-900/50 rounded-b-lg">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="flex items-center gap-1.5 cursor-pointer text-[11px] font-medium text-cyan-200">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(flowStep.lithography.ebrEnabled)}
+                              onChange={(e) =>
+                                onUpdateStepAtIndex(snap.stepIndex, {
+                                  ...flowStep,
+                                  lithography: {
+                                    ...flowStep.lithography!,
+                                    ebrEnabled: e.target.checked,
+                                    ebrWidthMm:
+                                      flowStep.lithography?.ebrWidthMm ?? 2.0,
+                                    ebrBacksideRinse:
+                                      flowStep.lithography?.ebrBacksideRinse ??
+                                      true,
+                                  },
+                                })
+                              }
+                              className="rounded bg-slate-800 border-slate-600 text-cyan-500 focus:ring-0"
+                            />
+                            <Droplets className="w-3.5 h-3.5 text-cyan-400" />
+                            <span>Use Edge Bead Removal (EBR)</span>
+                          </label>
+                        </div>
+
+                        {flowStep.lithography.ebrEnabled && (
+                          <div className="space-y-1.5 pl-1">
+                            <div>
+                              <div className="flex justify-between text-[10px] text-slate-400 mb-0.5">
+                                <span>EBR Cut Width (from edge)</span>
+                                <span className="font-mono text-cyan-300 tabular-nums">
+                                  {(flowStep.lithography.ebrWidthMm ?? 2.0).toFixed(2)} mm
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min="0.5"
+                                max={Math.max(4.5, spanMm - 0.5)}
+                                step="0.1"
+                                value={flowStep.lithography.ebrWidthMm ?? 2.0}
+                                onChange={(e) =>
+                                  onUpdateStepAtIndex(snap.stepIndex, {
+                                    ...flowStep,
+                                    lithography: {
+                                      ...flowStep.lithography!,
+                                      ebrWidthMm: parseFloat(e.target.value),
+                                    },
+                                  })
+                                }
+                                className="w-full accent-cyan-500"
+                              />
+                            </div>
+                            <label className="flex items-center gap-1.5 cursor-pointer text-[10px] text-slate-300">
+                              <input
+                                type="checkbox"
+                                checked={
+                                  flowStep.lithography.ebrBacksideRinse ?? true
+                                }
+                                onChange={(e) =>
+                                  onUpdateStepAtIndex(snap.stepIndex, {
+                                    ...flowStep,
+                                    lithography: {
+                                      ...flowStep.lithography!,
+                                      ebrBacksideRinse: e.target.checked,
+                                    },
+                                  })
+                                }
+                                className="rounded bg-slate-800 border-slate-600 text-cyan-500 focus:ring-0"
+                              />
+                              <span>Backside bevel solvent rinse</span>
+                            </label>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Quick Inline Edge Ring Controls for Etch Steps */}
+                    {isSelected && isEtch && flowStep?.etch && (
+                      <div className="px-2.5 pb-2.5 pt-1.5 border-t border-slate-700/70 space-y-2 bg-slate-900/50 rounded-b-lg">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="flex items-center gap-1.5 cursor-pointer text-[11px] font-medium text-amber-200">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(flowStep.etch.edgeRingEnabled)}
+                              onChange={(e) =>
+                                onUpdateStepAtIndex(snap.stepIndex, {
+                                  ...flowStep,
+                                  etch: {
+                                    ...flowStep.etch!,
+                                    edgeRingEnabled: e.target.checked,
+                                    edgeRingExclusionMm:
+                                      flowStep.etch?.edgeRingExclusionMm ?? 2.0,
+                                    edgeRingType:
+                                      flowStep.etch?.edgeRingType ??
+                                      'focus-ring',
+                                  },
+                                })
+                              }
+                              className="rounded bg-slate-800 border-slate-600 text-amber-500 focus:ring-0"
+                            />
+                            <Shield className="w-3.5 h-3.5 text-amber-400" />
+                            <span>Edge Ring / Clamp Protection</span>
+                          </label>
+                        </div>
+
+                        {flowStep.etch.edgeRingEnabled && (
+                          <div className="space-y-1.5 pl-1">
+                            <div>
+                              <label className="block text-[10px] text-slate-400 mb-0.5">
+                                Shield Hardware Type
+                              </label>
+                              <select
+                                value={
+                                  flowStep.etch.edgeRingType ?? 'focus-ring'
+                                }
+                                onChange={(e) =>
+                                  onUpdateStepAtIndex(snap.stepIndex, {
+                                    ...flowStep,
+                                    etch: {
+                                      ...flowStep.etch!,
+                                      edgeRingType: e.target.value as
+                                        | 'focus-ring'
+                                        | 'clamp-ring'
+                                        | 'bevel-shield',
+                                    },
+                                  })
+                                }
+                                className="w-full px-1.5 py-1 rounded bg-slate-950 border border-slate-700 text-slate-200 text-[10.5px] focus:outline-none focus:border-amber-500"
+                              >
+                                <option value="focus-ring">
+                                  Focus / Shadow Ring (Non-contact)
+                                </option>
+                                <option value="clamp-ring">
+                                  Mechanical Clamp Ring (Contact)
+                                </option>
+                                <option value="bevel-shield">
+                                  Bevel Guard Shroud (Plasma/Wet)
+                                </option>
+                              </select>
+                            </div>
+                            <div>
+                              <div className="flex justify-between text-[10px] text-slate-400 mb-0.5">
+                                <span>Edge Exclusion Width</span>
+                                <span className="font-mono text-amber-300 tabular-nums">
+                                  {(flowStep.etch.edgeRingExclusionMm ?? 2.0).toFixed(2)}{' '}
+                                  mm
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min="0.5"
+                                max={Math.max(4.5, spanMm - 0.5)}
+                                step="0.1"
+                                value={flowStep.etch.edgeRingExclusionMm ?? 2.0}
+                                onChange={(e) =>
+                                  onUpdateStepAtIndex(snap.stepIndex, {
+                                    ...flowStep,
+                                    etch: {
+                                      ...flowStep.etch!,
+                                      edgeRingExclusionMm: parseFloat(
+                                        e.target.value
+                                      ),
+                                    },
+                                  })
+                                }
+                                className="w-full accent-amber-500"
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Quick Inline Edge Shadow Shield Controls for Sputter / E-Beam PVD Steps */}
+                    {isSelected && isPvdDep && flowStep?.deposition && (
+                      <div className="px-2.5 pb-2.5 pt-1.5 border-t border-slate-700/70 space-y-2 bg-slate-900/50 rounded-b-lg">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="flex items-center gap-1.5 cursor-pointer text-[11px] font-medium text-violet-200">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(
+                                flowStep.deposition.edgeShadowShieldEnabled
+                              )}
+                              onChange={(e) =>
+                                onUpdateStepAtIndex(snap.stepIndex, {
+                                  ...flowStep,
+                                  deposition: {
+                                    ...flowStep.deposition!,
+                                    edgeShadowShieldEnabled: e.target.checked,
+                                    edgeShadowShieldMm:
+                                      flowStep.deposition?.edgeShadowShieldMm ??
+                                      2.0,
+                                  },
+                                })
+                              }
+                              className="rounded bg-slate-800 border-slate-600 text-violet-500 focus:ring-0"
+                            />
+                            <Shield className="w-3.5 h-3.5 text-violet-400" />
+                            <span>Edge Shadow Shield ({flowStep.deposition.method})</span>
+                          </label>
+                        </div>
+
+                        {flowStep.deposition.edgeShadowShieldEnabled && (
+                          <div className="space-y-1 pl-1">
+                            <div className="flex justify-between text-[10px] text-slate-400 mb-0.5">
+                              <span>Shadow Exclusion Width</span>
+                              <span className="font-mono text-violet-300 tabular-nums">
+                                {(
+                                  flowStep.deposition.edgeShadowShieldMm ?? 2.0
+                                ).toFixed(2)}{' '}
+                                mm
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min="0.5"
+                              max={Math.max(4.5, spanMm - 0.5)}
+                              step="0.1"
+                              value={
+                                flowStep.deposition.edgeShadowShieldMm ?? 2.0
+                              }
+                              onChange={(e) =>
+                                onUpdateStepAtIndex(snap.stepIndex, {
+                                  ...flowStep,
+                                  deposition: {
+                                    ...flowStep.deposition!,
+                                    edgeShadowShieldMm: parseFloat(
+                                      e.target.value
+                                    ),
+                                  },
+                                })
+                              }
+                              className="w-full accent-violet-500"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </aside>
+
+          {/* Right Main Area: Interactive Wafer Bevel Canvas + Diagnostics */}
+          <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#020617]">
+            {/* Canvas Control Bar */}
+            <div className="shrink-0 px-3 py-2 border-b border-slate-800/90 bg-slate-950/70 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center gap-2">
+                <div className="flex items-center bg-slate-900 border border-slate-800 rounded-md p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setFocusView('full-bevel')}
+                    className={`px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors whitespace-nowrap ${
+                      focusView === 'full-bevel'
+                        ? 'bg-cyan-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Full Bevel Profile
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFocusView('top-shoulder')}
+                    className={`px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors whitespace-nowrap ${
+                      focusView === 'top-shoulder'
+                        ? 'bg-cyan-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Top Shoulder Zoom
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-md px-1.5 py-0.5">
+                  <ZoomIn className="w-3 h-3 text-slate-400" />
+                  <span className="text-[10px] text-slate-400">Film Scale:</span>
+                  {(['auto', 2, 5, 12] as const).map((m) => (
+                    <button
+                      key={String(m)}
+                      type="button"
+                      onClick={() => setFilmMagnify(m)}
+                      className={`px-1.5 py-0.5 rounded font-mono text-[10px] transition-colors ${
+                        filmMagnify === m
+                          ? 'bg-slate-700 text-cyan-300'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {m === 'auto' ? 'Auto' : `${m}×`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3 text-[10.5px]">
+                <label className="flex items-center gap-1 cursor-pointer text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={showEbrOverlay}
+                    onChange={(e) => setShowEbrOverlay(e.target.checked)}
+                    className="rounded bg-slate-800 border-slate-600 text-cyan-500 focus:ring-0"
+                  />
+                  <Eye className="w-3 h-3 text-cyan-400" />
+                  <span>EBR Zone</span>
+                </label>
+                <label className="flex items-center gap-1 cursor-pointer text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={showRingOverlay}
+                    onChange={(e) => setShowRingOverlay(e.target.checked)}
+                    className="rounded bg-slate-800 border-slate-600 text-amber-500 focus:ring-0"
+                  />
+                  <Shield className="w-3 h-3 text-amber-400" />
+                  <span>Edge Ring / Shield</span>
+                </label>
+              </div>
+            </div>
+
+            {/* SVG Radial Cross-Section Viewport */}
+            <div className="flex-1 relative min-h-[240px] flex items-center justify-center p-2 overflow-hidden">
+              <svg
+                ref={svgRef}
+                viewBox={`0 0 ${SVG_W} ${SVG_H}`}
+                className="w-full h-full max-h-full select-none cursor-crosshair"
+                onMouseMove={handleSvgMouseMove}
+                onMouseLeave={() => setHoverColIdx(null)}
+              >
+                <SvgPatterns materials={flow.materials} idPrefix="edge_" />
+
+                {/* Subtle Blueprint Grid */}
+                <rect
+                  x={PAD_L}
+                  y={PAD_T}
+                  width={plotW + PAD_R - 14}
+                  height={plotH}
+                  fill="#050b18"
+                  stroke="#1e293b"
+                  strokeWidth="1"
+                />
+
+                {rulerTicksMm.map((dMm) => {
+                  const gx = mapX(spanMm - dMm);
+                  return (
+                    <g key={`grid_${dMm}`}>
+                      <line
+                        x1={gx}
+                        y1={PAD_T}
+                        x2={gx}
+                        y2={PAD_T + plotH}
+                        stroke={dMm === 0 ? '#475569' : '#0f172a'}
+                        strokeWidth={dMm === 0 ? 1.2 : 1}
+                        strokeDasharray={dMm === 0 ? '4 3' : undefined}
+                      />
+                      <text
+                        x={gx}
+                        y={PAD_T + plotH + 16}
+                        textAnchor="middle"
+                        className="fill-slate-400 font-mono text-[10px]"
+                      >
+                        {dMm.toFixed(0)} mm
+                      </text>
+                    </g>
+                  );
+                })}
+
+                <text
+                  x={PAD_L + plotW / 2}
+                  y={SVG_H - 8}
+                  textAnchor="middle"
+                  className="fill-slate-500 font-mono text-[10px]"
+                >
+                  Radial Distance Inward from Wafer Apex (mm) · Interior Die Field ← → Wafer Bevel Apex
+                </text>
+
+                {/* Bevel Shoulder Marker */}
+                {(() => {
+                  const bevelX = mapX(spanMm - simResult.config.bevelWidthMm);
+                  return (
+                    <g>
+                      <line
+                        x1={bevelX}
+                        y1={PAD_T}
+                        x2={bevelX}
+                        y2={PAD_T + plotH}
+                        stroke="#334155"
+                        strokeWidth="1"
+                        strokeDasharray="2 3"
+                      />
+                      <text
+                        x={bevelX - 4}
+                        y={PAD_T + 14}
+                        textAnchor="end"
+                        className="fill-slate-500 font-mono text-[9px]"
+                      >
+                        Bevel ({simResult.config.bevelWidthMm.toFixed(2)} mm) →
+                      </text>
+                    </g>
+                  );
+                })()}
+
+                {/* EBR Solvent Rinse Zone Overlay */}
+                {showEbrOverlay && hw.ebrActive && ebrCutX !== null && (
+                  <g>
+                    <rect
+                      x={ebrCutX}
+                      y={PAD_T}
+                      width={Math.max(4, apexX - ebrCutX)}
+                      height={plotH}
+                      fill="#06b6d4"
+                      fillOpacity="0.08"
+                    />
+                    <line
+                      x1={ebrCutX}
+                      y1={PAD_T}
+                      x2={ebrCutX}
+                      y2={PAD_T + plotH}
+                      stroke="#22d3ee"
+                      strokeWidth="1.5"
+                      strokeDasharray="5 3"
+                    />
+                    {/* EBR Solvent Nozzle Schematic */}
+                    <g transform={`translate(${(ebrCutX + apexX) / 2}, ${PAD_T - 34})`}>
+                      <rect
+                        x="-36"
+                        y="0"
+                        width="72"
+                        height="18"
+                        rx="3"
+                        fill="#083344"
+                        stroke="#22d3ee"
+                        strokeWidth="1"
+                      />
+                      <text
+                        x="0"
+                        y="12"
+                        textAnchor="middle"
+                        className="fill-cyan-200 font-mono text-[9.5px] font-semibold"
+                      >
+                        EBR {hw.ebrWidthMm?.toFixed(2)} mm
+                      </text>
+                      <line
+                        x1="0"
+                        y1="18"
+                        x2="0"
+                        y2="34"
+                        stroke="#22d3ee"
+                        strokeWidth="1.4"
+                        strokeDasharray="2 2"
+                      />
+                    </g>
+                  </g>
+                )}
+
+                {/* Hardware Edge Ring / Clamp Ring Overlay */}
+                {showRingOverlay && hw.edgeRingActive && ringCutX !== null && (
+                  <g>
+                    <rect
+                      x={ringCutX}
+                      y={PAD_T}
+                      width={Math.max(4, apexX - ringCutX + 26)}
+                      height={plotH}
+                      fill="#f59e0b"
+                      fillOpacity="0.07"
+                    />
+                    <line
+                      x1={ringCutX}
+                      y1={PAD_T}
+                      x2={ringCutX}
+                      y2={PAD_T + plotH}
+                      stroke="#fbbf24"
+                      strokeWidth="1.5"
+                      strokeDasharray="4 3"
+                    />
+                    {/* Ring Silhouette above perimeter */}
+                    {(() => {
+                      const ringTopY = PAD_T - 26;
+                      const ringBotY =
+                        hw.edgeRingType === 'clamp-ring'
+                          ? mapZ(visualHalfWaferUm + 1.5)
+                          : PAD_T + 28;
+                      const rightEdge = apexX + 34;
+                      return (
+                        <g>
+                          <path
+                            d={`M ${ringCutX} ${ringTopY} L ${rightEdge} ${ringTopY} L ${rightEdge} ${ringBotY + 18} L ${apexX + 12} ${ringBotY + 18} L ${apexX + 12} ${ringBotY} L ${ringCutX} ${ringBotY} Z`}
+                            fill="#451a03"
+                            fillOpacity="0.55"
+                            stroke="#f59e0b"
+                            strokeWidth="1.3"
+                          />
+                          <text
+                            x={(ringCutX + rightEdge) / 2}
+                            y={ringTopY + 14}
+                            textAnchor="middle"
+                            className="fill-amber-200 font-mono text-[9.5px] font-semibold"
+                          >
+                            {hw.edgeRingType === 'clamp-ring'
+                              ? 'Clamp Ring'
+                              : hw.edgeRingType === 'bevel-shield'
+                              ? 'Bevel Shield'
+                              : 'Focus Ring'}{' '}
+                            ({hw.edgeRingExclusionMm?.toFixed(2)} mm)
+                          </text>
+                        </g>
+                      );
+                    })()}
+                  </g>
+                )}
+
+                {/* PVD Edge Shadow Shield Overlay (Sputter / E-Beam Evaporation) */}
+                {showRingOverlay && hw.shadowShieldActive && shadowCutX !== null && (
+                  <g>
+                    <rect
+                      x={shadowCutX}
+                      y={PAD_T}
+                      width={Math.max(4, apexX - shadowCutX + 26)}
+                      height={plotH}
+                      fill="#8b5cf6"
+                      fillOpacity="0.08"
+                    />
+                    <line
+                      x1={shadowCutX}
+                      y1={PAD_T}
+                      x2={shadowCutX}
+                      y2={PAD_T + plotH}
+                      stroke="#a78bfa"
+                      strokeWidth="1.5"
+                      strokeDasharray="4 3"
+                    />
+                    {(() => {
+                      const shieldTopY = PAD_T - 28;
+                      const shieldBotY = PAD_T + 26;
+                      const rightEdge = apexX + 34;
+                      return (
+                        <g>
+                          <path
+                            d={`M ${shadowCutX} ${shieldTopY} L ${rightEdge} ${shieldTopY} L ${rightEdge} ${shieldBotY + 24} L ${apexX + 14} ${shieldBotY + 24} L ${apexX + 14} ${shieldBotY} L ${shadowCutX} ${shieldBotY} Z`}
+                            fill="#2e1065"
+                            fillOpacity="0.6"
+                            stroke="#a78bfa"
+                            strokeWidth="1.3"
+                          />
+                          <text
+                            x={(shadowCutX + rightEdge) / 2}
+                            y={shieldTopY + 15}
+                            textAnchor="middle"
+                            className="fill-violet-200 font-mono text-[9.5px] font-semibold"
+                          >
+                            Shadow Shield ({hw.shadowShieldWidthMm?.toFixed(2)} mm)
+                          </text>
+                        </g>
+                      );
+                    })()}
+                  </g>
+                )}
+
+                {/* Base Wafer Substrate + Bevel */}
+                <path
+                  d={substratePath}
+                  fill={`url(#edge_mat-fill-${baseSubMat.id})`}
+                  stroke={baseSubMat.strokeColor || '#475569'}
+                  strokeWidth="1.4"
+                />
+
+                {/* Wafer Mid-Thickness Break Indicator (when full bevel compressed) */}
+                {focusView === 'full-bevel' && (
+                  <g opacity="0.6">
+                    <line
+                      x1={PAD_L + 18}
+                      y1={mapZ(0)}
+                      x2={PAD_L + 135}
+                      y2={mapZ(0)}
+                      stroke="#94a3b8"
+                      strokeWidth="0.9"
+                      strokeDasharray="6 4"
+                    />
+                    <text
+                      x={PAD_L + 22}
+                      y={mapZ(0) - 5}
+                      className="fill-slate-300 font-mono text-[9.5px]"
+                    >
+                      Wafer Core ({Math.round(simResult.nominalWaferThicknessUm)} µm total, vertical scale compressed)
+                    </text>
+                  </g>
+                )}
+
+                {/* Upper Substrate Layers (e.g. SOI BOX / Device Layer) */}
+                {upperBands.map((band) => {
+                  const mat = getMaterialById(flow.materials, band.materialId);
+                  return (
+                    <path
+                      key={band.key}
+                      d={bandToPath(band)}
+                      fill={`url(#edge_mat-fill-${mat.id})`}
+                      stroke={mat.strokeColor || '#334155'}
+                      strokeWidth="0.9"
+                    />
+                  );
+                })}
+
+                {/* Backside Film Layers */}
+                {backBands.map((band) => {
+                  const mat = getMaterialById(flow.materials, band.materialId);
+                  return (
+                    <path
+                      key={band.key}
+                      d={bandToPath(band)}
+                      fill={`url(#edge_mat-fill-${mat.id})`}
+                      stroke={mat.strokeColor || '#334155'}
+                      strokeWidth="0.9"
+                    />
+                  );
+                })}
+
+                {/* Frontside Film Layers */}
+                {frontBands.map((band) => {
+                  const mat = getMaterialById(flow.materials, band.materialId);
+                  return (
+                    <path
+                      key={band.key}
+                      d={bandToPath(band)}
+                      fill={`url(#edge_mat-fill-${mat.id})`}
+                      stroke={
+                        band.isDamaged
+                          ? '#f43f5e'
+                          : mat.strokeColor || '#334155'
+                      }
+                      strokeWidth={band.isDamaged ? '1.6' : '1.0'}
+                      strokeDasharray={band.isDamaged ? '4 2' : undefined}
+                    />
+                  );
+                })}
+
+                {/* Defect & Metallic Contamination Markers Along Columns */}
+                {cols.map((col, ci) => {
+                  if (ci % 4 !== 0) return null;
+                  if (
+                    !col.hasExposedGapEtch &&
+                    !col.hasBevelAttack &&
+                    !col.hasClampOnResist &&
+                    !col.hasBevelMetalContamination
+                  ) {
+                    return null;
+                  }
+                  const cx = mapX(col.xMm);
+                  const r =
+                    nominalHalfUm > 0 ? col.subTopUm / nominalHalfUm : col.bevelNormZ;
+                  const cy = mapZ(r * visualHalfWaferUm);
+                  return (
+                    <circle
+                      key={`def_${ci}`}
+                      cx={cx}
+                      cy={cy - 3}
+                      r={col.hasBevelMetalContamination ? '2.8' : '2.4'}
+                      fill={
+                        col.hasExposedGapEtch ||
+                        col.hasClampOnResist ||
+                        col.hasBevelMetalContamination
+                          ? '#fb7185'
+                          : '#fbbf24'
+                      }
+                    />
+                  );
+                })}
+
+                {/* Bevel Metallic Contamination Callout */}
+                {activeSnapshot.metrics.exposedBevelMetals.length > 0 && (() => {
+                  const bevelApexY = mapZ(0);
+                  return (
+                    <g>
+                      <line
+                        x1={apexX - 4}
+                        y1={bevelApexY - 4}
+                        x2={apexX - 24}
+                        y2={bevelApexY - 26}
+                        stroke="#fb7185"
+                        strokeWidth="1.2"
+                      />
+                      <text
+                        x={apexX - 28}
+                        y={bevelApexY - 28}
+                        textAnchor="end"
+                        className="fill-rose-300 font-mono text-[10px] font-semibold"
+                      >
+                        Bevel Metal Exposed ({activeSnapshot.metrics.exposedBevelMetals.join(', ')})
+                      </text>
+                    </g>
+                  );
+                })()}
+
+                {/* Edge Bead Annotation when visible */}
+                {activeSnapshot.metrics.peakEdgeBeadNm > 0 && (() => {
+                  const beadCol = cols.find(
+                    (c) =>
+                      c.hasEdgeBead &&
+                      c.distFromEdgeMm >= 0.7 &&
+                      c.distFromEdgeMm <= 1.25
+                  );
+                  if (!beadCol) return null;
+                  const r =
+                    nominalHalfUm > 0
+                      ? beadCol.subTopUm / nominalHalfUm
+                      : beadCol.bevelNormZ;
+                  const topFilmUm =
+                    r * visualHalfWaferUm +
+                    ((beadCol.upperSubstrateLayers.reduce((a, l) => a + l.thicknessNm, 0) +
+                      beadCol.frontLayers.reduce((a, l) => a + l.thicknessNm, 0)) /
+                      1000) *
+                      effectiveFilmScale;
+                  const bx = mapX(beadCol.xMm);
+                  const by = mapZ(topFilmUm);
+                  return (
+                    <g>
+                      <line
+                        x1={bx}
+                        y1={by - 2}
+                        x2={bx - 16}
+                        y2={by - 22}
+                        stroke="#fb7185"
+                        strokeWidth="1.2"
+                      />
+                      <text
+                        x={bx - 18}
+                        y={by - 26}
+                        textAnchor="end"
+                        className="fill-rose-300 font-mono text-[10px] font-semibold"
+                      >
+                        Edge Bead ({formatThickness(activeSnapshot.metrics.peakEdgeBeadNm, thicknessUnit)})
+                      </text>
+                    </g>
+                  );
+                })()}
+
+                {/* Interactive Crosshair Probe */}
+                {hoveredCol && (
+                  <g pointerEvents="none">
+                    <line
+                      x1={mapX(hoveredCol.xMm)}
+                      y1={PAD_T}
+                      x2={mapX(hoveredCol.xMm)}
+                      y2={PAD_T + plotH}
+                      stroke="#38bdf8"
+                      strokeWidth="1"
+                      strokeDasharray="3 3"
+                    />
+                    <text
+                      x={Math.min(SVG_W - 140, Math.max(PAD_L + 8, mapX(hoveredCol.xMm) + 6))}
+                      y={PAD_T + 26}
+                      className="fill-sky-300 font-mono text-[10px]"
+                    >
+                      r = {hoveredCol.distFromEdgeMm.toFixed(2)} mm
+                    </text>
+                  </g>
+                )}
+
+                {/* Legend (top-left inside plot) */}
+                <g transform={`translate(${PAD_L + 10}, ${PAD_T + 14})`}>
+                  <text className="fill-slate-300 font-mono text-[10px] font-semibold">
+                    Film Scale: {effectiveFilmScale.toFixed(1)}× · Apex = 0.00 mm
+                  </text>
+                </g>
+              </svg>
+
+              {/* Floating Hover Telemetry Box */}
+              {hoveredCol && (
+                <div className="pointer-events-none absolute top-3 right-3 bg-slate-950/92 border border-slate-700 rounded-lg px-3 py-2 text-[10.5px] font-mono shadow-xl max-w-[260px]">
+                  <div className="flex items-center justify-between gap-3 border-b border-slate-800 pb-1 mb-1">
+                    <span className="text-sky-300 font-semibold tabular-nums">
+                      r = {hoveredCol.distFromEdgeMm.toFixed(2)} mm
+                    </span>
+                    <span className="text-slate-400">
+                      {hoveredCol.distFromEdgeMm <= simResult.config.bevelWidthMm
+                        ? 'Bevel Slope'
+                        : 'Flat Shoulder'}
+                    </span>
+                  </div>
+                  <div className="space-y-0.5 text-slate-300 tabular-nums">
+                    {hoveredCol.frontLayers.length === 0 &&
+                    hoveredCol.upperSubstrateLayers.length === 0 ? (
+                      <div className="text-slate-400">
+                        Bare {baseSubMat.formula}
+                        {hoveredCol.subEtchedNm > 1
+                          ? ` (-${formatThickness(Math.round(hoveredCol.subEtchedNm), thicknessUnit)} etched)`
+                          : ''}
+                      </div>
+                    ) : (
+                      [...hoveredCol.upperSubstrateLayers, ...hoveredCol.frontLayers]
+                        .slice(-4)
+                        .reverse()
+                        .map((seg, i) => {
+                          const m = getMaterialById(flow.materials, seg.materialId);
+                          return (
+                            <div
+                              key={i}
+                              className="flex items-center justify-between gap-2"
+                            >
+                              <span className="truncate text-slate-300">
+                                {m.formula}
+                                {seg.isEdgeBead ? ' (Bead)' : ''}
+                              </span>
+                              <span className="text-cyan-300 shrink-0">
+                                {formatThickness(
+                                  Math.round(seg.thicknessNm),
+                                  thicknessUnit
+                                )}
+                              </span>
+                            </div>
+                          );
+                        })
+                    )}
+                    {hoveredCol.backLayers.length > 0 && (
+                      <div className="pt-0.5 border-t border-slate-800 text-slate-400">
+                        Back wrap:{' '}
+                        {formatThickness(
+                          Math.round(
+                            hoveredCol.backLayers.reduce(
+                              (a, l) => a + l.thicknessNm,
+                              0
+                            )
+                          ),
+                          thicknessUnit
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Bottom Metrics & Edge Diagnostics Tray */}
+            <div className="shrink-0 border-t border-slate-800 bg-slate-950/90 p-3 space-y-2.5">
+              {/* Tabular Metrics Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-[11px] font-mono tabular-nums">
+                <div className="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800">
+                  <div className="text-[9.5px] font-sans text-slate-400 uppercase tracking-wider">
+                    Step Status
+                  </div>
+                  <div className={`font-semibold mt-0.5 ${activeMeta.textClass}`}>
+                    {activeMeta.glyph} {activeMeta.label}
+                  </div>
+                </div>
+                <div className="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800">
+                  <div className="text-[9.5px] font-sans text-slate-400 uppercase tracking-wider">
+                    EBR Cut Width
+                  </div>
+                  <div className="text-cyan-300 font-semibold mt-0.5">
+                    {activeSnapshot.metrics.ebrWidthMm !== null
+                      ? `${activeSnapshot.metrics.ebrWidthMm.toFixed(2)} mm`
+                      : 'OFF'}
+                  </div>
+                </div>
+                <div className="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800">
+                  <div className="text-[9.5px] font-sans text-slate-400 uppercase tracking-wider">
+                    Edge Shield
+                  </div>
+                  <div
+                    className={`font-semibold mt-0.5 ${
+                      activeSnapshot.metrics.shadowShieldWidthMm !== null
+                        ? 'text-violet-300'
+                        : 'text-amber-300'
+                    }`}
+                  >
+                    {activeSnapshot.metrics.shadowShieldWidthMm !== null
+                      ? `Shadow ${activeSnapshot.metrics.shadowShieldWidthMm.toFixed(2)} mm`
+                      : activeSnapshot.metrics.edgeRingExclusionMm !== null
+                      ? `Ring ${activeSnapshot.metrics.edgeRingExclusionMm.toFixed(2)} mm`
+                      : 'OFF'}
+                  </div>
+                </div>
+                <div className="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800">
+                  <div className="text-[9.5px] font-sans text-slate-400 uppercase tracking-wider">
+                    Bevel Metal
+                  </div>
+                  <div
+                    className={`font-semibold mt-0.5 truncate ${
+                      activeSnapshot.metrics.exposedBevelMetals.length > 0
+                        ? 'text-rose-300'
+                        : 'text-emerald-300'
+                    }`}
+                    title={
+                      activeSnapshot.metrics.exposedBevelMetals.length > 0
+                        ? `Exposed on bevel: ${activeSnapshot.metrics.exposedBevelMetals.join(', ')}`
+                        : 'No exposed metal on bevel'
+                    }
+                  >
+                    {activeSnapshot.metrics.exposedBevelMetals.length > 0
+                      ? activeSnapshot.metrics.exposedBevelMetals.join(', ')
+                      : 'Clean'}
+                  </div>
+                </div>
+                <div className="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800">
+                  <div className="text-[9.5px] font-sans text-slate-400 uppercase tracking-wider">
+                    Peak Edge Bead
+                  </div>
+                  <div className="text-slate-100 font-semibold mt-0.5">
+                    {activeSnapshot.metrics.peakEdgeBeadNm > 0
+                      ? formatThickness(
+                          activeSnapshot.metrics.peakEdgeBeadNm,
+                          thicknessUnit
+                        )
+                      : '0 (Clean)'}
+                  </div>
+                </div>
+                <div className="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800">
+                  <div className="text-[9.5px] font-sans text-slate-400 uppercase tracking-wider">
+                    Max Edge Trench
+                  </div>
+                  <div
+                    className={`font-semibold mt-0.5 ${
+                      activeSnapshot.metrics.maxEdgeTrenchNm > 100
+                        ? 'text-rose-300'
+                        : 'text-slate-100'
+                    }`}
+                  >
+                    {activeSnapshot.metrics.maxEdgeTrenchNm > 0
+                      ? formatThickness(
+                          activeSnapshot.metrics.maxEdgeTrenchNm,
+                          thicknessUnit
+                        )
+                      : '0 (Intact)'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Active Step Edge Diagnostics */}
+              <div className="space-y-1.5 max-h-[120px] overflow-y-auto">
+                {activeSnapshot.diagnostics.map((diag) => {
+                  const dm = statusMeta(diag.severity);
+                  const isPvdStep =
+                    activeFlowStep?.type === 'deposition' &&
+                    (activeFlowStep.deposition?.method === 'Sputter' ||
+                      activeFlowStep.deposition?.method === 'E-Beam Evaporation');
+                  return (
+                    <div
+                      key={diag.id}
+                      className={`px-3 py-2 rounded-lg border flex flex-wrap items-center justify-between gap-2 text-[11px] ${dm.borderClass}`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className={`font-mono font-semibold ${dm.textClass}`}>
+                            {dm.glyph} {dm.label}
+                          </span>
+                          <span className="text-slate-500">·</span>
+                          <span className="font-semibold text-slate-100">
+                            {diag.title}
+                          </span>
+                        </div>
+                        <p className="text-[10.5px] text-slate-300 mt-0.5 leading-snug">
+                          {diag.detail}
+                        </p>
+                      </div>
+
+                      {activeFlowStep?.type === 'etch' &&
+                        diag.severity !== 'nominal' && (
+                          <button
+                            type="button"
+                            onClick={handleMatchRingToPreviousEbr}
+                            className="flex items-center gap-1 px-2.5 py-1 rounded bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-200 text-[10.5px] font-medium whitespace-nowrap shrink-0 transition-colors"
+                          >
+                            <ArrowLeftRight className="w-3 h-3" />
+                            <span>Match Edge Ring to EBR</span>
+                          </button>
+                        )}
+
+                      {isPvdStep &&
+                        diag.id.startsWith('metal_bevel_') &&
+                        diag.severity !== 'nominal' && (
+                          <button
+                            type="button"
+                            onClick={handleEnableShadowShieldForPvd}
+                            className="flex items-center gap-1 px-2.5 py-1 rounded bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/40 text-violet-200 text-[10.5px] font-medium whitespace-nowrap shrink-0 transition-colors"
+                          >
+                            <Shield className="w-3 h-3" />
+                            <span>Enable Edge Shadow Shield</span>
+                          </button>
+                        )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

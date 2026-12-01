@@ -31,6 +31,7 @@ import {
   Wrench,
   Table2,
   Target,
+  Shield,
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -52,6 +53,7 @@ interface HeaderProps {
   onOpenPropertiesManager?: () => void;
   onOpenSpecManager?: () => void;
   specCount?: number;
+  onOpenEdgeSimulator?: () => void;
   onOpenRunSheet: () => void;
   onOpenMultiStepView: () => void;
   onOpenBatchExport?: () => void;
@@ -87,6 +89,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenPropertiesManager,
   onOpenSpecManager,
   specCount = 0,
+  onOpenEdgeSimulator,
   onOpenRunSheet,
   onOpenMultiStepView,
   onOpenBatchExport,
@@ -539,6 +542,19 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           )}
 
+          {onOpenEdgeSimulator && (
+            <button
+              type="button"
+              onClick={onOpenEdgeSimulator}
+              className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-cyan-300 hover:text-cyan-200 border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
+              title="Wafer Edge Condition Simulator — Simulate EBR, edge rings, and bevel film condition"
+            >
+              <Shield className="w-3 h-3 text-cyan-400 shrink-0" />
+              <span className="2xl:hidden">Edge</span>
+              <span className="hidden 2xl:inline">Edge Sim</span>
+            </button>
+          )}
+
           <button
             onClick={onOpenRunSheet}
             className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
@@ -805,6 +821,19 @@ export const Header: React.FC<HeaderProps> = ({
                       {specCount}
                     </span>
                   )}
+                </button>
+              )}
+              {onOpenEdgeSimulator && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenEdgeSimulator();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-cyan-300 hover:bg-slate-800"
+                >
+                  <Shield className="w-4 h-4 text-cyan-400" />
+                  <span>Wafer Edge Simulator</span>
                 </button>
               )}
               <button

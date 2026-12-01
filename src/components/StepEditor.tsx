@@ -108,6 +108,8 @@ import {
   X,
   HelpCircle,
   FileText,
+  Shield,
+  Droplets,
 } from 'lucide-react';
 
 interface StepEditorProps {
@@ -135,6 +137,7 @@ interface StepEditorProps {
   onTogglePickReleaseMode?: () => void;
   isMaskTrackOpen?: boolean;
   onToggleMaskTrack?: () => void;
+  onOpenEdgeSimulator?: () => void;
   onOpenHelp?: () => void;
 }
 
@@ -231,6 +234,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   onTogglePickReleaseMode,
   isMaskTrackOpen = false,
   onToggleMaskTrack,
+  onOpenEdgeSimulator,
   onOpenHelp,
 }) => {
   const [activeTab, setActiveTab] = useState<'process' | 'equipment' | 'notes'>('process');
@@ -1853,6 +1857,76 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                     )}
                   </div>
                 )}
+
+                {(step.deposition?.method === 'Sputter' ||
+                  step.deposition?.method === 'E-Beam Evaporation') && (
+                  <div className="pt-2 border-t border-slate-800 space-y-1.5">
+                    <label className="flex items-start gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(step.deposition?.edgeShadowShieldEnabled)}
+                        onChange={(e) =>
+                          handleUpdate({
+                            deposition: {
+                              ...step.deposition!,
+                              edgeShadowShieldEnabled: e.target.checked,
+                              edgeShadowShieldMm:
+                                step.deposition?.edgeShadowShieldMm ?? 2.0,
+                            },
+                          })
+                        }
+                        className="mt-0.5 rounded bg-slate-800 border-slate-700 text-violet-500 focus:ring-0"
+                      />
+                      <div>
+                        <span className="text-[10.5px] font-medium text-slate-200 flex items-center gap-1 leading-tight">
+                          <Shield className="w-3 h-3 text-violet-400" />
+                          <span>Edge Shadow Shield (Bevel Exclusion)</span>
+                        </span>
+                        <span className="text-[9.5px] text-slate-400 leading-tight block">
+                          PVD shadow/clip ring blocks metal or film deposition on the wafer bevel.
+                        </span>
+                      </div>
+                    </label>
+
+                    {step.deposition?.edgeShadowShieldEnabled && (
+                      <div className="space-y-1 pl-1">
+                        <div className="flex justify-between text-[10.5px] text-slate-400 mb-0.5">
+                          <span>Shadow Exclusion Width</span>
+                          <span className="font-mono text-violet-300 tabular-nums">
+                            {(step.deposition?.edgeShadowShieldMm ?? 2.0).toFixed(2)} mm
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.5"
+                          max="5.0"
+                          step="0.1"
+                          value={step.deposition?.edgeShadowShieldMm ?? 2.0}
+                          onChange={(e) =>
+                            handleUpdate({
+                              deposition: {
+                                ...step.deposition!,
+                                edgeShadowShieldMm: parseFloat(e.target.value),
+                              },
+                            })
+                          }
+                          className="w-full accent-violet-500"
+                        />
+                      </div>
+                    )}
+
+                    {onOpenEdgeSimulator && (
+                      <button
+                        type="button"
+                        onClick={onOpenEdgeSimulator}
+                        className="w-full py-1 px-2 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-cyan-300 text-[10px] font-medium flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <Shield className="w-3 h-3" />
+                        <span>Simulate Wafer Edge Condition</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -2643,6 +2717,96 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                     }
                     className="w-full accent-rose-500"
                   />
+                </div>
+
+                {/* Edge Bead Removal (EBR) Controls */}
+                <div className="pt-2 border-t border-slate-800 space-y-1.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <label className="flex items-start gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(step.lithography?.ebrEnabled)}
+                        onChange={(e) =>
+                          handleUpdate({
+                            lithography: {
+                              ...step.lithography!,
+                              ebrEnabled: e.target.checked,
+                              ebrWidthMm: step.lithography?.ebrWidthMm ?? 2.0,
+                              ebrBacksideRinse:
+                                step.lithography?.ebrBacksideRinse ?? true,
+                            },
+                          })
+                        }
+                        className="mt-0.5 rounded bg-slate-800 border-slate-700 text-cyan-500 focus:ring-0"
+                      />
+                      <div>
+                        <span className="text-[10.5px] font-medium text-slate-200 flex items-center gap-1 leading-tight">
+                          <Droplets className="w-3 h-3 text-cyan-400" />
+                          <span>Edge Bead Removal (EBR)</span>
+                        </span>
+                        <span className="text-[9.5px] text-slate-400 leading-tight block">
+                          Solvent perimeter rinse strips thick spin edge bead &amp; bevel wrap.
+                        </span>
+                      </div>
+                    </label>
+                  </div>
+
+                  {step.lithography?.ebrEnabled && (
+                    <div className="space-y-1.5 pl-1">
+                      <div>
+                        <div className="flex justify-between text-[10.5px] text-slate-400 mb-0.5">
+                          <span>EBR Cut Width (from wafer edge)</span>
+                          <span className="font-mono text-cyan-300 tabular-nums">
+                            {(step.lithography?.ebrWidthMm ?? 2.0).toFixed(2)} mm
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.5"
+                          max="5.0"
+                          step="0.1"
+                          value={step.lithography?.ebrWidthMm ?? 2.0}
+                          onChange={(e) =>
+                            handleUpdate({
+                              lithography: {
+                                ...step.lithography!,
+                                ebrWidthMm: parseFloat(e.target.value),
+                              },
+                            })
+                          }
+                          className="w-full accent-cyan-500"
+                        />
+                      </div>
+
+                      <label className="flex items-center gap-1.5 cursor-pointer text-[10px] text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={step.lithography?.ebrBacksideRinse ?? true}
+                          onChange={(e) =>
+                            handleUpdate({
+                              lithography: {
+                                ...step.lithography!,
+                                ebrBacksideRinse: e.target.checked,
+                              },
+                            })
+                          }
+                          className="rounded bg-slate-800 border-slate-700 text-cyan-500 focus:ring-0"
+                        />
+                        <span>Include backside bevel solvent rinse</span>
+                      </label>
+                    </div>
+                  )}
+
+                  {onOpenEdgeSimulator && (
+                    <button
+                      type="button"
+                      onClick={onOpenEdgeSimulator}
+                      className="w-full py-1 px-2 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-cyan-300 text-[10px] font-medium flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <Shield className="w-3 h-3" />
+                      <span>Simulate Wafer Edge Condition</span>
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -3687,6 +3851,108 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                     )}
                   </div>
                 )}
+
+                {/* Edge Ring / Clamp Protection Controls */}
+                <div className="pt-2 border-t border-slate-800 space-y-1.5">
+                  <label className="flex items-start gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(step.etch?.edgeRingEnabled)}
+                      onChange={(e) =>
+                        handleUpdate({
+                          etch: {
+                            ...(step.etch || {
+                              etchType: 'rie',
+                              depth: step.thickness || 300,
+                              targetMaterialId: 'all',
+                              isotropy: 0.05,
+                              sidewallAngle: 90,
+                            }),
+                            edgeRingEnabled: e.target.checked,
+                            edgeRingExclusionMm:
+                              step.etch?.edgeRingExclusionMm ?? 2.0,
+                            edgeRingType: step.etch?.edgeRingType ?? 'focus-ring',
+                          },
+                        })
+                      }
+                      className="mt-0.5 rounded bg-slate-800 border-slate-700 text-amber-500 focus:ring-0"
+                    />
+                    <div>
+                      <span className="text-[10.5px] font-medium text-slate-200 flex items-center gap-1 leading-tight">
+                        <Shield className="w-3 h-3 text-amber-400" />
+                        <span>Edge Ring / Clamp Protection</span>
+                      </span>
+                      <span className="text-[9.5px] text-slate-400 leading-tight block">
+                        Shields wafer bevel &amp; outer exclusion zone from plasma/chemical attack.
+                      </span>
+                    </div>
+                  </label>
+
+                  {step.etch?.edgeRingEnabled && (
+                    <div className="space-y-1.5 pl-1">
+                      <div>
+                        <label className="block text-[10px] text-slate-400 mb-0.5">
+                          Protection Hardware Type
+                        </label>
+                        <select
+                          value={step.etch?.edgeRingType ?? 'focus-ring'}
+                          onChange={(e) =>
+                            handleUpdate({
+                              etch: {
+                                ...step.etch!,
+                                edgeRingType: e.target.value as
+                                  | 'focus-ring'
+                                  | 'clamp-ring'
+                                  | 'bevel-shield',
+                              },
+                            })
+                          }
+                          className="w-full px-1.5 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[10.5px] focus:outline-none focus:border-amber-500"
+                        >
+                          <option value="focus-ring">Focus / Shadow Ring (Non-contact)</option>
+                          <option value="clamp-ring">Mechanical Clamp Ring (Contact)</option>
+                          <option value="bevel-shield">Bevel Guard Shroud (Plasma/Wet)</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between text-[10.5px] text-slate-400 mb-0.5">
+                          <span>Shield Exclusion Width</span>
+                          <span className="font-mono text-amber-400 tabular-nums">
+                            {(step.etch?.edgeRingExclusionMm ?? 2.0).toFixed(2)} mm
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.5"
+                          max="5.0"
+                          step="0.1"
+                          value={step.etch?.edgeRingExclusionMm ?? 2.0}
+                          onChange={(e) =>
+                            handleUpdate({
+                              etch: {
+                                ...step.etch!,
+                                edgeRingExclusionMm: parseFloat(e.target.value),
+                              },
+                            })
+                          }
+                          className="w-full accent-amber-500"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {onOpenEdgeSimulator && (
+                    <button
+                      type="button"
+                      onClick={onOpenEdgeSimulator}
+                      className="w-full py-1 px-2 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-cyan-300 text-[10px] font-medium flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <Shield className="w-3 h-3" />
+                      <span>Simulate Wafer Edge Condition</span>
+                    </button>
+                  )}
+                </div>
               </div>
               );
             })()}

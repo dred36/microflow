@@ -104,6 +104,8 @@ export interface DepositionConfig {
   platingSeedScope?: 'conductive' | 'metal-only'; // Conductive (metals + Si) vs metal seed only
   laminationSag?: number; // 0 - 100% (0 = rigid flat tenting, >0 = vacuum/roller drape into wide features)
   planarization?: number; // 0 - 100% (100 = ideal flat planarization, <100 = viscous non-ideal spin coat)
+  edgeShadowShieldEnabled?: boolean; // PVD shadow/clip ring shielding wafer bevel & perimeter during Sputter or E-Beam Evaporation
+  edgeShadowShieldMm?: number; // Radial shadow shield exclusion width inward from wafer edge in mm (default 2.0 mm)
 }
 
 export type MaskFieldPolarity = 'dark-field' | 'light-field';
@@ -126,6 +128,9 @@ export interface LithographyConfig {
   maskId?: string; // Linked PhotomaskLevel id
   maskColor?: string; // Reticle accent color
   definesAlignmentMarks?: boolean; // Marks this photolithography step as patterning alignment fiducials
+  ebrEnabled?: boolean; // Edge Bead Removal (EBR) solvent rinse along wafer perimeter
+  ebrWidthMm?: number; // Radial width stripped from wafer edge in mm (default 2.0 mm)
+  ebrBacksideRinse?: boolean; // Backside edge bead rinse during EBR
 }
 
 export interface PhotomaskLevel {
@@ -165,6 +170,9 @@ export interface EtchConfig {
   rateMode?: 'manual' | 'time-rate'; // 'manual' = fixed depth budget; 'time-rate' = duration * material etch rates
   etchTimeSec?: number; // Etch duration in seconds when rateMode === 'time-rate'
   referenceMaterialId?: string; // Reference material used in Fixed Target Depth mode to derive equivalent etch time
+  edgeRingEnabled?: boolean; // Hardware edge ring / clamp shield protecting wafer perimeter
+  edgeRingExclusionMm?: number; // Radial shield width inward from wafer edge in mm (default 2.0 mm)
+  edgeRingType?: 'focus-ring' | 'clamp-ring' | 'bevel-shield'; // Edge protection hardware style
 }
 
 export type EtchRateCategory =
@@ -479,6 +487,15 @@ export interface ProcessSpecification {
   enabled: boolean;
 }
 
+export type WaferEdgeBevelProfile = 'rounded' | 'chamfered' | 'square';
+
+export interface WaferEdgeConfig {
+  diameterMm?: number; // Wafer diameter: 100, 150, 200, 300 mm (default 200)
+  bevelProfile?: WaferEdgeBevelProfile; // Wafer edge bevel shape (default 'rounded')
+  bevelWidthMm?: number; // Bevel transition width from edge apex (default 0.45 mm)
+  viewSpanMm?: number; // Simulated radial perimeter span in mm (default 5.5 mm)
+}
+
 export interface ProcessFlow {
   id: string;
   title: string;
@@ -498,6 +515,7 @@ export interface ProcessFlow {
   variables?: DesignVariable[]; // Parametric design variables
   paramBindings?: Record<string, string>; // Flow-level parameter bindings (e.g. substrateWidth)
   specifications?: ProcessSpecification[]; // Process control specs (Target, USL, LSL & category)
+  waferEdge?: WaferEdgeConfig; // Wafer edge condition & bevel simulation configuration
 }
 
 /**
