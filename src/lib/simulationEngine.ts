@@ -20,11 +20,13 @@ import {
   resolveResistMaterialId,
   CARRIER_TAPE_IDS,
   isCrystallineKohMaterial,
+  isSiliconOxideMaterial,
+  isThermalOxidizableSiliconMaterial,
 } from './materials';
 import { getEtchRecipeById, getEtchRateNmMin } from './etchRates';
 import { resolveFlowParameters } from './variableUtils';
 
-const DEFAULT_SAMPLE_COLUMNS = 300;
+const DEFAULT_SAMPLE_COLUMNS = 500;
 
 /**
  * Simulates the wafer cross-section up to a specific step index.
@@ -638,6 +640,20 @@ function applyDepositionSide(
 
   if (thickness <= 0) return;
 
+  if (cfg?.method === 'Thermal Oxidation') {
+    applyThermalOxidationSide(
+      columns,
+      step,
+      materials,
+      totalWidth,
+      targetSide,
+      thickness,
+      matId,
+      scallopWalls
+    );
+    return;
+  }
+
   const isPlatingMethod =
     cfg?.method === 'Electroplating' || cfg?.method === 'Electroless Plating';
   const selectivePlating = Boolean(cfg?.platingSelective) && isPlatingMethod;
@@ -1115,6 +1131,1449 @@ function mergeVoidSpans(spans: VoidSpan[]): VoidSpan[] {
   return merged;
 }
 
+function subtractVoidSpans(a: VoidSpan[], b: VoidSpan[]): VoidSpan[] {
+  if (a.length === 0) return [];
+  if (b.length === 0) return a.map(([lo, hi]) => [lo, hi] as VoidSpan);
+  const res: VoidSpan[] = [];
+  for (const [aLo, aHi] of a) {
+    let cur = aLo;
+    for (const [bLo, bHi] of b) {
+      if (bHi <= cur + 0.1) continue;
+      if (bLo >= aHi - 0.1) break;
+      if (bLo > cur + 0.25) {
+        res.push([cur, Math.min(aHi, bLo)]);
+      }
+      cur = Math.max(cur, bHi);
+      if (cur >= aHi - 0.25) break;
+    }
+    if (aHi - cur > 0.25) {
+      res.push([cur, aHi]);
+    }
+  }
+  return res;
+}
+
+const OXIDATION_CONSUMED_RATIO = 0.46;
+const OXIDATION_ADDED_RATIO = 0.54;
+const DEAL_GROVE_A_NM = 150;
+
+/**
+ * Deal-Grove oxidation kinetics when silicon already has existing oxide thickness x₀.
+ * Bare Si (x₀ = 0) yields targetThickness; thicker existing oxide slows incremental growth:
+ * ΔT(x₀) = [sqrt((2·x₀ + A)² + 4·(T₀² + A·T₀)) - (2·x₀ + A)] / 2.
+ */
+function computeDealGroveDelta(
+  targetThickness: number,
+  existingOxideThickness: number
+): number {
+  if (targetThickness <= 0) return 0;
+  if (existingOxideThickness <= 0.05) return targetThickness;
+  const bTerm = 2 * existingOxideThickness + DEAL_GROVE_A_NM;
+  const cTerm =
+    targetThickness * targetThickness + DEAL_GROVE_A_NM * targetThickness;
+  return Math.max(0, 0.5 * (Math.sqrt(bTerm * bTerm + 4 * cTerm) - bTerm));
+}
+
+function spanContainsPoint(
+  spans: VoidSpan[],
+  y: number,
+  tol: number = 0.5
+): boolean {
+  for (let i = 0; i < spans.length; i++) {
+    if (spans[i][0] <= y + tol && spans[i][1] >= y - tol) return true;
+  }
+  return false;
+}
+
+function spanContainsInterval(
+  spans: VoidSpan[],
+  lo: number,
+  hi: number,
+  tol: number = 0.5
+): boolean {
+  const a = Math.min(lo, hi);
+  const b = Math.max(lo, hi);
+  for (let i = 0; i < spans.length; i++) {
+    if (spans[i][0] <= a + tol && spans[i][1] >= b - tol) return true;
+  }
+  return false;
+}
+
+/**
+ * Thermal oxidation of silicon (46% Si consumed / 54% added outward thickness)
+ * with Deal-Grove slowdown beneath pre-existing silicon oxide layers and diffusion
+ * blocking under non-oxide barriers (Si₃N₄, metals, photoresists, etc.).
+ */
+function applyThermalOxidationSide(
+  columns: ColumnProfile[],
+  step: ProcessStep,
+  materials: Material[],
+  totalWidth: number,
+  targetSide: 'front' | 'back',
+  thickness: number,
+  matId: string,
+  scallopWalls: ScallopWall[] = []
+): void {
+  const n = columns.length;
+  if (n === 0 || thickness <= 0) return;
+  const dx = totalWidth / Math.max(1, n);
+
+  const matById = new Map(materials.map((m) => [m.id, m]));
+  const isSiMatId = (id: string): boolean => {
+    const m = matById.get(id);
+    return m ? isThermalOxidizableSiliconMaterial(m) : false;
+  };
+  const isOxideMatId = (id: string): boolean => {
+    const m = matById.get(id);
+    return m ? isSiliconOxideMaterial(m) : false;
+  };
+
+  let globalMinY = Infinity;
+  let globalMaxY = -Infinity;
+  const origSortedSegs: MaterialSegment[][] = new Array(n);
+  const origSolids: VoidSpan[][] = new Array(n);
+  const origSiSpans: VoidSpan[][] = new Array(n);
+  const origOxideSpans: VoidSpan[][] = new Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const segs = [...columns[i].segments]
+      .map((s) => ({ ...s }))
+      .sort((a, b) => a.yBottom - b.yBottom);
+    origSortedSegs[i] = segs;
+    const solidRaw: VoidSpan[] = [];
+    const siRaw: VoidSpan[] = [];
+    const oxRaw: VoidSpan[] = [];
+    for (const s of segs) {
+      if (s.yBottom < globalMinY) globalMinY = s.yBottom;
+      if (s.yTop > globalMaxY) globalMaxY = s.yTop;
+      if (s.yTop - s.yBottom > 0.1) {
+        solidRaw.push([s.yBottom, s.yTop]);
+        if (isSiMatId(s.materialId)) {
+          siRaw.push([s.yBottom, s.yTop]);
+        } else if (isOxideMatId(s.materialId)) {
+          oxRaw.push([s.yBottom, s.yTop]);
+        }
+      }
+    }
+    origSolids[i] = mergeVoidSpans(solidRaw);
+    origSiSpans[i] = mergeVoidSpans(siRaw);
+    origOxideSpans[i] = mergeVoidSpans(oxRaw);
+  }
+  if (globalMinY === Infinity) return;
+
+  const origOpenVoids = extractOpenVoidsFromSolids(
+    origSolids,
+    targetSide,
+    globalMinY,
+    globalMaxY
+  );
+
+  // Shortest distance through contiguous SiO₂ from (colIdx, y) to any chamber-reachable open void
+  const findOxideDiffusionDist = (
+    colIdx: number,
+    y: number,
+    maxSearch: number
+  ): number => {
+    let best = Infinity;
+    const voidsC = origOpenVoids[colIdx];
+    const oxC = origOxideSpans[colIdx];
+    for (let vi = 0; vi < voidsC.length; vi++) {
+      const [vBot, vTop] = voidsC[vi];
+      if (vBot <= y + 0.5 && vTop >= y - 0.5) return 0;
+      if (vBot > y && vBot < Infinity && spanContainsInterval(oxC, y, vBot)) {
+        best = Math.min(best, vBot - y);
+      }
+      if (vTop < y && vTop > -Infinity && spanContainsInterval(oxC, vTop, y)) {
+        best = Math.min(best, y - vTop);
+      }
+    }
+
+    const searchLimit = Math.min(best, maxSearch);
+    const maxCols = Math.ceil(searchLimit / dx) + 1;
+    for (const dir of [-1, 1] as const) {
+      for (let stepCols = 1; stepCols <= maxCols; stepCols++) {
+        const horizMin = (stepCols - 1) * dx;
+        if (horizMin >= best) break;
+        const k = colIdx + dir * stepCols;
+        if (k < 0 || k >= n) break;
+
+        const voidsK = origOpenVoids[k];
+        const oxK = origOxideSpans[k];
+        for (let vi = 0; vi < voidsK.length; vi++) {
+          const [vkBot, vkTop] = voidsK[vi];
+          if (vkBot <= y + 0.5 && vkTop >= y - 0.5) {
+            best = Math.min(best, horizMin);
+            break;
+          }
+          if (vkBot > y && vkBot < Infinity && spanContainsInterval(oxK, y, vkBot)) {
+            const dDiag = Math.hypot((stepCols - 0.5) * dx, vkBot - y);
+            if (dDiag < best) best = dDiag;
+          }
+          if (vkTop < y && vkTop > -Infinity && spanContainsInterval(oxK, vkTop, y)) {
+            const dDiag = Math.hypot((stepCols - 0.5) * dx, y - vkTop);
+            if (dDiag < best) best = dDiag;
+          }
+        }
+        if (!spanContainsPoint(oxK, y, 0.5)) break;
+      }
+    }
+    return best;
+  };
+
+  // Shortest distance through contiguous SiO₂ from exposed oxide point (colIdx, y) to any oxidizable Si
+  const findNearestSiDistThroughOxide = (
+    colIdx: number,
+    y: number,
+    maxSearch: number
+  ): number => {
+    let best = Infinity;
+    const oxC = origOxideSpans[colIdx];
+    const siC = origSiSpans[colIdx];
+    for (let si = 0; si < siC.length; si++) {
+      const [sBot, sTop] = siC[si];
+      if (sBot <= y + 0.5 && sTop >= y - 0.5) return 0;
+      if (sTop <= y + 0.5 && spanContainsInterval(oxC, sTop, y)) {
+        best = Math.min(best, Math.max(0, y - sTop));
+      }
+      if (sBot >= y - 0.5 && spanContainsInterval(oxC, y, sBot)) {
+        best = Math.min(best, Math.max(0, sBot - y));
+      }
+    }
+
+    const searchLimit = Math.min(best, maxSearch);
+    const maxCols = Math.ceil(searchLimit / dx) + 1;
+    for (const dir of [-1, 1] as const) {
+      for (let stepCols = 1; stepCols <= maxCols; stepCols++) {
+        const horizMin = (stepCols - 1) * dx;
+        if (horizMin >= best) break;
+        const k = colIdx + dir * stepCols;
+        if (k < 0 || k >= n) break;
+
+        const siK = origSiSpans[k];
+        const oxK = origOxideSpans[k];
+        for (let si = 0; si < siK.length; si++) {
+          const [sBot, sTop] = siK[si];
+          if (sBot <= y + 0.5 && sTop >= y - 0.5) {
+            best = Math.min(best, horizMin);
+            break;
+          }
+          if (sTop <= y + 0.5 && spanContainsInterval(oxK, sTop, y)) {
+            const dDiag = Math.hypot((stepCols - 0.5) * dx, Math.max(0, y - sTop));
+            if (dDiag < best) best = dDiag;
+          }
+          if (sBot >= y - 0.5 && spanContainsInterval(oxK, y, sBot)) {
+            const dDiag = Math.hypot((stepCols - 0.5) * dx, Math.max(0, sBot - y));
+            if (dDiag < best) best = dDiag;
+          }
+        }
+        if (!spanContainsPoint(oxK, y, 0.5)) break;
+      }
+    }
+    return best;
+  };
+
+  interface VertOxOp {
+    dir: 'up' | 'down';
+    ySiOld: number;
+    ySiNew: number;
+    vEdge: number;
+    added: number;
+    hasExistingOxide: boolean;
+  }
+
+  const siErodeCuts: VoidSpan[][] = Array.from({ length: n }, () => []);
+  const bareErodeCuts: VoidSpan[][] = Array.from({ length: n }, () => []);
+  const vertOps: VertOxOp[][] = Array.from({ length: n }, () => []);
+  const maxOxSearch = Math.max(thickness * 6, 3000);
+
+  // 1. Vertical oxidation at every chamber-reachable Si / (Oxide + Si) horizontal interface
+  for (let i = 0; i < n; i++) {
+    const segs = origSortedSegs[i];
+    const voids = origOpenVoids[i];
+    if (segs.length === 0 || voids.length === 0) continue;
+
+    for (let vi = 0; vi < voids.length; vi++) {
+      const [vBot, vTop] = voids[vi];
+
+      let floorOp: {
+        ySiOld: number;
+        consumed: number;
+        added: number;
+        hasExistingOxide: boolean;
+        isUnderPillar: boolean;
+      } | null = null;
+
+      if (vBot > -Infinity) {
+        let idx = -1;
+        for (let s = segs.length - 1; s >= 0; s--) {
+          if (segs[s].yTop <= vBot + 0.5) {
+            if (vBot - segs[s].yTop <= 0.5) idx = s;
+            break;
+          }
+        }
+        let xVert = 0;
+        let expectedTop = vBot;
+        while (idx >= 0 && Math.abs(segs[idx].yTop - expectedTop) <= 0.5) {
+          if (isOxideMatId(segs[idx].materialId)) {
+            xVert += Math.max(0, segs[idx].yTop - segs[idx].yBottom);
+            expectedTop = segs[idx].yBottom;
+            idx--;
+          } else {
+            break;
+          }
+        }
+        if (
+          idx >= 0 &&
+          Math.abs(segs[idx].yTop - expectedTop) <= 0.5 &&
+          isSiMatId(segs[idx].materialId)
+        ) {
+          const ySiOld = segs[idx].yTop;
+          const siSpan = origSiSpans[i].find(
+            ([sb, st]) => sb <= ySiOld + 0.5 && st >= ySiOld - 0.5
+          );
+          const availSi = siSpan ? Math.max(0, ySiOld - siSpan[0]) : 0;
+          if (availSi > 0.1) {
+            const dOx =
+              xVert <= 0.25
+                ? 0
+                : Math.min(xVert, findOxideDiffusionDist(i, ySiOld, xVert));
+            const isUnderPillar = xVert > 10 && dOx + 1.5 * dx < xVert;
+            const delta = computeDealGroveDelta(thickness, dOx);
+            const consumed = Math.min(availSi, OXIDATION_CONSUMED_RATIO * delta);
+            const actualDelta = consumed / OXIDATION_CONSUMED_RATIO;
+            const added = actualDelta - consumed;
+            floorOp = {
+              ySiOld,
+              consumed,
+              added,
+              hasExistingOxide: xVert > 0.25,
+              isUnderPillar,
+            };
+          }
+        }
+      }
+
+      let ceilOp: {
+        ySiOld: number;
+        consumed: number;
+        added: number;
+        hasExistingOxide: boolean;
+        isUnderPillar: boolean;
+      } | null = null;
+
+      if (vTop < Infinity) {
+        let idx = -1;
+        for (let s = 0; s < segs.length; s++) {
+          if (segs[s].yBottom >= vTop - 0.5) {
+            if (segs[s].yBottom - vTop <= 0.5) idx = s;
+            break;
+          }
+        }
+        let xVert = 0;
+        let expectedBot = vTop;
+        while (idx >= 0 && idx < segs.length && Math.abs(segs[idx].yBottom - expectedBot) <= 0.5) {
+          if (isOxideMatId(segs[idx].materialId)) {
+            xVert += Math.max(0, segs[idx].yTop - segs[idx].yBottom);
+            expectedBot = segs[idx].yTop;
+            idx++;
+          } else {
+            break;
+          }
+        }
+        if (
+          idx >= 0 &&
+          idx < segs.length &&
+          Math.abs(segs[idx].yBottom - expectedBot) <= 0.5 &&
+          isSiMatId(segs[idx].materialId)
+        ) {
+          const ySiOld = segs[idx].yBottom;
+          const siSpan = origSiSpans[i].find(
+            ([sb, st]) => sb <= ySiOld + 0.5 && st >= ySiOld - 0.5
+          );
+          const availSi = siSpan ? Math.max(0, siSpan[1] - ySiOld) : 0;
+          if (availSi > 0.1) {
+            const dOx =
+              xVert <= 0.25
+                ? 0
+                : Math.min(xVert, findOxideDiffusionDist(i, ySiOld, xVert));
+            const isUnderPillar = xVert > 10 && dOx + 1.5 * dx < xVert;
+            const delta = computeDealGroveDelta(thickness, dOx);
+            const consumed = Math.min(availSi, OXIDATION_CONSUMED_RATIO * delta);
+            const actualDelta = consumed / OXIDATION_CONSUMED_RATIO;
+            const added = actualDelta - consumed;
+            ceilOp = {
+              ySiOld,
+              consumed,
+              added,
+              hasExistingOxide: xVert > 0.25,
+              isUnderPillar,
+            };
+          }
+        }
+      }
+
+      if (vBot > -Infinity && vTop < Infinity) {
+        const gap = Math.max(0, vTop - vBot);
+        const fAdd = floorOp && !floorOp.isUnderPillar ? floorOp.added : 0;
+        const cAdd = ceilOp && !ceilOp.isUnderPillar ? ceilOp.added : 0;
+        if (fAdd + cAdd > gap && fAdd + cAdd > 0) {
+          const k = gap / (fAdd + cAdd);
+          if (floorOp && !floorOp.isUnderPillar) floorOp.added *= k;
+          if (ceilOp && !ceilOp.isUnderPillar) ceilOp.added *= k;
+        }
+      }
+
+      if (floorOp) {
+        if (floorOp.consumed > 0.1) {
+          siErodeCuts[i].push([floorOp.ySiOld - floorOp.consumed, floorOp.ySiOld]);
+          if (!floorOp.hasExistingOxide) {
+            bareErodeCuts[i].push([floorOp.ySiOld - floorOp.consumed, floorOp.ySiOld]);
+          }
+        }
+        if (!floorOp.isUnderPillar) {
+          vertOps[i].push({
+            dir: 'up',
+            ySiOld: floorOp.ySiOld,
+            ySiNew: floorOp.ySiOld - floorOp.consumed,
+            vEdge: vBot,
+            added: floorOp.added,
+            hasExistingOxide: floorOp.hasExistingOxide,
+          });
+        }
+      }
+      if (ceilOp) {
+        if (ceilOp.consumed > 0.1) {
+          siErodeCuts[i].push([ceilOp.ySiOld, ceilOp.ySiOld + ceilOp.consumed]);
+          if (!ceilOp.hasExistingOxide) {
+            bareErodeCuts[i].push([ceilOp.ySiOld, ceilOp.ySiOld + ceilOp.consumed]);
+          }
+        }
+        if (!ceilOp.isUnderPillar) {
+          vertOps[i].push({
+            dir: 'down',
+            ySiOld: ceilOp.ySiOld,
+            ySiNew: ceilOp.ySiOld + ceilOp.consumed,
+            vEdge: vTop,
+            added: ceilOp.added,
+            hasExistingOxide: ceilOp.hasExistingOxide,
+          });
+        }
+      }
+    }
+  }
+
+  // 2. 2D sidewall & concave-corner silicon consumption (0.46 * ΔT)
+  for (let i = 0; i < n; i++) {
+    const siList = origSiSpans[i];
+    if (siList.length === 0) continue;
+
+    for (const dir of [-1, 1] as const) {
+      const adj = i + dir;
+      if (adj < 0 || adj >= n) continue;
+
+      const siWallSpans = subtractVoidSpans(siList, origSiSpans[adj]);
+      if (siWallSpans.length === 0) continue;
+
+      const bareWalls = intersectVoidSpans(siWallSpans, origOpenVoids[adj]);
+      for (const [wBot, wTop] of bareWalls) {
+        const rc = OXIDATION_CONSUMED_RATIO * thickness;
+        if (rc <= 0.1) continue;
+        const openBotCorner = origOpenVoids[adj].some(
+          (v) => Math.abs(v[0] - wBot) < 0.5 && v[1] > wBot
+        );
+        const openTopCorner = origOpenVoids[adj].some(
+          (v) => Math.abs(v[1] - wTop) < 0.5 && v[0] < wTop
+        );
+        const maxSteps = Math.max(0, Math.floor(rc / dx));
+        for (let stepCols = 0; stepCols <= maxSteps; stepCols++) {
+          const distX = (stepCols + 0.5) * dx;
+          if (distX > rc) break;
+          const k = i - dir * stepCols;
+          if (k < 0 || k >= n) break;
+          const dropY = Math.sqrt(Math.max(0, rc * rc - distX * distX));
+          const cutBot = wBot - (openBotCorner ? dropY : 0);
+          const cutTop = wTop + (openTopCorner ? dropY : 0);
+          clipSpanToIntervals(cutBot, cutTop, origSiSpans[k], siErodeCuts[k]);
+          clipSpanToIntervals(cutBot, cutTop, origSiSpans[k], bareErodeCuts[k]);
+        }
+      }
+
+      const oxWalls = intersectVoidSpans(siWallSpans, origOxideSpans[adj]);
+      for (const [wBot, wTop] of oxWalls) {
+        const slices = Math.max(
+          1,
+          Math.min(12, Math.ceil((wTop - wBot) / Math.max(dx * 2, 40)))
+        );
+        for (let s = 0; s < slices; s++) {
+          const sb = wBot + ((wTop - wBot) * s) / slices;
+          const st = wBot + ((wTop - wBot) * (s + 1)) / slices;
+          const dOx = findOxideDiffusionDist(i, 0.5 * (sb + st), maxOxSearch);
+          if (!Number.isFinite(dOx)) continue;
+          const delta = computeDealGroveDelta(thickness, dOx);
+          const rc = OXIDATION_CONSUMED_RATIO * delta;
+          if (rc <= 0.1) continue;
+          const maxSteps = Math.max(0, Math.floor(rc / dx));
+          for (let stepCols = 0; stepCols <= maxSteps; stepCols++) {
+            if ((stepCols + 0.5) * dx > rc) break;
+            const k = i - dir * stepCols;
+            if (k < 0 || k >= n) break;
+            clipSpanToIntervals(sb, st, origSiSpans[k], siErodeCuts[k]);
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Apply Si consumption & horizontal oxide shifts per column
+  const consumedSiSpans: VoidSpan[][] = Array.from({ length: n }, () => []);
+  const bareConsumedSiSpans: VoidSpan[][] = Array.from({ length: n }, () => []);
+  const remainingSiSpans: VoidSpan[][] = Array.from({ length: n }, () => []);
+  const interfacialOxSpans: VoidSpan[][] = Array.from({ length: n }, () => []);
+  const workingSegs: MaterialSegment[][] = origSortedSegs.map((list) =>
+    list.map((s) => ({ ...s }))
+  );
+
+  for (let i = 0; i < n; i++) {
+    const cuts = mergeVoidSpans(siErodeCuts[i]);
+    const consumed = intersectVoidSpans(origSiSpans[i], cuts);
+    consumedSiSpans[i] = consumed;
+    bareConsumedSiSpans[i] = intersectVoidSpans(
+      origSiSpans[i],
+      mergeVoidSpans(bareErodeCuts[i])
+    );
+    const remSi = subtractVoidSpans(origSiSpans[i], consumed);
+    remainingSiSpans[i] = remSi;
+
+    if (consumed.length > 0) {
+      const nextSegs: MaterialSegment[] = [];
+      for (const seg of workingSegs[i]) {
+        if (!isSiMatId(seg.materialId)) {
+          nextSegs.push(seg);
+          continue;
+        }
+        const pieces = subtractVoidSpans([[seg.yBottom, seg.yTop]], consumed);
+        for (const [pBot, pTop] of pieces) {
+          nextSegs.push({
+            ...seg,
+            yBottom: pBot,
+            yTop: pTop,
+          });
+        }
+      }
+      workingSegs[i] = nextSegs;
+    }
+
+    for (const op of vertOps[i]) {
+      if (op.hasExistingOxide && op.added > 0.1) {
+        const rangeBot = op.dir === 'up' ? op.ySiOld - 0.25 : op.vEdge - 0.25;
+        const rangeTop = op.dir === 'up' ? op.vEdge + 0.25 : op.ySiOld + 0.25;
+        const dyShift = op.dir === 'up' ? op.added : -op.added;
+        for (const seg of workingSegs[i]) {
+          if (
+            isOxideMatId(seg.materialId) &&
+            seg.yBottom >= rangeBot &&
+            seg.yTop <= rangeTop
+          ) {
+            seg.yBottom += dyShift;
+            seg.yTop += dyShift;
+          }
+        }
+        if (op.dir === 'up') {
+          interfacialOxSpans[i].push([op.ySiNew, op.ySiOld + op.added]);
+        } else {
+          interfacialOxSpans[i].push([op.ySiOld - op.added, op.ySiNew]);
+        }
+      } else if (!op.hasExistingOxide) {
+        const stillHasSiAtFace = spanContainsPoint(remSi, op.ySiNew, 0.75);
+        if (stillHasSiAtFace) {
+          if (op.dir === 'up') {
+            interfacialOxSpans[i].push([op.ySiNew, op.vEdge + op.added]);
+          } else {
+            interfacialOxSpans[i].push([op.vEdge - op.added, op.ySiNew]);
+          }
+        }
+      }
+    }
+  }
+
+  // Track active ScallopWalls for inward Si recession + outer oxide pinch-off & propagation
+  interface ActiveOxWallTracker {
+    w: ScallopWall;
+    kind: 'si' | 'oxide-outer';
+    dir: 1 | -1;
+    dOx: number;
+    delta: number;
+    consumed: number;
+    added: number;
+    sampleYs: number[];
+    openTau: Float64Array;
+    topExposedToAmbient: boolean;
+  }
+  const activeWalls: ActiveOxWallTracker[] = [];
+  if (scallopWalls && scallopWalls.length > 0) {
+    for (const w of scallopWalls) {
+      if (w.targetSide !== targetSide) continue;
+      const wallHeight = Math.abs(w.yBot - w.yTop);
+      if (wallHeight <= 5) continue;
+      const dir: 1 | -1 = w.wallSide === 'left' ? 1 : -1;
+      const yMid = 0.5 * (w.yTop + w.yBot);
+      const xBaseMid = evalWallXAtY(w, yMid);
+      const cSolid = Math.max(
+        0,
+        Math.min(n - 1, Math.floor((xBaseMid - dir * dx * 0.45) / dx))
+      );
+      const wallSeg = origSortedSegs[cSolid].find(
+        (s) => s.yBottom <= yMid + 1 && s.yTop >= yMid - 1
+      );
+      if (!wallSeg) continue;
+
+      const isSiWall = isSiMatId(wallSeg.materialId);
+      const isOxWall = !isSiWall && isOxideMatId(wallSeg.materialId);
+      if (!isSiWall && !isOxWall) continue;
+
+      const cProbeA = Math.max(
+        0,
+        Math.min(n - 1, Math.floor((xBaseMid + dir * dx * 0.55) / dx))
+      );
+      const cProbeB = Math.max(
+        0,
+        Math.min(n - 1, Math.floor((xBaseMid + dir * dx * 1.1) / dx))
+      );
+      const touchesOpenVoid =
+        voidContainsY(origOpenVoids[cProbeA], yMid) ||
+        voidContainsY(origOpenVoids[cProbeB], yMid);
+
+      let kind: 'si' | 'oxide-outer' | null = null;
+      let dOx = Infinity;
+      if (isSiWall) {
+        dOx = findOxideDiffusionDist(cSolid, yMid, maxOxSearch);
+        if (Number.isFinite(dOx)) kind = 'si';
+      } else if (isOxWall && touchesOpenVoid) {
+        dOx = findNearestSiDistThroughOxide(cSolid, yMid, maxOxSearch);
+        if (Number.isFinite(dOx)) kind = 'oxide-outer';
+      }
+      if (!kind) continue;
+
+      const delta = computeDealGroveDelta(thickness, dOx);
+      const consumed = OXIDATION_CONSUMED_RATIO * delta;
+      const added = OXIDATION_ADDED_RATIO * delta;
+      if (delta <= 0.25) continue;
+
+      const topVoidCheck = findContainingVoid(origOpenVoids[cSolid], w.yTop, 2);
+      const topExposedToAmbient =
+        topVoidCheck !== null &&
+        (targetSide === 'front'
+          ? topVoidCheck[1] === Infinity
+          : topVoidCheck[0] === -Infinity);
+
+      const numSamples = 9;
+      const sampleYs: number[] = [];
+      for (let s = 0; s < numSamples; s++) {
+        const frac = (s + 0.5) / numSamples;
+        sampleYs.push(w.yTop + frac * (w.yBot - w.yTop));
+      }
+      activeWalls.push({
+        w,
+        kind,
+        dir,
+        dOx,
+        delta,
+        consumed,
+        added,
+        sampleYs,
+        openTau: new Float64Array(numSamples),
+        topExposedToAmbient,
+      });
+    }
+  }
+
+  // 4. Build initial solids post-shift & run 2D progressive Huygens outward growth
+  const currentSolids: VoidSpan[][] = Array.from({ length: n }, (_, i) => {
+    const raw: VoidSpan[] = [];
+    for (const s of workingSegs[i]) {
+      if (s.yTop - s.yBottom > 0.1) raw.push([s.yBottom, s.yTop]);
+    }
+    for (const c of consumedSiSpans[i]) raw.push(c);
+    for (const v of interfacialOxSpans[i]) raw.push(v);
+    return mergeVoidSpans(raw);
+  });
+
+  // Identify 2D Huygens outward seeds:
+  // (A) Bare exposed remaining-Si boundaries (radius = thickness)
+  // (B) Exposed outer oxide boundaries NOT lifted by vertOps (radius = 0.54 * ΔT(d_ox))
+  interface HuygensSeed {
+    col: number;
+    sBot: number;
+    sTop: number;
+    radius: number;
+    topOpen: boolean;
+    botOpen: boolean;
+    sourceMatId: string;
+    wallThickness: number;
+    allowIntoConsumed: boolean;
+  }
+  const seeds: HuygensSeed[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const voidsI = origOpenVoids[i];
+
+    // (A) Remaining bare Si segments with exposed top/bottom/wall
+    for (const [sBot, sTop] of remainingSiSpans[i]) {
+      if (sTop - sBot <= 0.25) continue;
+      // Only seed bare-Si 2D Huygens growth where Si actually touched origOpenVoids directly
+      const topVoidI = voidsI.find((v) => Math.abs(v[0] - sTop) < 1);
+      const botVoidI = voidsI.find((v) => Math.abs(v[1] - sBot) < 1);
+
+      let touchesBareSidewall = false;
+      for (const dir of [-1, 1] as const) {
+        const adj = i + dir;
+        if (adj < 0 || adj >= n) continue;
+        if (
+          intersectVoidSpans([[sBot, sTop]], origOpenVoids[adj]).length > 0 ||
+          intersectVoidSpans([[sBot, sTop]], bareConsumedSiSpans[adj]).length > 0
+        ) {
+          touchesBareSidewall = true;
+          break;
+        }
+      }
+
+      // Check top/bottom corner next to bare Si erosion
+      const topWasBare =
+        Boolean(topVoidI) ||
+        origSortedSegs[i].some(
+          (s) =>
+            isSiMatId(s.materialId) &&
+            voidsI.some((v) => Math.abs(v[0] - s.yTop) < 0.5) &&
+            Math.abs(sTop - (s.yTop - OXIDATION_CONSUMED_RATIO * thickness)) < 1.5
+        );
+      const botWasBare =
+        Boolean(botVoidI) ||
+        origSortedSegs[i].some(
+          (s) =>
+            isSiMatId(s.materialId) &&
+            voidsI.some((v) => Math.abs(v[1] - s.yBottom) < 0.5) &&
+            Math.abs(sBot - (s.yBottom + OXIDATION_CONSUMED_RATIO * thickness)) < 1.5
+        );
+
+      if (touchesBareSidewall || topWasBare || botWasBare) {
+        seeds.push({
+          col: i,
+          sBot,
+          sTop,
+          radius: thickness,
+          topOpen: topWasBare,
+          botOpen: botWasBare,
+          sourceMatId: matId,
+          wallThickness: 0,
+          allowIntoConsumed: true,
+        });
+      }
+    }
+
+    // (B) Exposed outer SiO₂ faces (e.g., oxide-lined trench sidewalls & top shoulders under pillars)
+    for (const seg of origSortedSegs[i]) {
+      if (!isOxideMatId(seg.materialId)) continue;
+      const sBot = seg.yBottom;
+      const sTop = seg.yTop;
+      if (sTop - sBot <= 0.25) continue;
+
+      const topVoidI = voidsI.find((v) => Math.abs(v[0] - sTop) < 0.5);
+      const botVoidI = voidsI.find((v) => Math.abs(v[1] - sBot) < 0.5);
+
+      const hasVertUp = vertOps[i].some(
+        (op) => op.dir === 'up' && Math.abs(op.vEdge - sTop) < 1
+      );
+      const hasVertDown = vertOps[i].some(
+        (op) => op.dir === 'down' && Math.abs(op.vEdge - sBot) < 1
+      );
+
+      let hasExposedSide = false;
+      let estWallThick = sTop - sBot;
+      for (const dir of [-1, 1] as const) {
+        const adj = i + dir;
+        if (adj < 0 || adj >= n) continue;
+        if (intersectVoidSpans([[sBot, sTop]], origOpenVoids[adj]).length > 0) {
+          hasExposedSide = true;
+          // Estimate horizontal oxide wall thickness in -dir back to Si
+          let wCols = 1;
+          const yProbe = 0.5 * (sBot + sTop);
+          while (wCols * dx < maxOxSearch) {
+            const k = i - dir * wCols;
+            if (k < 0 || k >= n) break;
+            if (spanContainsPoint(origOxideSpans[k], yProbe, 0.5)) {
+              wCols++;
+            } else {
+              break;
+            }
+          }
+          estWallThick = wCols * dx;
+          break;
+        }
+      }
+
+      const needTopOut = Boolean(topVoidI) && !hasVertUp;
+      const needBotOut = Boolean(botVoidI) && !hasVertDown;
+      if (!hasExposedSide && !needTopOut && !needBotOut) continue;
+
+      const yRef = needTopOut
+        ? sTop
+        : needBotOut
+          ? sBot
+          : 0.5 * (sBot + sTop);
+      const dSi = findNearestSiDistThroughOxide(i, yRef, maxOxSearch);
+      if (!Number.isFinite(dSi)) continue;
+
+      const delta = computeDealGroveDelta(thickness, dSi);
+      const rOut = OXIDATION_ADDED_RATIO * delta;
+      if (rOut <= 0.25) continue;
+
+      seeds.push({
+        col: i,
+        sBot,
+        sTop,
+        radius: rOut,
+        topOpen: Boolean(topVoidI),
+        botOpen: Boolean(botVoidI),
+        sourceMatId: seg.materialId,
+        wallThickness: estWallThick,
+        allowIntoConsumed: false,
+      });
+
+      // If an exposed sidewall oxide is a different material (e.g. PECVD SiO₂) than thermal oxide,
+      // convert its inner rOut-thick strip bordering consumed Si into matId so thermal oxide grows
+      // cleanly at the Si/SiO₂ interface while the existing oxide shifts outward.
+      if (hasExposedSide && seg.materialId !== matId) {
+        for (const dir of [-1, 1] as const) {
+          const adj = i + dir;
+          if (adj < 0 || adj >= n) continue;
+          if (intersectVoidSpans([[sBot, sTop]], origOpenVoids[adj]).length === 0) {
+            continue;
+          }
+          const innerCount = Math.max(
+            0,
+            Math.min(
+              Math.ceil(estWallThick / dx),
+              Math.floor(Math.min(estWallThick, rOut) / dx + 0.5)
+            )
+          );
+          const oxStartCol = i - dir * Math.max(0, Math.round(estWallThick / dx) - 1);
+          for (let stepIn = 0; stepIn < innerCount; stepIn++) {
+            const cSwap = oxStartCol + dir * stepIn;
+            if (cSwap < 0 || cSwap >= n) break;
+            if (vertOps[cSwap].some((op) => op.hasExistingOxide)) continue;
+            for (const wSeg of workingSegs[cSwap]) {
+              if (
+                wSeg.materialId === seg.materialId &&
+                wSeg.yTop > sBot + 0.25 &&
+                wSeg.yBottom < sTop - 0.25
+              ) {
+                wSeg.materialId = matId;
+                wSeg.stepId = step.id;
+              }
+            }
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  const corridorAllowed: VoidSpan[][] = Array.from({ length: n }, (_, i) =>
+    mergeVoidSpans([...origOpenVoids[i], ...consumedSiSpans[i]])
+  );
+
+  const maxOutRadius = seeds.reduce((acc, s) => Math.max(acc, s.radius), thickness);
+  const stepBudget = Math.max(4, Math.min(12, dx * 0.4));
+  const numSteps =
+    maxOutRadius <= 1
+      ? 1
+      : Math.max(4, Math.min(35, Math.ceil(maxOutRadius / stepBudget)));
+
+  // Track material attribution for outer oxide-wall expansion when sourceMatId !== matId
+  const customOuterSpans: Array<{ bot: number; top: number; matId: string }[]> =
+    Array.from({ length: n }, () => []);
+
+  for (let m = 1; m <= numSteps; m++) {
+    const prevFrac = (m - 1) / numSteps;
+    const scale = m / numSteps;
+    const reachableVoids = extractOpenVoidsFromSolids(
+      currentSolids,
+      targetSide,
+      globalMinY,
+      globalMaxY
+    );
+
+    // Track per-wall openness for outer oxide walls before step m expansion
+    for (const aw of activeWalls) {
+      const targetOut = aw.kind === 'si' ? aw.delta : aw.added;
+      const baseXOffset = aw.kind === 'si' ? -aw.dir * aw.consumed : 0;
+      const probeOffset = Math.max(
+        dx * 0.55,
+        prevFrac * targetOut + dx * 0.35
+      );
+      for (let s = 0; s < aw.sampleYs.length; s++) {
+        const ys = aw.sampleYs[s];
+        const xBase = evalWallXAtY(aw.w, ys) + baseXOffset;
+        const cProbe1 = Math.max(
+          0,
+          Math.min(n - 1, Math.floor((xBase + aw.dir * probeOffset) / dx))
+        );
+        const cProbe2 = Math.max(
+          0,
+          Math.min(
+            n - 1,
+            Math.floor((xBase + aw.dir * (probeOffset + dx * 0.6)) / dx)
+          )
+        );
+        if (
+          voidContainsY(reachableVoids[cProbe1], ys) ||
+          voidContainsY(reachableVoids[cProbe2], ys)
+        ) {
+          aw.openTau[s] = scale * targetOut;
+        }
+      }
+    }
+
+    const stepGrown: VoidSpan[][] = Array.from({ length: n }, () => []);
+
+    for (const seed of seeds) {
+      const i = seed.col;
+      const r = scale * seed.radius;
+      if (r <= 0.25) continue;
+
+      const sBot = seed.sBot;
+      const sTop = seed.sTop;
+      const colRadius = Math.max(1, Math.ceil(r / dx + 0.5));
+      const voidsI = seed.allowIntoConsumed ? corridorAllowed[i] : origOpenVoids[i];
+      const topV = voidsI.find((v) => Math.abs(v[0] - sTop) < 1);
+      const botV = voidsI.find((v) => Math.abs(v[1] - sBot) < 1);
+
+      // Vertical expansion from seed column itself (for oxide shoulder top/bot not handled by vertOps)
+      if (seed.topOpen && topV) {
+        const yEnd = Math.min(topV[1], sTop + r);
+        if (yEnd > sTop + 0.25) {
+          clipSpanToIntervals(sTop, yEnd, reachableVoids[i], stepGrown[i]);
+        }
+      }
+      if (seed.botOpen && botV) {
+        const yStart = Math.max(botV[0], sBot - r);
+        if (sBot > yStart + 0.25) {
+          clipSpanToIntervals(yStart, sBot, reachableVoids[i], stepGrown[i]);
+        }
+      }
+
+      const initCorridor: VoidSpan[] = [
+        [botV ? botV[0] : sBot, topV ? topV[1] : sTop],
+      ];
+
+      for (const dir of [-1, 1] as const) {
+        const adj = i + dir;
+        if (adj < 0 || adj >= n) continue;
+
+        const corrGrid = seed.allowIntoConsumed ? corridorAllowed : origOpenVoids;
+        const wallSpans = intersectVoidSpans([[sBot, sTop]], corrGrid[adj]);
+        const hasExposedWall = wallSpans.length > 0;
+        let corridor: VoidSpan[] = initCorridor;
+
+        for (let stepCols = 1; stepCols <= colRadius; stepCols++) {
+          const k = i + dir * stepCols;
+          if (k < 0 || k >= n) break;
+
+          corridor = intersectVoidSpans(corridor, corrGrid[k]);
+          if (corridor.length === 0) break;
+
+          const emitIntervals =
+            reachableVoids[k].length > 0
+              ? intersectVoidSpans(corridor, reachableVoids[k])
+              : [];
+          if (emitIntervals.length === 0) continue;
+
+          const distX = (stepCols - 0.5) * dx;
+          const withinR = distX <= r;
+          const dropFactor = withinR
+            ? Math.sqrt(Math.max(0, 1 - (distX / r) * (distX / r)))
+            : 0;
+
+          if (hasExposedWall && withinR) {
+            for (const [wBot, wTop] of wallSpans) {
+              const extTop =
+                seed.topOpen && Math.abs(wTop - sTop) < 1 ? r * dropFactor : 0;
+              const extBot =
+                seed.botOpen && Math.abs(wBot - sBot) < 1 ? r * dropFactor : 0;
+              const prevCount = stepGrown[k].length;
+              clipSpanToIntervals(
+                wBot - extBot,
+                wTop + extTop,
+                emitIntervals,
+                stepGrown[k]
+              );
+              if (
+                seed.sourceMatId !== matId &&
+                stepGrown[k].length > prevCount &&
+                distX > Math.max(0, seed.radius - seed.wallThickness)
+              ) {
+                for (let idx = prevCount; idx < stepGrown[k].length; idx++) {
+                  customOuterSpans[k].push({
+                    bot: stepGrown[k][idx][0],
+                    top: stepGrown[k][idx][1],
+                    matId: seed.sourceMatId,
+                  });
+                }
+              }
+            }
+          } else if (withinR) {
+            if (seed.topOpen && topV) {
+              clipSpanToIntervals(
+                sTop,
+                sTop + r * dropFactor,
+                emitIntervals,
+                stepGrown[k]
+              );
+            }
+            if (seed.botOpen && botV) {
+              clipSpanToIntervals(
+                sBot - r * dropFactor,
+                sBot,
+                emitIntervals,
+                stepGrown[k]
+              );
+            }
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < n; i++) {
+      if (stepGrown[i].length > 0) {
+        currentSolids[i] = mergeVoidSpans([...currentSolids[i], ...stepGrown[i]]);
+      }
+    }
+  }
+
+  // Heal isolated 1-col corner pinholes enclosed on all sides
+  for (let i = 1; i < n - 1; i++) {
+    const solids = currentSolids[i];
+    if (solids.length < 2) continue;
+    const bridges: VoidSpan[] = [];
+    for (let s = 0; s < solids.length - 1; s++) {
+      const gBot = solids[s][1];
+      const gTop = solids[s + 1][0];
+      if (gTop - gBot > dx * 1.1 || gTop - gBot <= 0.1) continue;
+      const wasOpen = origOpenVoids[i].some(
+        ([ob, ot]) => ob <= gBot + 0.5 && ot >= gTop - 0.5
+      );
+      if (!wasOpen) continue;
+      const leftSolid = currentSolids[i - 1].some(
+        ([sb, st]) => sb <= gBot + 0.5 && st >= gTop - 0.5
+      );
+      const rightSolid = currentSolids[i + 1].some(
+        ([sb, st]) => sb <= gBot + 0.5 && st >= gTop - 0.5
+      );
+      if (leftSolid && rightSolid) bridges.push([gBot, gTop]);
+    }
+    if (bridges.length > 0) {
+      currentSolids[i] = mergeVoidSpans([...solids, ...bridges]);
+    }
+  }
+
+  // 5. Commit updated segments per column without overlap
+  for (let i = 0; i < n; i++) {
+    const segs = workingSegs[i];
+    const baseSolids = mergeVoidSpans(
+      segs
+        .filter((s) => s.yTop - s.yBottom > 0.1)
+        .map((s) => [s.yBottom, s.yTop] as VoidSpan)
+    );
+    const grownIntervals = subtractVoidSpans(currentSolids[i], baseSolids);
+
+    // Collect any non-matId outer oxide intervals (e.g., pushed PECVD oxide sidewall)
+    const customList = customOuterSpans[i];
+    const customIntervals: Array<{ bot: number; top: number; matId: string }> = [];
+    if (customList.length > 0 && grownIntervals.length > 0) {
+      const byMat = new Map<string, VoidSpan[]>();
+      for (const c of customList) {
+        const arr = byMat.get(c.matId) || [];
+        arr.push([c.bot, c.top]);
+        byMat.set(c.matId, arr);
+      }
+      for (const [cMatId, rawSpans] of byMat.entries()) {
+        const clipped = intersectVoidSpans(mergeVoidSpans(rawSpans), grownIntervals);
+        for (const [lo, hi] of clipped) {
+          customIntervals.push({ bot: lo, top: hi, matId: cMatId });
+        }
+      }
+    }
+
+    let remainingMatIdSpans = grownIntervals;
+    for (const c of customIntervals) {
+      remainingMatIdSpans = subtractVoidSpans(remainingMatIdSpans, [[c.bot, c.top]]);
+      segs.push({
+        yBottom: c.bot,
+        yTop: c.top,
+        materialId: c.matId,
+        stepId: step.id,
+        side: targetSide,
+      });
+    }
+
+    for (const [lo, hi] of remainingMatIdSpans) {
+      segs.push({
+        yBottom: lo,
+        yTop: hi,
+        materialId: matId,
+        stepId: step.id,
+        side: targetSide,
+      });
+    }
+
+    segs.sort((a, b) => a.yBottom - b.yBottom);
+    columns[i].segments = segs;
+  }
+
+  // 6. Update consumed Si ScallopWalls inward (-0.46 * ΔT) & emit outer oxide ScallopWalls (+0.54 * ΔT)
+  if (activeWalls.length > 0 && scallopWalls) {
+    const finalOpenVoids = extractOpenVoidsFromSolids(
+      currentSolids,
+      targetSide,
+      globalMinY,
+      globalMaxY
+    );
+    const rawFinalVoids: VoidSpan[][] = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const segs = currentSolids[i];
+      const v: VoidSpan[] = [];
+      if (segs.length === 0) {
+        v.push(
+          targetSide === 'front' ? [globalMinY, Infinity] : [-Infinity, globalMaxY]
+        );
+      } else {
+        if (targetSide === 'back') v.push([-Infinity, segs[0][0]]);
+        for (let m = 0; m < segs.length - 1; m++) {
+          if (segs[m + 1][0] - segs[m][1] > 1) {
+            v.push([segs[m][1], segs[m + 1][0]]);
+          }
+        }
+        if (targetSide === 'front') v.push([segs[segs.length - 1][1], Infinity]);
+      }
+      rawFinalVoids[i] = v;
+    }
+
+    const attenuateScallop = (d0: number, pitch: number, t: number): number => {
+      if (d0 <= 0.5) return 0;
+      const halfP = Math.max(2, pitch * 0.5);
+      const R0 = (d0 * d0 + halfP * halfP) / (2 * d0);
+      const R1 = R0 + t;
+      const rad = Math.sqrt(Math.max(0, R1 * R1 - halfP * halfP));
+      return Math.max(0, R1 - rad);
+    };
+
+    const computeWallCol = (
+      xTopVal: number,
+      xBotVal: number,
+      wallSide: 'left' | 'right',
+      isReentrant: boolean
+    ): { colTop: number; colBot: number } => {
+      const isVert = !isReentrant && Math.abs(xTopVal - xBotVal) <= 0.5;
+      if (wallSide === 'left') {
+        if (isVert) {
+          const ct = Math.max(
+            0,
+            Math.min(n - 2, Math.floor(xTopVal / dx - 0.5 + 1e-6))
+          );
+          return { colTop: ct, colBot: ct + 1 };
+        }
+        const ct = Math.max(0, Math.min(n - 1, Math.floor((xTopVal - 1e-6) / dx)));
+        const cb = isReentrant
+          ? Math.max(0, Math.min(ct, Math.floor((xBotVal + 1e-6) / dx)))
+          : Math.max(ct + 1, Math.min(n - 1, Math.ceil(xBotVal / dx - 0.5 - 1e-6)));
+        return { colTop: ct, colBot: cb };
+      }
+      if (isVert) {
+        const ct = Math.max(
+          1,
+          Math.min(n - 1, Math.ceil(xTopVal / dx - 0.5 - 1e-6))
+        );
+        return { colTop: ct, colBot: ct - 1 };
+      }
+      const ct = Math.max(0, Math.min(n - 1, Math.floor((xTopVal + 1e-6) / dx)));
+      const cb = isReentrant
+        ? Math.max(ct, Math.min(n - 1, Math.floor((xBotVal - 1e-6) / dx)))
+        : Math.max(0, Math.min(ct - 1, Math.floor(xBotVal / dx - 0.5 + 1e-6)));
+      return { colTop: ct, colBot: cb };
+    };
+
+    for (const aw of activeWalls) {
+      const w = aw.w;
+      const dir = aw.dir;
+
+      // Shift Si interface wall inward by -dir * consumed (and adjust top/bot Y if bare)
+      if (aw.kind === 'si') {
+        const dxLine = w.xBot - w.xTop;
+        const dyLine = w.yBot - w.yTop;
+        const segLen = Math.hypot(dxLine, dyLine);
+        const secAlpha = segLen > 1 ? segLen / Math.max(1, Math.abs(dyLine)) : 1;
+
+        const oldXTop = w.xTop;
+        const oldYTop = w.yTop;
+        const xTopSi = w.xTop - dir * aw.consumed * secAlpha;
+        const xBotSi = w.xBot - dir * aw.consumed * secAlpha;
+        const yTopSi = aw.topExposedToAmbient
+          ? targetSide === 'front'
+            ? w.yTop - aw.consumed
+            : w.yTop + aw.consumed
+          : w.yTop;
+        const yBotSi =
+          targetSide === 'front' ? w.yBot - aw.consumed : w.yBot + aw.consumed;
+
+        w.xTop = xTopSi;
+        w.xBot = xBotSi;
+        w.yTop = yTopSi;
+        w.yBot = yBotSi;
+        const siCols = computeWallCol(
+          xTopSi,
+          xBotSi,
+          w.wallSide,
+          Boolean(w.isReentrant)
+        );
+        w.colTop = siCols.colTop;
+        w.colBot = siCols.colBot;
+
+        // Emit outer thermal oxide wall (+0.54 * ΔT past original wall)
+        let maxTau = 0;
+        let sumOpenTau = 0;
+        let countOpen = 0;
+        let openMidVoid: VoidSpan | null = null;
+        for (let s = 0; s < aw.sampleYs.length; s++) {
+          if (aw.openTau[s] > maxTau) maxTau = aw.openTau[s];
+          const ys = aw.sampleYs[s];
+          const xProbe =
+            evalWallXAtY(
+              { ...w, xTop: oldXTop, xBot: xBotSi + dir * aw.consumed * secAlpha, yTop: oldYTop },
+              ys
+            ) -
+            dir * aw.consumed +
+            dir * (aw.openTau[s] + dx * 0.65);
+          const cProbe = Math.max(0, Math.min(n - 1, Math.floor(xProbe / dx)));
+          const vOpen =
+            findContainingVoid(finalOpenVoids[cProbe], ys, 2) ||
+            findContainingVoid(rawFinalVoids[cProbe], ys, 2);
+          if (vOpen) {
+            sumOpenTau += aw.openTau[s];
+            countOpen++;
+            if (
+              !openMidVoid ||
+              (targetSide === 'front'
+                ? vOpen[0] < openMidVoid[0]
+                : vOpen[1] > openMidVoid[1])
+            ) {
+              openMidVoid = vOpen;
+            }
+          }
+        }
+        if (countOpen === 0 || maxTau <= 0.5 || !openMidVoid) continue;
+
+        const tWallOut = Math.min(aw.delta, sumOpenTau / countOpen);
+        if (tWallOut <= 0.25) continue;
+
+        const topProbeX = xTopSi + dir * (aw.delta + dx * 0.55);
+        const cTopProbe = Math.max(0, Math.min(n - 1, Math.floor(topProbeX / dx)));
+        const topVoidOpen = findContainingVoid(finalOpenVoids[cTopProbe], yTopSi, 2);
+        const topAmbientConnected =
+          aw.topExposedToAmbient &&
+          topVoidOpen !== null &&
+          (targetSide === 'front'
+            ? topVoidOpen[1] === Infinity
+            : topVoidOpen[0] === -Infinity);
+
+        let yTopInner: number;
+        let xTopInner: number;
+        if (topAmbientConnected) {
+          if (!w.isReentrant && Math.abs(dxLine) > 0.5 && segLen > 1) {
+            const nyMag = (tWallOut * Math.abs(dxLine)) / segLen;
+            yTopInner =
+              targetSide === 'front' ? yTopSi + nyMag : yTopSi - nyMag;
+            xTopInner = xTopSi + (dir * tWallOut * Math.abs(dyLine)) / segLen;
+          } else {
+            yTopInner = yTopSi;
+            xTopInner = xTopSi + dir * tWallOut;
+          }
+        } else if (aw.topExposedToAmbient) {
+          yTopInner =
+            targetSide === 'front'
+              ? Math.min(oldYTop, openMidVoid[1])
+              : Math.max(oldYTop, openMidVoid[0]);
+          xTopInner = evalWallXAtY(w, yTopInner) + dir * tWallOut * secAlpha;
+        } else {
+          yTopInner = oldYTop;
+          xTopInner = xTopSi + dir * tWallOut * secAlpha;
+        }
+
+        const nominalYBot =
+          targetSide === 'front' ? yBotSi + tWallOut : yBotSi - tWallOut;
+        const yBotInner =
+          Number.isFinite(openMidVoid[0]) && Number.isFinite(openMidVoid[1])
+            ? targetSide === 'front'
+              ? Math.max(yBotSi, openMidVoid[0])
+              : Math.min(yBotSi, openMidVoid[1])
+            : Number.isFinite(
+                targetSide === 'front' ? openMidVoid[0] : openMidVoid[1]
+              )
+            ? targetSide === 'front'
+              ? Math.max(yBotSi, openMidVoid[0])
+              : Math.min(yBotSi, openMidVoid[1])
+            : nominalYBot;
+        const xBotInner = evalWallXAtY(w, yBotInner) + dir * tWallOut * secAlpha;
+
+        const innerHeight =
+          targetSide === 'front' ? yTopInner - yBotInner : yBotInner - yTopInner;
+        if (innerHeight <= 10) continue;
+
+        const innerCols = computeWallCol(
+          xTopInner,
+          xBotInner,
+          w.wallSide,
+          Boolean(w.isReentrant)
+        );
+        const dTopInner = attenuateScallop(w.scallopDepth, w.scallopPitch, tWallOut);
+        const dBotInner = attenuateScallop(
+          w.scallopBottomDepth ?? w.scallopDepth,
+          w.scallopPitch,
+          tWallOut
+        );
+        const hasVerticalCorner =
+          topAmbientConnected &&
+          !w.isReentrant &&
+          Math.abs(w.xTop - w.xBot) <= 1 &&
+          tWallOut > 2;
+
+        scallopWalls.push({
+          stepId: step.id,
+          targetSide,
+          wallSide: w.wallSide,
+          colTop: innerCols.colTop,
+          colBot: innerCols.colBot,
+          xTop: xTopInner,
+          xBot: xBotInner,
+          yTop: yTopInner,
+          yBot: yBotInner,
+          scallopPitch: w.scallopPitch,
+          scallopDepth: dTopInner,
+          ...(dBotInner !== dTopInner ? { scallopBottomDepth: dBotInner } : {}),
+          isReentrant: w.isReentrant,
+          isDepositionWall: true,
+          ...(hasVerticalCorner
+            ? { cornerRx: tWallOut, cornerBaseX: xTopSi }
+            : {}),
+        });
+      } else {
+        // Outer oxide wall expanding outward by +0.54 * ΔT(d_ox)
+        let maxTau = 0;
+        let sumOpenTau = 0;
+        let countOpen = 0;
+        let openMidVoid: VoidSpan | null = null;
+        for (let s = 0; s < aw.sampleYs.length; s++) {
+          if (aw.openTau[s] > maxTau) maxTau = aw.openTau[s];
+          const ys = aw.sampleYs[s];
+          const xProbe =
+            evalWallXAtY(w, ys) + dir * (aw.openTau[s] + dx * 0.65);
+          const cProbe = Math.max(0, Math.min(n - 1, Math.floor(xProbe / dx)));
+          const vOpen =
+            findContainingVoid(finalOpenVoids[cProbe], ys, 2) ||
+            findContainingVoid(rawFinalVoids[cProbe], ys, 2);
+          if (vOpen) {
+            sumOpenTau += aw.openTau[s];
+            countOpen++;
+            if (
+              !openMidVoid ||
+              (targetSide === 'front'
+                ? vOpen[0] < openMidVoid[0]
+                : vOpen[1] > openMidVoid[1])
+            ) {
+              openMidVoid = vOpen;
+            }
+          }
+        }
+        if (countOpen === 0 || maxTau <= 0.5 || !openMidVoid) continue;
+
+        const tAdd = Math.min(aw.added, sumOpenTau / countOpen);
+        if (tAdd <= 0.25) continue;
+
+        const dxLine = w.xBot - w.xTop;
+        const dyLine = w.yBot - w.yTop;
+        const segLen = Math.hypot(dxLine, dyLine);
+        if (segLen <= 1) continue;
+        const secAlpha = segLen / Math.max(1, Math.abs(dyLine));
+
+        const topProbeX = w.xTop + dir * (aw.added + dx * 0.55);
+        const cTopProbe = Math.max(0, Math.min(n - 1, Math.floor(topProbeX / dx)));
+        const topVoidOpen = findContainingVoid(finalOpenVoids[cTopProbe], w.yTop, 2);
+        const topAmbientConnected =
+          topVoidOpen !== null &&
+          (targetSide === 'front'
+            ? topVoidOpen[1] === Infinity
+            : topVoidOpen[0] === -Infinity);
+
+        const yTopInner = topAmbientConnected
+          ? w.yTop
+          : targetSide === 'front'
+            ? Math.min(w.yTop, openMidVoid[1])
+            : Math.max(w.yTop, openMidVoid[0]);
+        const xTopInner =
+          evalWallXAtY(w, yTopInner) + dir * tAdd * secAlpha;
+
+        const nominalYBot =
+          targetSide === 'front' ? w.yBot + tAdd : w.yBot - tAdd;
+        const yBotInner = Number.isFinite(
+          targetSide === 'front' ? openMidVoid[0] : openMidVoid[1]
+        )
+          ? targetSide === 'front'
+            ? Math.max(w.yBot, openMidVoid[0])
+            : Math.min(w.yBot, openMidVoid[1])
+          : nominalYBot;
+        const xBotInner =
+          evalWallXAtY(w, yBotInner) + dir * tAdd * secAlpha;
+
+        const innerHeight =
+          targetSide === 'front' ? yTopInner - yBotInner : yBotInner - yTopInner;
+        if (innerHeight <= 10) continue;
+
+        const innerCols = computeWallCol(
+          xTopInner,
+          xBotInner,
+          w.wallSide,
+          Boolean(w.isReentrant)
+        );
+        const dTopInner = attenuateScallop(w.scallopDepth, w.scallopPitch, tAdd);
+        const dBotInner = attenuateScallop(
+          w.scallopBottomDepth ?? w.scallopDepth,
+          w.scallopPitch,
+          tAdd
+        );
+        const hasVerticalCorner =
+          topAmbientConnected && !w.isReentrant && Math.abs(w.xTop - w.xBot) <= 1 && tAdd > 2;
+
+        scallopWalls.push({
+          stepId: step.id,
+          targetSide,
+          wallSide: w.wallSide,
+          colTop: innerCols.colTop,
+          colBot: innerCols.colBot,
+          xTop: xTopInner,
+          xBot: xBotInner,
+          yTop: yTopInner,
+          yBot: yBotInner,
+          scallopPitch: w.scallopPitch,
+          scallopDepth: dTopInner,
+          ...(dBotInner !== dTopInner ? { scallopBottomDepth: dBotInner } : {}),
+          isReentrant: w.isReentrant,
+          isDepositionWall: true,
+          ...(hasVerticalCorner ? { cornerRx: tAdd, cornerBaseX: w.xTop } : {}),
+        });
+      }
+    }
+  }
+}
+
 function clipSpanToIntervals(
   bot: number,
   top: number,
@@ -1559,13 +3018,113 @@ function applyConformalOrSemiConformalDeposition(
                 : 0;
 
               if (hasExposedWall) {
+                const boundaryX = (i + (dir === 1 ? 1 : 0)) * dx;
+                const hasCliffWallAtBoundary =
+                  stepCols === 1 &&
+                  scallopWalls &&
+                  scallopWalls.some((sw) => {
+                    if (sw.targetSide !== targetSide) return false;
+                    if (!sw.isReentrant && Math.abs(sw.xTop - sw.xBot) > 1) return false;
+                    return Math.abs(sw.xTop - boundaryX) <= dx * 0.65;
+                  });
+                const prevColIdx = i - dir;
+                const nextColIdx = k + dir;
+
                 for (const [wBot, wTop] of wallSpans) {
                   const topCornerOpen =
                     Boolean(topVoid) && Math.abs(wTop - sTop) < 0.5;
                   const botCornerOpen =
                     Boolean(botVoid) && Math.abs(wBot - sBot) < 0.5;
+                  const segHeight = wTop - wBot;
 
-                  if (withinRx) {
+                  let isFrontContSlope = false;
+                  let frontPrevMatch = false;
+                  if (
+                    stepCols === 1 &&
+                    !hasCliffWallAtBoundary &&
+                    topCornerOpen &&
+                    !botCornerOpen &&
+                    segHeight > 0.5
+                  ) {
+                    const prevV =
+                      prevColIdx >= 0 && prevColIdx < n
+                        ? origOpenVoids[prevColIdx].find(
+                            (v) => v[0] > -Infinity && v[1] > wTop - 0.5
+                          )
+                        : undefined;
+                    const nextV =
+                      nextColIdx >= 0 && nextColIdx < n
+                        ? origOpenVoids[nextColIdx].find(
+                            (v) => v[0] > -Infinity && v[1] > wBot - 0.5
+                          )
+                        : undefined;
+                    const prevDy = prevV ? prevV[0] - wTop : 0;
+                    const nextDy = nextV ? wBot - nextV[0] : 0;
+                    frontPrevMatch =
+                      prevDy > 2 && prevDy >= 0.3 * segHeight && prevDy <= 3.5 * segHeight;
+                    const frontNextMatch =
+                      nextDy > 2 && nextDy >= 0.3 * segHeight && nextDy <= 3.5 * segHeight;
+                    isFrontContSlope = frontPrevMatch || frontNextMatch;
+                  }
+
+                  let isBackContSlope = false;
+                  let backPrevMatch = false;
+                  if (
+                    stepCols === 1 &&
+                    !hasCliffWallAtBoundary &&
+                    botCornerOpen &&
+                    !topCornerOpen &&
+                    segHeight > 0.5
+                  ) {
+                    const prevV =
+                      prevColIdx >= 0 && prevColIdx < n
+                        ? origOpenVoids[prevColIdx].find(
+                            (v) => v[1] < Infinity && v[0] < wBot + 0.5
+                          )
+                        : undefined;
+                    const nextV =
+                      nextColIdx >= 0 && nextColIdx < n
+                        ? origOpenVoids[nextColIdx].find(
+                            (v) => v[1] < Infinity && v[0] < wTop + 0.5
+                          )
+                        : undefined;
+                    const prevDy = prevV ? wBot - prevV[1] : 0;
+                    const nextDy = nextV ? nextV[1] - wTop : 0;
+                    backPrevMatch =
+                      prevDy > 2 && prevDy >= 0.3 * segHeight && prevDy <= 3.5 * segHeight;
+                    const backNextMatch =
+                      nextDy > 2 && nextDy >= 0.3 * segHeight && nextDy <= 3.5 * segHeight;
+                    isBackContSlope = backPrevMatch || backNextMatch;
+                  }
+
+                  if (isFrontContSlope && (frontPrevMatch || !withinRx || tx <= dx * 1.05)) {
+                    const slopeTop = Math.min(
+                      wTop + tzTop,
+                      wBot + Math.sqrt(tzTop * tzTop + Math.pow((tx * segHeight) / dx, 2))
+                    );
+                    const extBot = botCornerOpen && withinRx ? tzBot * dropFactor : 0;
+                    clipSpanToIntervals(
+                      wBot - extBot,
+                      slopeTop,
+                      emitIntervals,
+                      stepGrown[k]
+                    );
+                  } else if (
+                    isBackContSlope &&
+                    (backPrevMatch || !withinRx || tx <= dx * 1.05)
+                  ) {
+                    const slopeBot = Math.max(
+                      wBot - tzBot,
+                      wTop - Math.sqrt(tzBot * tzBot + Math.pow((tx * segHeight) / dx, 2))
+                    );
+                    const extTop = topCornerOpen && withinRx ? tzTop * dropFactor : 0;
+                    clipSpanToIntervals(
+                      slopeBot,
+                      wTop + extTop,
+                      emitIntervals,
+                      stepGrown[k]
+                    );
+                  } else if (withinRx) {
                     const extTop = topCornerOpen ? tzTop * dropFactor : 0;
                     const extBot = botCornerOpen ? tzBot * dropFactor : 0;
                     clipSpanToIntervals(
@@ -1937,6 +3496,8 @@ function applyConformalOrSemiConformalDeposition(
         Math.abs(xTopInner - xBotInner) > 0.5 ||
         isVerticalInner
       ) {
+        const hasVerticalCorner =
+          topAmbientConnected && !w.isReentrant && Math.abs(w.xTop - w.xBot) <= 1 && tWall > 2;
         scallopWalls.push({
           stepId: step.id,
           targetSide,
@@ -1952,6 +3513,7 @@ function applyConformalOrSemiConformalDeposition(
           scallopPitch: w.scallopPitch,
           isReentrant: w.isReentrant,
           isDepositionWall: true,
+          ...(hasVerticalCorner ? { cornerRx: tWall, cornerBaseX: w.xTop } : {}),
         });
       }
     }
@@ -2493,6 +4055,8 @@ function applyEtchSide(
   // dz/dt = R0 / (1 + k * (z + z_pre) / W)  =>  z + (k / W) * (z_pre * z + z^2 / 2) = D0
   const colArdeLagRatio = new Float64Array(columns.length).fill(1);
   const colLocalAR = new Float64Array(columns.length).fill(0);
+  const colArdeEffWidth = new Float64Array(columns.length).fill(Infinity);
+  const colArdePreDepth = new Float64Array(columns.length).fill(0);
 
   if (cfg?.ardeEnabled && isDryEtch) {
     const kLag = Math.max(0.05, cfg.ardeStrength ?? 0.5);
@@ -2604,6 +4168,8 @@ function applyEtchSide(
         }
         colArdeLagRatio[c] = lagFactor;
         colLocalAR[c] = (preDepth + baseDepthPerCol[c]) / effectiveWidth;
+        colArdeEffWidth[c] = effectiveWidth;
+        colArdePreDepth[c] = preDepth;
       }
     }
   }
@@ -3389,6 +4955,13 @@ function applyEtchSide(
       ? Math.tan(((Math.min(135, sidewallAngle) - 90) * Math.PI) / 180)
       : 0;
     const kKn = cfg?.ardeEnabled ? Math.max(0.05, cfg?.ardeStrength ?? 0.5) : 0;
+    const notchEnabled = Boolean(cfg?.oxideNotchEffect);
+    const rawNotchWidth = notchEnabled
+      ? Math.max(10, Math.min(2500, cfg?.oxideNotchWidth ?? 150))
+      : 0;
+    const rawNotchHeight = notchEnabled
+      ? Math.max(10, Math.min(2500, cfg?.oxideNotchHeight ?? 150))
+      : 0;
 
     const hasFastEtchableInSpan = (
       col: ColumnProfile,
@@ -3426,6 +4999,129 @@ function applyEtchSide(
         }
       }
       return ivs;
+    };
+
+    const getFastNonOxideIntervals = (
+      col: ColumnProfile,
+      spanBot: number,
+      spanTop: number
+    ): [number, number][] => {
+      let ivs: [number, number][] = [[spanBot, spanTop]];
+      for (const seg of col.segments) {
+        if (ivs.length === 0) break;
+        const mat = getMaterialById(materials, seg.materialId);
+        const isTargetNonOxide =
+          !isBarrierSegment(seg) &&
+          !isSiliconOxideMaterial(mat) &&
+          (!activeRecipe ||
+            maxExposedFastRate <= 0 ||
+            getEtchRateNmMin(activeRecipe, seg.materialId) >= 0.2 * maxExposedFastRate);
+        if (!isTargetNonOxide) {
+          ivs = subtractBarrierInterval(ivs, seg.yBottom, seg.yTop);
+        }
+      }
+      return ivs;
+    };
+
+    const hasFastNonOxideInSpan = (
+      col: ColumnProfile,
+      spanBot: number,
+      spanTop: number
+    ): boolean => {
+      return getFastNonOxideIntervals(col, spanBot, spanTop).some(([b, t]) => t - b > 1);
+    };
+
+    const findOxideLandingInterface = (
+      floorColIdx: number,
+      yFloor: number,
+      yTop: number,
+      shoulderColIdx: number
+    ): number | null => {
+      if (!notchEnabled || rawNotchWidth <= 0 || rawNotchHeight <= 0) return null;
+      const floorCol = columns[floorColIdx];
+      const shoulderCol = columns[shoulderColIdx];
+      if (!floorCol || !shoulderCol) return null;
+
+      for (const seg of floorCol.segments) {
+        const mat = getMaterialById(materials, seg.materialId);
+        if (!isSiliconOxideMaterial(mat)) continue;
+        if (yFloor >= seg.yBottom - 1.5 && yFloor <= seg.yTop + 1.5) {
+          const yIface = targetSide === 'front' ? seg.yTop : seg.yBottom;
+          const hasWallAbove =
+            targetSide === 'front' ? yTop > yIface + 10 : yTop < yIface - 10;
+          if (!hasWallAbove) continue;
+
+          const probeH = Math.min(rawNotchHeight, 50);
+          const checkBot =
+            targetSide === 'front' ? yIface : Math.max(yTop, yIface - probeH);
+          const checkTop =
+            targetSide === 'front' ? Math.min(yTop, yIface + probeH) : yIface;
+          if (checkTop <= checkBot + 1) continue;
+          const ivs = getFastNonOxideIntervals(shoulderCol, checkBot, checkTop);
+          const touchesInterface = ivs.some(([b, t]) =>
+            targetSide === 'front'
+              ? Math.abs(b - yIface) <= 2
+              : Math.abs(t - yIface) <= 2
+          );
+          if (touchesInterface) {
+            return yIface;
+          }
+        }
+      }
+      return null;
+    };
+
+    const computeOxideOveretchScale = (
+      floorColIdx: number,
+      yIface: number
+    ): number => {
+      const col = columns[floorColIdx];
+      if (!col || col.segments.length === 0) return 0;
+      const yEntry = targetSide === 'front' ? getTopY(col) : getBottomY(col);
+      const dToIface = Math.max(
+        0,
+        targetSide === 'front' ? yEntry - yIface : yIface - yEntry
+      );
+      if (dToIface <= 1e-3) return 0;
+
+      const effW = colArdeEffWidth[floorColIdx];
+      const zPre = colArdePreDepth[floorColIdx];
+      const knTerm = kKn > 0 && Number.isFinite(effW) && effW > 0 ? kKn / effW : 0;
+      const openIntegralFactor = 1 + knTerm * (zPre + 0.5 * dToIface);
+      const floorFluxRatio = 1 / (1 + knTerm * (zPre + dToIface));
+
+      let localOveretch = 0;
+      if (activeRecipe) {
+        let baseTimeToIface = 0;
+        const ordered =
+          targetSide === 'front' ? [...col.segments].reverse() : [...col.segments];
+        for (const seg of ordered) {
+          if (targetSide === 'front' && seg.yTop <= yIface + 0.5) break;
+          if (targetSide === 'back' && seg.yBottom >= yIface - 0.5) break;
+          const segMin =
+            targetSide === 'front' ? Math.max(seg.yBottom, yIface) : seg.yBottom;
+          const segMax =
+            targetSide === 'front' ? seg.yTop : Math.min(seg.yTop, yIface);
+          const h = Math.max(0, segMax - segMin);
+          if (h <= 0) continue;
+          const rate = getEtchRateNmMin(activeRecipe, seg.materialId);
+          if (rate <= 0) break;
+          baseTimeToIface += h / rate;
+        }
+        const tOpenToIface = baseTimeToIface * openIntegralFactor;
+        const tOveretch = Math.max(0, etchTimeMin - tOpenToIface);
+        const avgFastRate =
+          baseTimeToIface > 0 ? dToIface / baseTimeToIface : maxExposedFastRate;
+        localOveretch = tOveretch * floorFluxRatio * avgFastRate;
+      } else {
+        const dOpenToIface = dToIface * openIntegralFactor;
+        const dOveretchOpen = Math.max(0, depth - dOpenToIface);
+        localOveretch = dOveretchOpen * floorFluxRatio;
+      }
+
+      if (localOveretch <= 1e-3) return 0;
+      const oeFrac = localOveretch / Math.max(100, dToIface);
+      return 1 - Math.exp(-oeFrac / 0.25);
     };
 
     let idx = 0;
@@ -3741,6 +5437,193 @@ function applyEtchSide(
         }
       }
 
+      // Oxide-interface footing / side notching when Bosch DRIE lands on SiO2 / Quartz
+      let subColNotchL:
+        | { width: number; height: number; yIface: number }
+        | undefined;
+      if (notchEnabled && leftActive && leftEtchable) {
+        const floorColL = isBoschPosTaper
+          ? Math.max(runStart, Math.min(runEnd, Math.floor((xBotL + 1e-6) / dx)))
+          : runStart;
+        const toeColL = Math.max(
+          0,
+          Math.min(columns.length - 1, Math.floor((xBotL - 1e-6) / dx))
+        );
+        const yIfaceL = findOxideLandingInterface(floorColL, yBotL, yTopL, toeColL);
+        if (yIfaceL !== null) {
+          const probeH = Math.min(rawNotchHeight, 30);
+          const bandBot = targetSide === 'front' ? yIfaceL : yIfaceL - probeH;
+          const bandTop = targetSide === 'front' ? yIfaceL + probeH : yIfaceL;
+          let solidCols = 0;
+          let k = toeColL;
+          for (; k >= 0; k--) {
+            if (
+              columns[k].segments.length === 0 ||
+              !hasFastNonOxideInSpan(columns[k], bandBot, bandTop)
+            ) {
+              break;
+            }
+            solidCols++;
+          }
+          const oppositeIsTrench =
+            k >= 0 &&
+            (!isMaskShoulderCol(k) ||
+              columns[k].segments.length === 0 ||
+              (targetSide === 'front'
+                ? verticalEtchFloor[k] <= yIfaceL + 5
+                : verticalEtchFloor[k] >= yIfaceL - 5));
+          const notchScaleL = computeOxideOveretchScale(floorColL, yIfaceL);
+          const maxNotchW =
+            solidCols * dx * (oppositeIsTrench ? 0.45 : 0.92);
+          const effNotchW = Math.min(rawNotchWidth * notchScaleL, maxNotchW);
+          const effNotchH = Math.min(
+            rawNotchHeight * notchScaleL,
+            Math.max(0, Math.abs(yTopL - yIfaceL) * 0.92)
+          );
+
+          if (effNotchW > 0.5 && effNotchH > 5) {
+            let carvedAnyColL = false;
+            const startJ =
+              isBoschReentrant && xBotL < xTopL - 1e-6
+                ? Math.min(runStart - 1, Math.floor((xTopL - 1e-6) / dx))
+                : toeColL;
+            for (let j = startJ; j >= 0; j--) {
+              if (columns[j].x < xBotL - effNotchW) break;
+              if (columns[j].segments.length === 0) break;
+              const dist = Math.max(0, xBotL - columns[j].x);
+              const u = Math.max(0, Math.min(1, dist / effNotchW));
+              const h = effNotchH * Math.pow(1 - u, 1.25);
+              if (h <= 0.5) continue;
+              if (targetSide === 'front') {
+                const ivs = getFastNonOxideIntervals(
+                  columns[j],
+                  yIfaceL,
+                  yIfaceL + h
+                );
+                for (const [winBot, winTop] of ivs) {
+                  addLateralWindow(j, winBot, winTop, winBot);
+                }
+                if (ivs.length > 0 && columns[j].x <= xBotL) {
+                  carvedAnyColL = true;
+                }
+              } else {
+                const ivs = getFastNonOxideIntervals(
+                  columns[j],
+                  yIfaceL - h,
+                  yIfaceL
+                );
+                for (const [winBot, winTop] of ivs) {
+                  addLateralWindow(j, winBot, winTop, winTop);
+                }
+                if (ivs.length > 0 && columns[j].x <= xBotL) {
+                  carvedAnyColL = true;
+                }
+              }
+            }
+            if (!carvedAnyColL) {
+              subColNotchL = {
+                width: effNotchW,
+                height: effNotchH,
+                yIface: yIfaceL,
+              };
+            }
+          }
+        }
+      }
+
+      let subColNotchR:
+        | { width: number; height: number; yIface: number }
+        | undefined;
+      if (notchEnabled && rightActive && rightEtchable) {
+        const floorColR = isBoschPosTaper
+          ? Math.max(runStart, Math.min(runEnd, Math.floor((xBotR - 1e-6) / dx)))
+          : runEnd;
+        const toeColR = Math.max(
+          0,
+          Math.min(columns.length - 1, Math.floor((xBotR + 1e-6) / dx))
+        );
+        const yIfaceR = findOxideLandingInterface(floorColR, yBotR, yTopR, toeColR);
+        if (yIfaceR !== null) {
+          const probeH = Math.min(rawNotchHeight, 30);
+          const bandBot = targetSide === 'front' ? yIfaceR : yIfaceR - probeH;
+          const bandTop = targetSide === 'front' ? yIfaceR + probeH : yIfaceR;
+          let solidCols = 0;
+          let k = toeColR;
+          for (; k < columns.length; k++) {
+            if (
+              columns[k].segments.length === 0 ||
+              !hasFastNonOxideInSpan(columns[k], bandBot, bandTop)
+            ) {
+              break;
+            }
+            solidCols++;
+          }
+          const oppositeIsTrench =
+            k < columns.length &&
+            (!isMaskShoulderCol(k) ||
+              columns[k].segments.length === 0 ||
+              (targetSide === 'front'
+                ? verticalEtchFloor[k] <= yIfaceR + 5
+                : verticalEtchFloor[k] >= yIfaceR - 5));
+          const notchScaleR = computeOxideOveretchScale(floorColR, yIfaceR);
+          const maxNotchW =
+            solidCols * dx * (oppositeIsTrench ? 0.45 : 0.92);
+          const effNotchW = Math.min(rawNotchWidth * notchScaleR, maxNotchW);
+          const effNotchH = Math.min(
+            rawNotchHeight * notchScaleR,
+            Math.max(0, Math.abs(yTopR - yIfaceR) * 0.92)
+          );
+
+          if (effNotchW > 0.5 && effNotchH > 5) {
+            let carvedAnyColR = false;
+            const startJ =
+              isBoschReentrant && xBotR > xTopR + 1e-6
+                ? Math.max(runEnd + 1, Math.floor((xTopR + 1e-6) / dx))
+                : toeColR;
+            for (let j = startJ; j < columns.length; j++) {
+              if (columns[j].x > xBotR + effNotchW) break;
+              if (columns[j].segments.length === 0) break;
+              const dist = Math.max(0, columns[j].x - xBotR);
+              const u = Math.max(0, Math.min(1, dist / effNotchW));
+              const h = effNotchH * Math.pow(1 - u, 1.25);
+              if (h <= 0.5) continue;
+              if (targetSide === 'front') {
+                const ivs = getFastNonOxideIntervals(
+                  columns[j],
+                  yIfaceR,
+                  yIfaceR + h
+                );
+                for (const [winBot, winTop] of ivs) {
+                  addLateralWindow(j, winBot, winTop, winBot);
+                }
+                if (ivs.length > 0 && columns[j].x >= xBotR) {
+                  carvedAnyColR = true;
+                }
+              } else {
+                const ivs = getFastNonOxideIntervals(
+                  columns[j],
+                  yIfaceR - h,
+                  yIfaceR
+                );
+                for (const [winBot, winTop] of ivs) {
+                  addLateralWindow(j, winBot, winTop, winTop);
+                }
+                if (ivs.length > 0 && columns[j].x >= xBotR) {
+                  carvedAnyColR = true;
+                }
+              }
+            }
+            if (!carvedAnyColR) {
+              subColNotchR = {
+                width: effNotchW,
+                height: effNotchH,
+                yIface: yIfaceR,
+              };
+            }
+          }
+        }
+      }
+
       // Compute exact colTop / colBot indices consistent with columns[] for ScallopWall rendering
       let colBotL = runStart;
       if (leftActive) {
@@ -3761,6 +5644,7 @@ function applyEtchSide(
           (safeDepthL > 0.5 ||
             Math.abs(xTopL - xBotL) > 0.5 ||
             uMaskL > 0.5 ||
+            subColNotchL !== undefined ||
             (!isBoschPosTaper && !isBoschReentrant))
         ) {
           boschPendingWalls.push({
@@ -3777,6 +5661,13 @@ function applyEtchSide(
             scallopBottomDepth: safeBotDepthL,
             scallopPitch: localPitch,
             isReentrant: isBoschReentrant && Math.abs(xTopL - xBotL) > 0.5,
+            ...(subColNotchL
+              ? {
+                  subColNotchWidth: subColNotchL.width,
+                  subColNotchHeight: subColNotchL.height,
+                  subColNotchY: subColNotchL.yIface,
+                }
+              : {}),
           });
         }
       }
@@ -3803,6 +5694,7 @@ function applyEtchSide(
           (safeDepthR > 0.5 ||
             Math.abs(xTopR - xBotR) > 0.5 ||
             uMaskR > 0.5 ||
+            subColNotchR !== undefined ||
             (!isBoschPosTaper && !isBoschReentrant))
         ) {
           boschPendingWalls.push({
@@ -3819,6 +5711,13 @@ function applyEtchSide(
             scallopBottomDepth: safeBotDepthR,
             scallopPitch: localPitch,
             isReentrant: isBoschReentrant && Math.abs(xTopR - xBotR) > 0.5,
+            ...(subColNotchR
+              ? {
+                  subColNotchWidth: subColNotchR.width,
+                  subColNotchHeight: subColNotchR.height,
+                  subColNotchY: subColNotchR.yIface,
+                }
+              : {}),
           });
         }
       }
@@ -6082,7 +7981,29 @@ function sampleScallopWallPoints(
   const tEnd = Math.max(0, Math.min(1, (yEnd - wall.yTop) / dyWall));
   if (Math.abs(tEnd - tStart) < 1e-5) return [];
 
-  if (wall.scallopDepth <= 0.5) {
+  const dir = wall.wallSide === 'left' ? -1 : 1;
+  const hasSubColNotch =
+    Boolean(wall.subColNotchWidth && wall.subColNotchWidth > 0) &&
+    Boolean(wall.subColNotchHeight && wall.subColNotchHeight > 0) &&
+    wall.subColNotchY !== undefined;
+
+  const notchOffsetAtY = (y: number): number => {
+    if (!hasSubColNotch) return 0;
+    const y0 = wall.subColNotchY!;
+    const hN = wall.subColNotchHeight!;
+    const wN = wall.subColNotchWidth!;
+    if (wall.targetSide === 'front') {
+      if (y < y0 - 0.1 || y > y0 + hN) return 0;
+      const s = Math.max(0, Math.min(1, (y - y0) / hN));
+      return wN * Math.pow(1 - s, 1.25);
+    } else {
+      if (y > y0 + 0.1 || y < y0 - hN) return 0;
+      const s = Math.max(0, Math.min(1, (y0 - y) / hN));
+      return wN * Math.pow(1 - s, 1.25);
+    }
+  };
+
+  if (wall.scallopDepth <= 0.5 && !hasSubColNotch) {
     const evalStraight = (t: number) => ({
       x: wall.xTop + t * (wall.xBot - wall.xTop),
       y: wall.yTop + t * dyWall,
@@ -6093,13 +8014,15 @@ function sampleScallopWallPoints(
     return pts;
   }
 
-  const rawCycles = Math.max(1, Math.round(wallHeight / Math.max(5, wall.scallopPitch)));
+  const rawCycles =
+    wall.scallopDepth > 0.5
+      ? Math.max(1, Math.round(wallHeight / Math.max(5, wall.scallopPitch)))
+      : 1;
   const numCycles = Math.min(80, rawCycles);
-  const ptsPerCycle = numCycles > 35 ? 6 : 10;
+  const ptsPerCycle = wall.scallopDepth > 0.5 ? (numCycles > 35 ? 6 : 10) : 1;
   const totalSteps = numCycles * ptsPerCycle;
-  const dir = wall.wallSide === 'left' ? -1 : 1;
-  const dTop = wall.scallopDepth;
-  const dBot = wall.scallopBottomDepth ?? wall.scallopDepth;
+  const dTop = wall.scallopDepth > 0.5 ? wall.scallopDepth : 0;
+  const dBot = wall.scallopDepth > 0.5 ? (wall.scallopBottomDepth ?? wall.scallopDepth) : 0;
 
   const evalPointAtT = (t: number) => {
     const tc = Math.max(0, Math.min(1, t));
@@ -6108,9 +8031,30 @@ function sampleScallopWallPoints(
     const cyclePos = tc * numCycles;
     const u = cyclePos - Math.floor(cyclePos);
     const localDepth = dTop + tc * (dBot - dTop);
-    const indent = localDepth * 2 * Math.sqrt(Math.max(0, u * (1 - u)));
-    return { x: xBase + dir * indent, y };
+    const indent =
+      localDepth > 0 ? localDepth * 2 * Math.sqrt(Math.max(0, u * (1 - u))) : 0;
+    return { x: xBase + dir * (indent + notchOffsetAtY(y)), y };
   };
+
+  const tSamples: number[] = [];
+  for (let k = 1; k < totalSteps; k++) {
+    tSamples.push(k / totalSteps);
+  }
+  if (hasSubColNotch) {
+    const y0 = wall.subColNotchY!;
+    const y1 =
+      wall.targetSide === 'front'
+        ? y0 + wall.subColNotchHeight!
+        : y0 - wall.subColNotchHeight!;
+    for (let s = 0; s <= 5; s++) {
+      const ySample = y0 + (y1 - y0) * (s / 5);
+      const tSample = (ySample - wall.yTop) / dyWall;
+      if (tSample > 0 && tSample < 1) {
+        tSamples.push(tSample);
+      }
+    }
+    tSamples.sort((a, b) => a - b);
+  }
 
   const result: { x: number; y: number }[] = [];
   if (includeStart) {
@@ -6118,17 +8062,20 @@ function sampleScallopWallPoints(
   }
 
   if (tEnd > tStart) {
-    for (let k = 1; k < totalSteps; k++) {
-      const t = k / totalSteps;
+    for (const t of tSamples) {
       if (t > tStart + 1e-5 && t < tEnd - 1e-5) {
-        result.push(evalPointAtT(t));
+        if (result.length === 0 || Math.abs(result[result.length - 1].y - (wall.yTop + t * dyWall)) > 0.2) {
+          result.push(evalPointAtT(t));
+        }
       }
     }
   } else {
-    for (let k = totalSteps - 1; k >= 1; k--) {
-      const t = k / totalSteps;
+    for (let idx = tSamples.length - 1; idx >= 0; idx--) {
+      const t = tSamples[idx];
       if (t < tStart - 1e-5 && t > tEnd + 1e-5) {
-        result.push(evalPointAtT(t));
+        if (result.length === 0 || Math.abs(result[result.length - 1].y - (wall.yTop + t * dyWall)) > 0.2) {
+          result.push(evalPointAtT(t));
+        }
       }
     }
   }
@@ -6265,7 +8212,7 @@ export function buildRenderPolygons(
           if (r.materialId !== seg.materialId || r.stepId !== seg.stepId) continue;
           const currThick = seg.yTop - seg.yBottom;
           if (currThick <= 0) continue;
-          if (Math.min(prevThick, currThick) < 0.35 * Math.max(prevThick, currThick)) continue;
+          if (Math.min(prevThick, currThick) < 0.08 * Math.max(prevThick, currThick)) continue;
 
           // Require direct solid interface contact (never bridge across floating voids/air gaps)
           const prevBelow = prevSegIdx > 0 ? prevCol.segments[prevSegIdx - 1] : undefined;
@@ -6372,6 +8319,13 @@ export function buildRenderPolygons(
           }
 
           if (!onPosTaperWall && !hasLeftSlope && !hasRightSlope) continue;
+          if (
+            Math.min(prevThick, currThick) < 0.35 * Math.max(prevThick, currThick) &&
+            !hasLeftSlope &&
+            !hasRightSlope
+          ) {
+            continue;
+          }
 
           const cost = Math.abs(dyTop) + Math.abs(dyBot);
           if (cost < bestDiff) {
@@ -6564,7 +8518,7 @@ export function buildRenderPolygons(
   }
 
   // Precompute true branch-seam boundary columns per (materialId, stepId) where another region
-  // actually starts or ends, so interior columns of sloped ribbons never get staircase vertices.
+  // actually touches vertically, so interior columns of sloped ribbons never get staircase vertices.
   const stepRegionSeamXs = new Map<string, Set<number>>();
   const regsByStep = new Map<string, ActiveRegion[]>();
   for (const r of activeRegions) {
@@ -6585,6 +8539,30 @@ export function buildRenderPolygons(
     }
     stepRegionSeamXs.set(key, xs);
   }
+
+  const hasTouchingSeamAt = (
+    reg: ActiveRegion,
+    seamCol: number,
+    yLo: number,
+    yHi: number
+  ): boolean => {
+    const list = regsByStep.get(`${reg.materialId}::${reg.stepId || ''}`);
+    if (!list || list.length < 2) return false;
+    for (const other of list) {
+      if (other === reg) continue;
+      if (other.startCol === seamCol) {
+        if (Math.min(yHi, other.topYs[0]) >= Math.max(yLo, other.bottomYs[0]) - 5) {
+          return true;
+        }
+      } else if (other.endCol + 1 === seamCol) {
+        const last = other.topYs.length - 1;
+        if (Math.min(yHi, other.topYs[last]) >= Math.max(yLo, other.bottomYs[last]) - 5) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
 
   const hasSeparateWedgeRegion = (w: ScallopWall, reg: ActiveRegion): boolean => {
     const wMinC = Math.max(0, Math.floor((Math.min(w.xTop, w.xBot) + 1e-6) / dx));
@@ -7147,24 +9125,44 @@ export function buildRenderPolygons(
       diagOuterBackRight
         ? undefined
         : findPreferredWall(
-            (w) =>
-              w.wallSide === 'right' &&
-              canWallShapeRegion(w, reg) &&
-              (!w.isReentrant || w.stepId === reg.stepId) &&
-              (w.colTop === reg.startCol ||
-                (w.targetSide === 'front' &&
+            (w) => {
+              if (w.wallSide !== 'right' || !canWallShapeRegion(w, reg)) return false;
+              const isEtchedReentrant = Boolean(w.isReentrant) && !w.isDepositionWall;
+              if (w.isReentrant && w.stepId !== reg.stepId && !isEtchedReentrant) return false;
+              const matchesColTop =
+                w.colTop === reg.startCol ||
+                (isEtchedReentrant &&
+                  reg.startCol === w.colTop + 1 &&
+                  Math.abs(reg.startCol * dx - w.xTop) < dx + 1e-4);
+              const matchesPartialPos =
+                !w.isReentrant &&
+                ((w.targetSide === 'front' &&
                   reg.startCol > w.colBot &&
                   reg.endCol >= w.colTop &&
                   reg.topYs[w.colTop - reg.startCol] > w.yBot + 5 &&
                   reg.bottomYs[0] < w.yTop - 5) ||
-                (w.targetSide === 'back' &&
-                  reg.startCol > w.colBot &&
-                  reg.endCol >= w.colTop &&
-                  reg.bottomYs[w.colTop - reg.startCol] < w.yBot - 5 &&
-                  reg.topYs[0] > w.yTop + 5)) &&
-              Math.min(reg.topYs[0], Math.max(w.yTop, w.yBot)) -
-                Math.max(reg.bottomYs[0], Math.min(w.yTop, w.yBot)) >
-                5,
+                  (w.targetSide === 'back' &&
+                    reg.startCol > w.colBot &&
+                    reg.endCol >= w.colTop &&
+                    reg.bottomYs[w.colTop - reg.startCol] < w.yBot - 5 &&
+                    reg.topYs[0] > w.yTop + 5));
+              if (!matchesColTop && !matchesPartialPos) return false;
+              if (isEtchedReentrant) {
+                const cFootCheck = Math.min(
+                  reg.endCol,
+                  Math.max(reg.startCol, Math.ceil(w.xBot / dx - 0.5 + 1e-6))
+                );
+                const footLocal = cFootCheck - reg.startCol;
+                return w.targetSide === 'front'
+                  ? reg.topYs[0] > w.yBot + 5 && reg.bottomYs[footLocal] < w.yTop - 5
+                  : reg.bottomYs[0] < w.yBot - 5 && reg.topYs[footLocal] > w.yTop + 5;
+              }
+              return (
+                Math.min(reg.topYs[0], Math.max(w.yTop, w.yBot)) -
+                  Math.max(reg.bottomYs[0], Math.min(w.yTop, w.yBot)) >
+                5
+              );
+            },
             reg.stepId
           );
 
@@ -7244,25 +9242,37 @@ export function buildRenderPolygons(
     } else if (reentrantInnerFrontRightOverhang) {
       const w = reentrantInnerFrontRightOverhang;
       const anchorX = (w.colBot + 1) * dx;
-      pts.push({ x: anchorX, y: w.yBot });
+      const resumeLocal = w.colBot + 1 - reg.startCol;
+      const yA = Math.max(w.yBot, reg.bottomYs[resumeLocal]);
       const yB = Math.min(w.yTop, reg.topYs[0]);
-      pts.push(...sampleScallopWallPoints(w, w.yBot, yB, true));
+      const wallPts = sampleScallopWallPoints(w, yA, yB, true);
+      if (yA <= w.yBot + 0.5) {
+        pts.push({ x: anchorX, y: w.yBot });
+        pts.push(...wallPts);
+        leftBottomTrimX = -Infinity;
+      } else {
+        pts.push(...wallPts);
+        leftBottomTrimX = wallPts.length > 0 ? wallPts[0].x : evalWallXAtY(w, yA);
+      }
       if (yB < reg.topYs[0] - 0.5) {
         pts.push({ x: xStart, y: reg.topYs[0] });
       } else {
-        leftTopTrimX = evalWallXAtY(w, reg.topYs[0]);
+        leftTopTrimX = wallPts.length > 0 ? wallPts[wallPts.length - 1].x : evalWallXAtY(w, reg.topYs[0]);
       }
-      stopBotAtCol = w.colBot + 1 - reg.startCol;
+      stopBotAtCol = resumeLocal;
     } else if (reentrantInnerBackRightOverhang) {
       const w = reentrantInnerBackRightOverhang;
       const anchorX = (w.colBot + 1) * dx;
+      const resumeLocal = w.colBot + 1 - reg.startCol;
       const yStartWall = Math.max(w.yTop, reg.bottomYs[0]);
+      const yEndWall = Math.min(w.yBot, reg.topYs[resumeLocal]);
       if (yStartWall > reg.bottomYs[0] + 0.5) {
         pts.push({ x: xStart, y: reg.bottomYs[0] });
       }
-      pts.push(...sampleScallopWallPoints(w, yStartWall, w.yBot, true));
-      pts.push({ x: anchorX, y: w.yBot });
-      const resumeLocal = w.colBot + 1 - reg.startCol;
+      pts.push(...sampleScallopWallPoints(w, yStartWall, yEndWall, true));
+      if (yEndWall >= w.yBot - 0.5) {
+        pts.push({ x: anchorX, y: w.yBot });
+      }
       pts.push({ x: anchorX, y: reg.topYs[resumeLocal] });
       topStartIdx = resumeLocal;
       leftTopTrimX = anchorX;
@@ -7271,16 +9281,69 @@ export function buildRenderPolygons(
         leftEdgeWall.colTop > reg.startCol && leftEdgeWall.colBot < reg.startCol;
       const topLocalIdx = Math.max(0, leftEdgeWall.colTop - reg.startCol);
 
-      if (leftEdgeWall.targetSide === 'front' && spansPartialRightWall) {
+      if (leftEdgeWall.isReentrant && !leftEdgeWall.isDepositionWall) {
+        const w = leftEdgeWall;
+        const cFootProbe = Math.min(
+          reg.endCol,
+          Math.max(reg.startCol, Math.ceil(w.xBot / dx - 0.5 + 1e-6))
+        );
+        const probeLocal = cFootProbe - reg.startCol;
+        if (w.targetSide === 'front') {
+          const yA = Math.max(w.yBot, reg.bottomYs[probeLocal]);
+          const yB = Math.min(w.yTop, reg.topYs[0]);
+          const xWallBot = evalWallXAtY(w, yA);
+          const wallPts = sampleScallopWallPoints(w, yA, yB, true);
+          const xWallPtsBot = wallPts.length > 0 ? wallPts[0].x : xWallBot;
+          if (yA > reg.bottomYs[probeLocal] + 0.5) {
+            pts.push({ x: xWallPtsBot, y: reg.bottomYs[probeLocal] });
+          }
+          pts.push(...wallPts);
+          leftBottomTrimX = xWallPtsBot;
+          if (yB < reg.topYs[0] - 0.5) {
+            pts.push({ x: xStart, y: reg.topYs[0] });
+          } else {
+            leftTopTrimX =
+              wallPts.length > 0 ? wallPts[wallPts.length - 1].x : evalWallXAtY(w, yB);
+          }
+          const cResume = Math.max(
+            reg.startCol,
+            Math.ceil(xWallBot / dx - 0.5 + 1e-6)
+          );
+          stopBotAtCol = Math.min(lastIdx + 1, Math.max(0, cResume - reg.startCol));
+        } else {
+          const yA = Math.max(w.yTop, reg.bottomYs[0]);
+          const yB = Math.min(w.yBot, reg.topYs[probeLocal]);
+          if (yA > reg.bottomYs[0] + 0.5) {
+            pts.push({ x: xStart, y: reg.bottomYs[0] });
+          }
+          const wallPts = sampleScallopWallPoints(w, yA, yB, true);
+          pts.push(...wallPts);
+          leftBottomTrimX =
+            wallPts.length > 0 ? wallPts[0].x : evalWallXAtY(w, yA);
+          const xWallTop =
+            wallPts.length > 0 ? wallPts[wallPts.length - 1].x : evalWallXAtY(w, yB);
+          const cResume = Math.max(
+            reg.startCol,
+            Math.ceil(evalWallXAtY(w, yB) / dx - 0.5 + 1e-6)
+          );
+          const resumeLocal = Math.min(lastIdx + 1, Math.max(0, cResume - reg.startCol));
+          if (resumeLocal <= lastIdx && yB < reg.topYs[resumeLocal] - 0.5) {
+            pts.push({ x: xWallTop, y: reg.topYs[resumeLocal] });
+          }
+          topStartIdx = resumeLocal;
+          leftTopTrimX = xWallTop;
+        }
+      } else if (leftEdgeWall.targetSide === 'front' && spansPartialRightWall) {
         const yA = Math.max(leftEdgeWall.yBot, reg.bottomYs[0]);
         const yB = Math.min(leftEdgeWall.yTop, reg.topYs[topLocalIdx]);
         const xWallBot = evalWallXAtY(leftEdgeWall, yA);
         if (yA > reg.bottomYs[0] + 0.5) {
           pts.push({ x: xWallBot, y: reg.bottomYs[0] });
         }
-        pts.push(...sampleScallopWallPoints(leftEdgeWall, yA, yB, true));
-        leftBottomTrimX = xWallBot;
-        leftTopTrimX = evalWallXAtY(leftEdgeWall, yB);
+        const wallPts = sampleScallopWallPoints(leftEdgeWall, yA, yB, true);
+        pts.push(...wallPts);
+        leftBottomTrimX = wallPts.length > 0 ? wallPts[0].x : xWallBot;
+        leftTopTrimX = wallPts.length > 0 ? wallPts[wallPts.length - 1].x : evalWallXAtY(leftEdgeWall, yB);
         topStartIdx = topLocalIdx;
       } else if (
         leftEdgeWall.targetSide === 'back' &&
@@ -7304,9 +9367,16 @@ export function buildRenderPolygons(
         if (yA > reg.bottomYs[0] + 0.5) {
           pts.push({ x: xStart, y: reg.bottomYs[0] });
         }
-        pts.push(...sampleScallopWallPoints(leftEdgeWall, yA, yB, true));
-        leftBottomTrimX = evalWallXAtY(leftEdgeWall, yA);
-        leftTopTrimX = evalWallXAtY(leftEdgeWall, yB);
+        const wallPts = sampleScallopWallPoints(leftEdgeWall, yA, yB, true);
+        pts.push(...wallPts);
+        leftBottomTrimX =
+          yA <= reg.bottomYs[0] + 0.5 && wallPts.length > 0
+            ? wallPts[0].x
+            : evalWallXAtY(leftEdgeWall, yA);
+        leftTopTrimX =
+          wallPts.length > 0
+            ? wallPts[wallPts.length - 1].x
+            : evalWallXAtY(leftEdgeWall, yB);
         if (yB < reg.topYs[0] - 0.5) {
           pts.push({ x: xStart, y: reg.topYs[0] });
           leftTopTrimX = -Infinity;
@@ -7334,16 +9404,54 @@ export function buildRenderPolygons(
       diagOuterBackRight
         ? undefined
         : findPreferredWall(
-            (w) =>
-              w.wallSide === 'left' &&
-              canWallShapeRegion(w, reg) &&
-              (!w.isReentrant || w.stepId === reg.stepId) &&
-              w.colTop === reg.endCol &&
-              Math.min(reg.topYs[lastIdx], Math.max(w.yTop, w.yBot)) -
-                Math.max(reg.bottomYs[lastIdx], Math.min(w.yTop, w.yBot)) >
-                5,
+            (w) => {
+              if (w.wallSide !== 'left' || !canWallShapeRegion(w, reg)) return false;
+              const isEtchedReentrant = Boolean(w.isReentrant) && !w.isDepositionWall;
+              if (w.isReentrant && w.stepId !== reg.stepId && !isEtchedReentrant) return false;
+              const matchesColTop =
+                w.colTop === reg.endCol ||
+                (isEtchedReentrant &&
+                  reg.endCol === w.colTop - 1 &&
+                  Math.abs(w.xTop - (reg.endCol + 1) * dx) < dx + 1e-4);
+              if (!matchesColTop) return false;
+              if (isEtchedReentrant) {
+                const cFootCheck = Math.max(
+                  reg.startCol,
+                  Math.min(reg.endCol, Math.floor(w.xBot / dx - 0.5 - 1e-6))
+                );
+                const footLocal = cFootCheck - reg.startCol;
+                return w.targetSide === 'front'
+                  ? reg.topYs[lastIdx] > w.yBot + 5 && reg.bottomYs[footLocal] < w.yTop - 5
+                  : reg.bottomYs[lastIdx] < w.yBot - 5 && reg.topYs[footLocal] > w.yTop + 5;
+              }
+              return (
+                Math.min(reg.topYs[lastIdx], Math.max(w.yTop, w.yBot)) -
+                  Math.max(reg.bottomYs[lastIdx], Math.min(w.yTop, w.yBot)) >
+                5
+              );
+            },
             reg.stepId
           );
+
+    const etchedBackLeftReentrantJoinCol =
+      rightEdgeWall &&
+      rightEdgeWall.targetSide === 'back' &&
+      rightEdgeWall.isReentrant &&
+      !rightEdgeWall.isDepositionWall
+        ? (() => {
+            const w = rightEdgeWall;
+            const cFootProbe = Math.max(
+              reg.startCol,
+              Math.min(reg.endCol, Math.floor(w.xBot / dx - 0.5 - 1e-6))
+            );
+            const yB = Math.min(w.yBot, reg.topYs[cFootProbe - reg.startCol]);
+            const cResume = Math.min(
+              reg.endCol,
+              Math.floor(evalWallXAtY(w, yB) / dx - 0.5 - 1e-6)
+            );
+            return cResume < reg.endCol ? Math.max(reg.startCol, cResume + 1) : -1;
+          })()
+        : -1;
 
     const reentrantOuterFrontRight =
       partialOuterFrontRight || diagOuterFrontRight
@@ -7554,6 +9662,40 @@ export function buildRenderPolygons(
         break;
       }
 
+      // Backside etched re-entrant left overhang exiting right edge
+      if (
+        rightEdgeWall &&
+        etchedBackLeftReentrantJoinCol !== -1 &&
+        colIdx === etchedBackLeftReentrantJoinCol
+      ) {
+        const w = rightEdgeWall;
+        const cFootProbe = Math.max(
+          reg.startCol,
+          Math.min(reg.endCol, Math.floor(w.xBot / dx - 0.5 - 1e-6))
+        );
+        const yB = Math.min(w.yBot, reg.topYs[cFootProbe - reg.startCol]);
+        const yA = Math.max(w.yTop, reg.bottomYs[lastIdx]);
+        const wallPts = sampleScallopWallPoints(w, yB, yA, true);
+        const xEdgeTop =
+          wallPts.length > 0 ? wallPts[0].x : evalWallXAtY(w, yB);
+        while (
+          pts.length > 2 &&
+          pts[pts.length - 1].x >= xEdgeTop - 0.1 &&
+          Math.abs(pts[pts.length - 1].y - yB) < 5
+        ) {
+          pts.pop();
+        }
+        pts.push(...wallPts);
+        const xWallBot =
+          wallPts.length > 0 ? wallPts[wallPts.length - 1].x : evalWallXAtY(w, yA);
+        if (yA > reg.bottomYs[lastIdx] + 0.5) {
+          pts.push({ x: xWallBot, y: reg.bottomYs[lastIdx] });
+        }
+        botStartTrimMaxX = xWallBot;
+        handledRightEdgeByWall = true;
+        break;
+      }
+
       // Check for frontside left trench wall starting at colTop
       const frontLeftWall = findPreferredWall(
         (w) =>
@@ -7581,12 +9723,59 @@ export function buildRenderPolygons(
           const yEnd = Math.max(frontLeftWall.yBot, reg.topYs[botLocalIdx]);
           if (yStart - yEnd > 5) {
             const xWallStart = evalWallXAtY(frontLeftWall, yStart);
-            while (
-              pts.length > 2 &&
-              pts[pts.length - 1].x >= xWallStart - 0.1 &&
-              Math.abs(pts[pts.length - 1].y - yStart) < 5
+            const xCol = (colIdx + 0.5) * dx;
+            let emittedSmoothCorner = false;
+            if (
+              frontLeftWall.isDepositionWall &&
+              !frontLeftWall.isReentrant &&
+              frontLeftWall.cornerRx &&
+              frontLeftWall.cornerRx > 2 &&
+              frontLeftWall.cornerBaseX !== undefined &&
+              yStart >= frontLeftWall.yTop - 1
             ) {
-              pts.pop();
+              const xCorner = frontLeftWall.cornerBaseX;
+              while (
+                pts.length > 1 &&
+                pts[pts.length - 1].x > xCorner + 0.1 &&
+                pts[pts.length - 1].y >= yStart - 0.5
+              ) {
+                pts.pop();
+              }
+              const lastPt = pts[pts.length - 1];
+              if (
+                lastPt &&
+                lastPt.x <= xCorner + 0.1 &&
+                xCorner > minTopXAllowed + 0.1 &&
+                lastPt.y > yStart + 2 &&
+                lastPt.y - yStart <= frontLeftWall.cornerRx * 3
+              ) {
+                const yShoulder = lastPt.y;
+                pts.push({ x: xCorner, y: yShoulder });
+                for (let s = 1; s <= 5; s++) {
+                  const theta = (s / 6) * (Math.PI / 2);
+                  pts.push({
+                    x: xCorner + (xWallStart - xCorner) * Math.sin(theta),
+                    y: yStart + (yShoulder - yStart) * Math.cos(theta),
+                  });
+                }
+                emittedSmoothCorner = true;
+              }
+            }
+            if (!emittedSmoothCorner) {
+              while (
+                pts.length > 2 &&
+                pts[pts.length - 1].x >= xWallStart - 0.1 &&
+                Math.abs(pts[pts.length - 1].y - yStart) < 5
+              ) {
+                pts.pop();
+              }
+              if (
+                xCol > minTopXAllowed + 0.1 &&
+                xCol < xWallStart - 0.1 &&
+                reg.topYs[i] > yStart + 0.5
+              ) {
+                pts.push({ x: xCol, y: reg.topYs[i] });
+              }
             }
             const wallPts = sampleScallopWallPoints(frontLeftWall, yStart, yEnd, true);
             if (wallPts.length > 0) {
@@ -7610,10 +9799,18 @@ export function buildRenderPolygons(
             ) {
               pts.pop();
             }
+            const xCol = (colIdx + 0.5) * dx;
+            if (
+              xCol > minTopXAllowed + 0.1 &&
+              xCol < xWallStart - 0.1 &&
+              reg.topYs[i] > yStart + 0.5
+            ) {
+              pts.push({ x: xCol, y: reg.topYs[i] });
+            }
             const wallPts = sampleScallopWallPoints(frontLeftWall, yStart, yEnd, true);
             if (wallPts.length > 0) {
               pts.push(...wallPts);
-              const xWallEnd = evalWallXAtY(frontLeftWall, yEnd);
+              const xWallEnd = wallPts[wallPts.length - 1].x;
               if (yEnd > reg.bottomYs[lastIdx] + 0.5) {
                 pts.push({ x: xWallEnd, y: reg.bottomYs[lastIdx] });
               }
@@ -7646,8 +9843,45 @@ export function buildRenderPolygons(
           const wallPts = sampleScallopWallPoints(frontRightWall, yStart, yEnd, true);
           if (wallPts.length > 0) {
             pts.push(...wallPts);
-            minTopXAllowed = evalWallXAtY(frontRightWall, yEnd);
-            i = Math.max(i, topLocalIdx - 1);
+            const xWallEnd = wallPts[wallPts.length - 1].x;
+            let emittedSmoothCorner = false;
+            if (
+              frontRightWall.isDepositionWall &&
+              !frontRightWall.isReentrant &&
+              frontRightWall.cornerRx &&
+              frontRightWall.cornerRx > 2 &&
+              frontRightWall.cornerBaseX !== undefined &&
+              yEnd >= frontRightWall.yTop - 1
+            ) {
+              const xCorner = frontRightWall.cornerBaseX;
+              const cAfter = Math.max(
+                topLocalIdx,
+                Math.ceil(xCorner / dx - 0.5 - 1e-6) - reg.startCol
+              );
+              if (cAfter >= 0 && cAfter < reg.topYs.length) {
+                const yShoulder = reg.topYs[cAfter];
+                if (
+                  yShoulder > yEnd + 2 &&
+                  yShoulder - yEnd <= frontRightWall.cornerRx * 3
+                ) {
+                  for (let s = 1; s <= 5; s++) {
+                    const theta = (s / 6) * (Math.PI / 2);
+                    pts.push({
+                      x: xCorner - (xCorner - xWallEnd) * Math.cos(theta),
+                      y: yEnd + (yShoulder - yEnd) * Math.sin(theta),
+                    });
+                  }
+                  pts.push({ x: xCorner, y: yShoulder });
+                  minTopXAllowed = xCorner;
+                  i = Math.max(i, cAfter - 1);
+                  emittedSmoothCorner = true;
+                }
+              }
+            }
+            if (!emittedSmoothCorner) {
+              minTopXAllowed = evalWallXAtY(frontRightWall, yEnd);
+              i = Math.max(i, topLocalIdx - 1);
+            }
             continue;
           }
         }
@@ -7724,7 +9958,12 @@ export function buildRenderPolygons(
         const dyNext = reg.topYs[i + 1] - reg.topYs[i];
         const dyPrev = i > topStartIdx ? reg.topYs[i] - reg.topYs[i - 1] : 0;
         const dyAfter = i + 2 < reg.topYs.length ? reg.topYs[i + 2] - reg.topYs[i + 1] : 0;
-        const isSeamStep = seamCols?.has(colIdx + 1) && Math.abs(dyNext) > 15;
+        const seamLo = Math.min(reg.bottomYs[i], reg.bottomYs[i + 1]);
+        const seamHi = Math.max(reg.topYs[i], reg.topYs[i + 1]);
+        const isSeamStep =
+          seamCols?.has(colIdx + 1) &&
+          Math.abs(dyNext) > 15 &&
+          hasTouchingSeamAt(reg, colIdx + 1, seamLo, seamHi);
         const isMouthCliff =
           mouthCols.has(colIdx + 1) &&
           Math.abs(dyNext) > 250 &&
@@ -7734,10 +9973,13 @@ export function buildRenderPolygons(
             (i + 2 < reg.topYs.length &&
               (Math.sign(dyAfter) !== Math.sign(dyNext) ||
                 Math.abs(dyNext) > 2 * Math.abs(dyAfter) + 50)));
+        const sameDirCurve =
+          dyPrev * dyNext > 0 && Math.abs(dyPrev) > Math.max(2, 0.04 * Math.abs(dyNext));
         const isIsolatedVerticalCliff =
+          !sameDirCurve &&
           Math.abs(dyNext) > Math.max(50, 2.5 * dx) &&
-          Math.abs(dyPrev) < 0.2 * Math.abs(dyNext) &&
-          Math.abs(dyAfter) < 0.1 * Math.abs(dyNext);
+          Math.abs(dyPrev) < 0.1 * Math.abs(dyNext) &&
+          Math.abs(dyAfter) < 0.08 * Math.abs(dyNext);
         if (isSeamStep || isMouthCliff || isIsolatedVerticalCliff) {
           const xCliff = (colIdx + 1) * dx;
           pts.push({ x: xCliff, y: reg.topYs[i] });
@@ -7803,21 +10045,39 @@ export function buildRenderPolygons(
       // Frontside re-entrant inner left overhang bottom-right edge (regA)
       const w = rightEdgeWall;
       const yA = Math.min(reg.topYs[lastIdx], w.yTop);
+      const resumeLocal = w.colBot - 1 - reg.startCol;
+      const yB = Math.max(w.yBot, reg.bottomYs[resumeLocal]);
       if (yA < reg.topYs[lastIdx] - 0.5) {
         pts.push({ x: xEnd, y: reg.topYs[lastIdx] });
       }
-      pts.push(...sampleScallopWallPoints(w, yA, w.yBot, true));
-      pts.push({ x: w.colBot * dx, y: w.yBot });
-      const resumeLocal = w.colBot - 1 - reg.startCol;
-      pts.push({ x: w.colBot * dx, y: reg.bottomYs[resumeLocal] });
+      const wallPts = sampleScallopWallPoints(w, yA, yB, true);
+      pts.push(...wallPts);
+      if (yB <= w.yBot + 0.5) {
+        pts.push({ x: w.colBot * dx, y: w.yBot });
+        pts.push({ x: w.colBot * dx, y: reg.bottomYs[resumeLocal] });
+        rightBottomTrimX = Infinity;
+      } else {
+        rightBottomTrimX =
+          wallPts.length > 0 ? wallPts[wallPts.length - 1].x : evalWallXAtY(w, yB);
+      }
       botStartIdx = resumeLocal;
-      rightBottomTrimX = Infinity;
-    } else if (rightEdgeWall) {
-      const yMinWall = Math.min(rightEdgeWall.yTop, rightEdgeWall.yBot);
-      const yMaxWall = Math.max(rightEdgeWall.yTop, rightEdgeWall.yBot);
-      const yA = Math.min(reg.topYs[lastIdx], yMaxWall);
-      const yB = Math.max(reg.bottomYs[lastIdx], yMinWall);
-      const xEdgeTop = evalWallXAtY(rightEdgeWall, yA);
+    } else if (
+      rightEdgeWall &&
+      rightEdgeWall.targetSide === 'front' &&
+      rightEdgeWall.isReentrant &&
+      !rightEdgeWall.isDepositionWall
+    ) {
+      const w = rightEdgeWall;
+      const cFootProbe = Math.max(
+        reg.startCol,
+        Math.min(reg.endCol, Math.floor(w.xBot / dx - 0.5 - 1e-6))
+      );
+      const probeLocal = cFootProbe - reg.startCol;
+      const yA = Math.min(reg.topYs[lastIdx], w.yTop);
+      const yB = Math.max(w.yBot, reg.bottomYs[probeLocal]);
+      const wallPts = sampleScallopWallPoints(w, yA, yB, true);
+      const xEdgeTop =
+        wallPts.length > 0 ? wallPts[0].x : evalWallXAtY(w, yA);
       while (
         pts.length > 2 &&
         pts[pts.length - 1].x >= xEdgeTop - 0.1 &&
@@ -7828,8 +10088,49 @@ export function buildRenderPolygons(
       if (yA < reg.topYs[lastIdx] - 0.5) {
         pts.push({ x: xEnd, y: reg.topYs[lastIdx] });
       }
-      pts.push(...sampleScallopWallPoints(rightEdgeWall, yA, yB, true));
-      rightBottomTrimX = evalWallXAtY(rightEdgeWall, yB);
+      pts.push(...wallPts);
+      const xWallBot =
+        wallPts.length > 0 ? wallPts[wallPts.length - 1].x : evalWallXAtY(w, yB);
+      const cResume = Math.min(
+        reg.endCol,
+        Math.floor(evalWallXAtY(w, yB) / dx - 0.5 - 1e-6)
+      );
+      const resumeLocal = cResume - reg.startCol;
+      if (resumeLocal >= 0) {
+        if (yB > reg.bottomYs[resumeLocal] + 0.5) {
+          pts.push({ x: xWallBot, y: reg.bottomYs[resumeLocal] });
+        }
+        rightBottomTrimX = xWallBot;
+        botStartIdx = resumeLocal;
+      } else {
+        if (yB > reg.bottomYs[0] + 0.5) {
+          pts.push({ x: xWallBot, y: reg.bottomYs[0] });
+        }
+        skipBottomLoop = true;
+      }
+    } else if (rightEdgeWall) {
+      const yMinWall = Math.min(rightEdgeWall.yTop, rightEdgeWall.yBot);
+      const yMaxWall = Math.max(rightEdgeWall.yTop, rightEdgeWall.yBot);
+      const yA = Math.min(reg.topYs[lastIdx], yMaxWall);
+      const yB = Math.max(reg.bottomYs[lastIdx], yMinWall);
+      const wallPts = sampleScallopWallPoints(rightEdgeWall, yA, yB, true);
+      const xEdgeTop =
+        wallPts.length > 0 ? wallPts[0].x : evalWallXAtY(rightEdgeWall, yA);
+      while (
+        pts.length > 2 &&
+        pts[pts.length - 1].x >= xEdgeTop - 0.1 &&
+        Math.abs(pts[pts.length - 1].y - yA) < 5
+      ) {
+        pts.pop();
+      }
+      if (yA < reg.topYs[lastIdx] - 0.5) {
+        pts.push({ x: xEnd, y: reg.topYs[lastIdx] });
+      }
+      pts.push(...wallPts);
+      rightBottomTrimX =
+        wallPts.length > 0
+          ? wallPts[wallPts.length - 1].x
+          : evalWallXAtY(rightEdgeWall, yB);
       if (yB > reg.bottomYs[lastIdx] + 0.5) {
         pts.push({ x: xEnd, y: reg.bottomYs[lastIdx] });
         rightBottomTrimX = Infinity;
@@ -7983,12 +10284,59 @@ export function buildRenderPolygons(
           const yEnd = Math.min(backRightWall.yBot, reg.bottomYs[botLocalIdx]);
           if (yEnd - yStart > 5) {
             const xWallStart = evalWallXAtY(backRightWall, yStart);
-            while (
-              pts.length > 2 &&
-              pts[pts.length - 1].x <= xWallStart + 0.1 &&
-              Math.abs(pts[pts.length - 1].y - yStart) < 5
+            const xCol = (colIdx + 0.5) * dx;
+            let emittedSmoothCorner = false;
+            if (
+              backRightWall.isDepositionWall &&
+              !backRightWall.isReentrant &&
+              backRightWall.cornerRx &&
+              backRightWall.cornerRx > 2 &&
+              backRightWall.cornerBaseX !== undefined &&
+              yStart <= backRightWall.yTop + 1
             ) {
-              pts.pop();
+              const xCorner = backRightWall.cornerBaseX;
+              while (
+                pts.length > 1 &&
+                pts[pts.length - 1].x < xCorner - 0.1 &&
+                pts[pts.length - 1].y <= yStart + 0.5
+              ) {
+                pts.pop();
+              }
+              const lastPt = pts[pts.length - 1];
+              if (
+                lastPt &&
+                lastPt.x >= xCorner - 0.1 &&
+                xCorner < maxBotXAllowed - 0.1 &&
+                lastPt.y < yStart - 2 &&
+                yStart - lastPt.y <= backRightWall.cornerRx * 3
+              ) {
+                const yShoulder = lastPt.y;
+                pts.push({ x: xCorner, y: yShoulder });
+                for (let s = 1; s <= 5; s++) {
+                  const theta = (s / 6) * (Math.PI / 2);
+                  pts.push({
+                    x: xCorner - (xCorner - xWallStart) * Math.sin(theta),
+                    y: yStart - (yStart - yShoulder) * Math.cos(theta),
+                  });
+                }
+                emittedSmoothCorner = true;
+              }
+            }
+            if (!emittedSmoothCorner) {
+              while (
+                pts.length > 2 &&
+                pts[pts.length - 1].x <= xWallStart + 0.1 &&
+                Math.abs(pts[pts.length - 1].y - yStart) < 5
+              ) {
+                pts.pop();
+              }
+              if (
+                xCol < maxBotXAllowed - 0.1 &&
+                xCol > xWallStart + 0.1 &&
+                reg.bottomYs[i] < yStart - 0.5
+              ) {
+                pts.push({ x: xCol, y: reg.bottomYs[i] });
+              }
             }
             const wallPts = sampleScallopWallPoints(backRightWall, yStart, yEnd, true);
             if (wallPts.length > 0) {
@@ -8011,6 +10359,14 @@ export function buildRenderPolygons(
               Math.abs(pts[pts.length - 1].y - yStart) < 5
             ) {
               pts.pop();
+            }
+            const xCol = (colIdx + 0.5) * dx;
+            if (
+              xCol < maxBotXAllowed - 0.1 &&
+              xCol > xWallStart + 0.1 &&
+              reg.bottomYs[i] < yStart - 0.5
+            ) {
+              pts.push({ x: xCol, y: reg.bottomYs[i] });
             }
             const wallPts = sampleScallopWallPoints(backRightWall, yStart, yEnd, true);
             if (wallPts.length > 0) {
@@ -8044,8 +10400,45 @@ export function buildRenderPolygons(
           const wallPts = sampleScallopWallPoints(backLeftWall, yStart, yEnd, true);
           if (wallPts.length > 0) {
             pts.push(...wallPts);
-            maxBotXAllowed = evalWallXAtY(backLeftWall, yEnd);
-            i = Math.min(i, topLocalIdx + 1);
+            const xWallEnd = wallPts[wallPts.length - 1].x;
+            let emittedSmoothCorner = false;
+            if (
+              backLeftWall.isDepositionWall &&
+              !backLeftWall.isReentrant &&
+              backLeftWall.cornerRx &&
+              backLeftWall.cornerRx > 2 &&
+              backLeftWall.cornerBaseX !== undefined &&
+              yEnd <= backLeftWall.yTop + 1
+            ) {
+              const xCorner = backLeftWall.cornerBaseX;
+              const cAfter = Math.min(
+                topLocalIdx,
+                Math.floor(xCorner / dx - 0.5 + 1e-6) - reg.startCol
+              );
+              if (cAfter >= stopBotAtCol && cAfter >= 0 && cAfter < reg.bottomYs.length) {
+                const yShoulder = reg.bottomYs[cAfter];
+                if (
+                  yShoulder < yEnd - 2 &&
+                  yEnd - yShoulder <= backLeftWall.cornerRx * 3
+                ) {
+                  for (let s = 1; s <= 5; s++) {
+                    const theta = (s / 6) * (Math.PI / 2);
+                    pts.push({
+                      x: xCorner + (xWallEnd - xCorner) * Math.cos(theta),
+                      y: yEnd - (yEnd - yShoulder) * Math.sin(theta),
+                    });
+                  }
+                  pts.push({ x: xCorner, y: yShoulder });
+                  maxBotXAllowed = xCorner;
+                  i = Math.min(i, cAfter + 1);
+                  emittedSmoothCorner = true;
+                }
+              }
+            }
+            if (!emittedSmoothCorner) {
+              maxBotXAllowed = evalWallXAtY(backLeftWall, yEnd);
+              i = Math.min(i, topLocalIdx + 1);
+            }
             continue;
           }
         }
@@ -8131,7 +10524,12 @@ export function buildRenderPolygons(
         const dyPrev = reg.bottomYs[i - 1] - reg.bottomYs[i];
         const dyRight = i < botStartIdx ? reg.bottomYs[i] - reg.bottomYs[i + 1] : 0;
         const dyLeft = i - 2 >= stopBotAtCol ? reg.bottomYs[i - 2] - reg.bottomYs[i - 1] : 0;
-        const isSeamStep = seamCols?.has(colIdx) && Math.abs(dyPrev) > 15;
+        const seamLo = Math.min(reg.bottomYs[i], reg.bottomYs[i - 1]);
+        const seamHi = Math.max(reg.topYs[i], reg.topYs[i - 1]);
+        const isSeamStep =
+          seamCols?.has(colIdx) &&
+          Math.abs(dyPrev) > 15 &&
+          hasTouchingSeamAt(reg, colIdx, seamLo, seamHi);
         const isMouthCliff =
           mouthCols.has(colIdx) &&
           Math.abs(dyPrev) > 250 &&
@@ -8141,10 +10539,13 @@ export function buildRenderPolygons(
             (i - 2 >= stopBotAtCol &&
               (Math.sign(dyLeft) !== Math.sign(dyPrev) ||
                 Math.abs(dyPrev) > 2 * Math.abs(dyLeft) + 50)));
+        const sameDirCurve =
+          dyRight * dyPrev > 0 && Math.abs(dyRight) > Math.max(2, 0.04 * Math.abs(dyPrev));
         const isIsolatedVerticalCliff =
+          !sameDirCurve &&
           Math.abs(dyPrev) > Math.max(50, 2.5 * dx) &&
-          Math.abs(dyRight) < 0.2 * Math.abs(dyPrev) &&
-          Math.abs(dyLeft) < 0.1 * Math.abs(dyPrev);
+          Math.abs(dyRight) < 0.1 * Math.abs(dyPrev) &&
+          Math.abs(dyLeft) < 0.08 * Math.abs(dyPrev);
         if (isSeamStep || isMouthCliff || isIsolatedVerticalCliff) {
           const xCliff = colIdx * dx;
           if (
@@ -8158,7 +10559,10 @@ export function buildRenderPolygons(
       }
 
       if (stopBotAtCol > 0 && i === stopBotAtCol && reentrantInnerFrontRightOverhang) {
-        pts.push({ x: (reentrantInnerFrontRightOverhang.colBot + 1) * dx, y: reentrantInnerFrontRightOverhang.yBot });
+        const w = reentrantInnerFrontRightOverhang;
+        if (w.yBot >= reg.bottomYs[stopBotAtCol] - 0.5) {
+          pts.push({ x: (w.colBot + 1) * dx, y: w.yBot });
+        }
         break;
       }
     }

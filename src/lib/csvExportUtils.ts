@@ -208,6 +208,11 @@ function extractStepCsvDetails(
             `scallops=${etch.scallopDepth ?? 45}nm/${etch.scallopPitch ?? 200}nm`
           );
         }
+        if (etch.oxideNotchEffect && etch.etchType === 'drie-bosch') {
+          paramList.push(
+            `oxide_notch=${etch.oxideNotchWidth ?? 150}nm_x_${etch.oxideNotchHeight ?? 150}nm`
+          );
+        }
         if (etch.ardeEnabled) {
           paramList.push(`arde_k=${etch.ardeStrength ?? 0.5}`);
         }

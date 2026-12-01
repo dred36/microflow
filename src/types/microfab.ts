@@ -153,6 +153,9 @@ export interface EtchConfig {
   scallopEffect?: boolean; // Bosch DRIE sidewall scallops
   scallopDepth?: number; // Lateral scallop amplitude in nm (default 45 nm)
   scallopPitch?: number; // Vertical Bosch cycle pitch in nm (default 200 nm)
+  oxideNotchEffect?: boolean; // Lateral footing/notching when Bosch DRIE lands on silicon oxide
+  oxideNotchWidth?: number; // Lateral notch width into Si sidewall at Si/SiO2 interface in nm (default 150 nm)
+  oxideNotchHeight?: number; // Vertical notch height along Si sidewall from interface in nm (default 150 nm)
   selectivityToMask?: number; // e.g. 20 (mask etches 20x slower)
   ardeEnabled?: boolean; // Aspect Ratio Dependent Etching (RIE Lag) for dry etching
   ardeStrength?: number; // Lag factor k (0.1 = mild to 1.0 = strong, default 0.5)
@@ -182,6 +185,9 @@ export interface EtchRecipe {
   scallopEffect?: boolean;
   scallopDepth?: number;
   scallopPitch?: number;
+  oxideNotchEffect?: boolean;
+  oxideNotchWidth?: number;
+  oxideNotchHeight?: number;
   ardeEnabled?: boolean;
   ardeStrength?: number;
   primaryMaterialId: string;
@@ -528,6 +534,11 @@ export interface ScallopWall {
   scallopBottomDepth?: number; // nm (Knudsen F* radical attenuation at trench bottom)
   isReentrant?: boolean;
   isDepositionWall?: boolean;
+  cornerRx?: number; // nm (outer rounded corner horizontal radius on conformal deposition walls)
+  cornerBaseX?: number; // nm (underlying shoulder corner X coordinate)
+  subColNotchWidth?: number; // nm (sub-column footing notch width when width < 0.6*dx)
+  subColNotchHeight?: number; // nm
+  subColNotchY?: number; // nm (Si/SiO2 interface elevation)
 }
 
 export interface CrossSectionMesh {

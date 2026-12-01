@@ -344,6 +344,64 @@ export function isCrystallineKohMaterial(mat: Material): boolean {
   return CRYSTALLINE_ANISOTROPIC_MATERIAL_IDS.has(mat.id);
 }
 
+/**
+ * Returns true if a material is silicon oxide (thermal SiO₂, PECVD SiO₂, quartz/fused silica,
+ * or custom oxide materials) capable of triggering dielectric charging / footing notching in DRIE.
+ */
+export function isSiliconOxideMaterial(mat: Material): boolean {
+  if (
+    mat.id === 'mat_sio2_thermal' ||
+    mat.id === 'mat_sio2_pecvd' ||
+    mat.id === 'mat_quartz'
+  ) {
+    return true;
+  }
+  const text = `${mat.id} ${mat.name} ${mat.formula}`.toLowerCase();
+  return (
+    text.includes('sio2') ||
+    text.includes('sio₂') ||
+    text.includes('silicon dioxide') ||
+    text.includes('silicon oxide') ||
+    text.includes('thermal oxide') ||
+    text.includes('pecvd oxide') ||
+    text.includes('buried oxide') ||
+    text.includes('quartz') ||
+    text.includes('fused silica')
+  );
+}
+
+/**
+ * Returns true if a material is elemental / doped / polycrystalline silicon capable of
+ * reacting with O₂/H₂O during thermal oxidation (0.46 consumed Si + 0.54 added SiO₂).
+ */
+export function isThermalOxidizableSiliconMaterial(mat: Material): boolean {
+  if (isSiliconOxideMaterial(mat)) return false;
+  if (
+    mat.id === 'mat_si_sub' ||
+    mat.id === 'mat_si_n' ||
+    mat.id === 'mat_poly_si'
+  ) {
+    return true;
+  }
+  const text = `${mat.id} ${mat.name} ${mat.formula}`.toLowerCase();
+  if (
+    text.includes('nitride') ||
+    text.includes('si3n4') ||
+    text.includes('si₃n₄') ||
+    text.includes('carbide') ||
+    text.includes('sic') ||
+    text.includes('silicide')
+  ) {
+    return false;
+  }
+  return (
+    text.includes('silicon') ||
+    text.includes('polysilicon') ||
+    text.includes('poly-si') ||
+    /\bsi\b/.test(text)
+  );
+}
+
 export function resolveResistMaterialId(
   polarity: 'positive' | 'negative' = 'positive',
   currentMaterialId?: string

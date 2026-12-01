@@ -339,6 +339,10 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
           ['rie', 'drie-bosch', 'ion-beam', 'ashing'].includes(step.etch?.etchType || 'rie')
             ? ' · ARDE'
             : ''
+        }${
+          step.etch?.etchType === 'drie-bosch' && step.etch?.oxideNotchEffect
+            ? ' · SiO₂ Notch'
+            : ''
         }`;
       }
       if (step.type === 'strip') {

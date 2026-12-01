@@ -26,7 +26,12 @@ import {
   CleanroomTool,
 } from '../types/microfab';
 import { ThicknessUnit, getUnitLabel, formatThickness } from '../lib/units';
-import { resolveResistMaterialId, isCrystallineKohMaterial, getMaterialById } from '../lib/materials';
+import {
+  resolveResistMaterialId,
+  isCrystallineKohMaterial,
+  isSiliconOxideMaterial,
+  getMaterialById,
+} from '../lib/materials';
 import {
   getEtchRecipes,
   getEtchRateNmMin,
@@ -1249,6 +1254,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         const isNextDryFilm = nextMethod === 'Dry Film Lamination';
                         const wasSpinCoat = prevDep.method === 'Spin Coat';
                         const isNextSpinCoat = nextMethod === 'Spin Coat';
+                        const isNextThermalOx = nextMethod === 'Thermal Oxidation';
 
                         handleUpdate({
                           deposition: {
@@ -1272,6 +1278,10 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                               ? {
                                   depositionType: 'spin-coat' as const,
                                   planarization: prevDep.planarization ?? 100,
+                                }
+                              : isNextThermalOx
+                              ? {
+                                  depositionType: 'conformal' as const,
                                 }
                               : !isNextDryFilm &&
                                 (prevDep.depositionType === 'dry-film' ||
@@ -1302,34 +1312,71 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                   </div>
                 </div>
 
-                <div>
-                  <label className="block text-[10.5px] text-slate-400 mb-0.5">
-                    Conformity & Topography Coverage
-                  </label>
-                  <select
-                    value={step.deposition?.depositionType || 'conformal'}
-                    onChange={(e) =>
-                      handleUpdate({
-                        deposition: {
-                          ...(step.deposition || {
-                            method: 'PECVD',
-                            thickness: step.thickness || 200,
-                            depositionType: 'conformal',
-                          }),
-                          depositionType: e.target.value as any,
-                        },
-                      })
-                    }
-                    className="w-full px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[11px] focus:outline-none focus:border-sky-500"
-                  >
-                    <option value="conformal">Conformal (Uniform sidewalls & top)</option>
-                    <option value="directional">Directional (Line-of-sight, E-Beam)</option>
-                    <option value="semi-conformal">Semi-Conformal (Custom sidewall coverage)</option>
-                    <option value="spin-coat">Planarizing Spin-Coat / Superfill (Fills valleys flat)</option>
-                    <option value="dry-film">Dry Film Lamination / Tenting (Bridges cavities flat)</option>
-                    <option value="bottom-up">Bottom-Up / Through-Mask Plating (Vertical growth)</option>
-                  </select>
-                </div>
+                {step.deposition?.method === 'Thermal Oxidation' ? (
+                  <div className="rounded-md bg-sky-950/35 border border-sky-500/30 p-2 space-y-1.5">
+                    <div className="flex items-center justify-between text-[10.5px]">
+                      <span className="font-semibold text-sky-300">
+                        Thermal Oxidation Physics (Deal–Grove)
+                      </span>
+                      <span className="font-mono text-[9.5px] text-sky-400">
+                        0.46 Si / +0.54 Add
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-slate-300 leading-snug">
+                      Grows SiO₂ selectively on reachable silicon by consuming{' '}
+                      <span className="font-mono text-sky-200">46%</span> of the oxide thickness
+                      from Si and expanding{' '}
+                      <span className="font-mono text-sky-200">54%</span> outward. Silicon
+                      covered by existing SiO₂ continues oxidizing at a slower Deal–Grove rate,
+                      while Si₃N₄, metals, and resist block oxidation.
+                    </p>
+                    {(() => {
+                      const activeMat = getMaterialById(
+                        materials,
+                        step.materialId || 'mat_sio2_thermal'
+                      );
+                      if (isSiliconOxideMaterial(activeMat)) return null;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => handleUpdate({ materialId: 'mat_sio2_thermal' })}
+                          className="w-full py-1 px-2 rounded bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-[10px] text-sky-200 font-medium transition-colors"
+                        >
+                          Switch Film Material to Thermal SiO₂
+                        </button>
+                      );
+                    })()}
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-[10.5px] text-slate-400 mb-0.5">
+                      Conformity & Topography Coverage
+                    </label>
+                    <select
+                      value={step.deposition?.depositionType || 'conformal'}
+                      onChange={(e) =>
+                        handleUpdate({
+                          deposition: {
+                            ...(step.deposition || {
+                              method: 'PECVD',
+                              thickness: step.thickness || 200,
+                              depositionType: 'conformal',
+                            }),
+                            depositionType: e.target.value as any,
+                          },
+                        })
+                      }
+                      className="w-full px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[11px] focus:outline-none focus:border-sky-500"
+                    >
+                      <option value="conformal">Conformal (Uniform sidewalls & top)</option>
+                      <option value="directional">Directional (Line-of-sight, E-Beam)</option>
+                      <option value="semi-conformal">Semi-Conformal (Custom sidewall coverage)</option>
+                      <option value="spin-coat">Planarizing Spin-Coat / Superfill (Fills valleys flat)</option>
+                      <option value="dry-film">Dry Film Lamination / Tenting (Bridges cavities flat)</option>
+                      <option value="bottom-up">Bottom-Up / Through-Mask Plating (Vertical growth)</option>
+                    </select>
+                  </div>
+                )}
 
                 {step.deposition?.depositionType === 'spin-coat' && (
                   <div className="pt-2 border-t border-slate-800 space-y-1.5">
@@ -2730,6 +2777,9 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           scallopEffect: chosen.scallopEffect ?? (chosen.etchType === 'drie-bosch'),
                           scallopDepth: chosen.scallopDepth ?? step.etch?.scallopDepth,
                           scallopPitch: chosen.scallopPitch ?? step.etch?.scallopPitch,
+                          oxideNotchEffect: chosen.oxideNotchEffect ?? step.etch?.oxideNotchEffect,
+                          oxideNotchWidth: chosen.oxideNotchWidth ?? step.etch?.oxideNotchWidth,
+                          oxideNotchHeight: chosen.oxideNotchHeight ?? step.etch?.oxideNotchHeight,
                           ardeEnabled: chosen.ardeEnabled ?? step.etch?.ardeEnabled,
                           ardeStrength: chosen.ardeStrength ?? step.etch?.ardeStrength,
                           rateMode: nextMode,
@@ -3048,6 +3098,18 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                               nextEtchType === 'drie-bosch'
                                 ? step.etch?.scallopPitch ?? 200
                                 : step.etch?.scallopPitch,
+                            oxideNotchEffect:
+                              nextEtchType === 'drie-bosch'
+                                ? Boolean(step.etch?.oxideNotchEffect)
+                                : false,
+                            oxideNotchWidth:
+                              nextEtchType === 'drie-bosch'
+                                ? step.etch?.oxideNotchWidth ?? 150
+                                : step.etch?.oxideNotchWidth,
+                            oxideNotchHeight:
+                              nextEtchType === 'drie-bosch'
+                                ? step.etch?.oxideNotchHeight ?? 150
+                                : step.etch?.oxideNotchHeight,
                           },
                         });
                       }}
@@ -3387,6 +3449,101 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         )}
                       </div>
                     )}
+
+                    {/* Silicon Oxide Interface Side Notching (Footing) for Bosch DRIE */}
+                    <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+                      <label className="flex items-start gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(step.etch?.oxideNotchEffect)}
+                          onChange={(e) =>
+                            handleUpdate({
+                              etch: {
+                                ...step.etch!,
+                                oxideNotchEffect: e.target.checked,
+                                oxideNotchWidth: step.etch?.oxideNotchWidth ?? 150,
+                                oxideNotchHeight: step.etch?.oxideNotchHeight ?? 150,
+                              },
+                            })
+                          }
+                          className="mt-0.5 rounded bg-slate-800 border-slate-700 text-amber-500 focus:ring-0"
+                        />
+                        <div>
+                          <span className="text-[10.5px] font-medium text-slate-200 block leading-tight">
+                            SiO₂ Interface Side Notching (Footing)
+                          </span>
+                          <span className="text-[9.5px] text-slate-400 leading-tight block">
+                            Lateral undercut notch at the trench foot when DRIE lands on silicon oxide.
+                          </span>
+                        </div>
+                      </label>
+
+                      {step.etch?.oxideNotchEffect && (() => {
+                        const maxNotchSlider = Math.max(
+                          600,
+                          Math.min(2000, Math.round(waferWidth * 0.1))
+                        );
+                        const notchW = step.etch?.oxideNotchWidth ?? 150;
+                        const notchH = step.etch?.oxideNotchHeight ?? 150;
+                        return (
+                          <div className="space-y-1.5 pl-1">
+                            <div>
+                              <div className="flex justify-between text-[10.5px] text-slate-400 mb-0.5">
+                                <span>Notch Width (Lateral)</span>
+                                <span className="font-mono text-amber-400 tabular-nums">
+                                  {formatThickness(notchW, thicknessUnit)}
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min="20"
+                                max={maxNotchSlider}
+                                step="10"
+                                value={Math.min(maxNotchSlider, notchW)}
+                                onChange={(e) =>
+                                  handleUpdate({
+                                    etch: {
+                                      ...step.etch!,
+                                      oxideNotchWidth: parseInt(e.target.value, 10),
+                                    },
+                                  })
+                                }
+                                className="w-full accent-amber-500"
+                              />
+                            </div>
+
+                            <div>
+                              <div className="flex justify-between text-[10.5px] text-slate-400 mb-0.5">
+                                <span>Notch Height (Vertical)</span>
+                                <span className="font-mono text-amber-400 tabular-nums">
+                                  {formatThickness(notchH, thicknessUnit)}
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min="20"
+                                max={maxNotchSlider}
+                                step="10"
+                                value={Math.min(maxNotchSlider, notchH)}
+                                onChange={(e) =>
+                                  handleUpdate({
+                                    etch: {
+                                      ...step.etch!,
+                                      oxideNotchHeight: parseInt(e.target.value, 10),
+                                    },
+                                  })
+                                }
+                                className="w-full accent-amber-500"
+                              />
+                            </div>
+
+                            <p className="text-[9.5px] text-slate-400 leading-tight">
+                              Forms during overetch when the trench floor lands on SiO₂ or Quartz and scales with local overetch (narrower ARDE features opened later notch less).
+                            </p>
+                          </div>
+                        );
+                      })()}
+                    </div>
                   </div>
                 )}
 

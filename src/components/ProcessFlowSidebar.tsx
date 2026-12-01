@@ -1548,15 +1548,19 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                     ['rie', 'drie-bosch', 'ion-beam', 'ashing'].includes(step.etch?.etchType || 'rie')
                       ? ' · ARDE'
                       : '';
+                  const notchTag =
+                    step.etch?.etchType === 'drie-bosch' && step.etch?.oxideNotchEffect
+                      ? ' · SiO₂ Notch'
+                      : '';
                   if (rec && step.etch?.rateMode === 'time-rate') {
                     return `${step.etch?.etchType?.toUpperCase() || 'RIE'} · ${formatDurationCompact(
                       step.etch?.etchTimeSec ?? 60
-                    )} · ${rec.chemistry}${ardeTag}`;
+                    )} · ${rec.chemistry}${ardeTag}${notchTag}`;
                   }
                   return `${step.etch?.etchType?.toUpperCase() || 'RIE'} · ${formatThickness(
                     step.etch?.depth || step.thickness || 200,
                     thicknessUnit
-                  )}${rec ? ` · ${rec.chemistry}` : ''}${ardeTag}`;
+                  )}${rec ? ` · ${rec.chemistry}` : ''}${ardeTag}${notchTag}`;
                 })()}
                 {step.type === 'strip' && `${step.strip?.stripType || 'Resist Strip'}`}
                 {step.type === 'liftoff' && 'Metal Lift-off'}

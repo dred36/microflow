@@ -949,6 +949,8 @@ export function resolveFlowParameters(flow: ProcessFlow): ProcessFlow {
       const et = evalBoundValue(b, 'etch.etchTimeSec', scope);
       const sd = evalBoundValue(b, 'etch.scallopDepth', scope);
       const sp = evalBoundValue(b, 'etch.scallopPitch', scope);
+      const onw = evalBoundValue(b, 'etch.oxideNotchWidth', scope);
+      const onh = evalBoundValue(b, 'etch.oxideNotchHeight', scope);
       const clampedD = d !== null ? Math.max(10, Math.round(d)) : undefined;
       updated = {
         ...updated,
@@ -960,6 +962,8 @@ export function resolveFlowParameters(flow: ProcessFlow): ProcessFlow {
           ...(et !== null ? { etchTimeSec: Math.max(1, Math.round(et)) } : {}),
           ...(sd !== null ? { scallopDepth: Math.max(5, Math.round(sd)) } : {}),
           ...(sp !== null ? { scallopPitch: Math.max(20, Math.round(sp)) } : {}),
+          ...(onw !== null ? { oxideNotchWidth: Math.max(10, Math.round(onw)) } : {}),
+          ...(onh !== null ? { oxideNotchHeight: Math.max(10, Math.round(onh)) } : {}),
         },
       };
     } else if (step.type === 'cmp' && step.cmp) {
@@ -1071,6 +1075,8 @@ export function resolveFlowParameters(flow: ProcessFlow): ProcessFlow {
           const et = evalBoundValue(vb, 'etch.etchTimeSec', scope);
           const sd = evalBoundValue(vb, 'etch.scallopDepth', scope);
           const sp = evalBoundValue(vb, 'etch.scallopPitch', scope);
+          const onw = evalBoundValue(vb, 'etch.oxideNotchWidth', scope);
+          const onh = evalBoundValue(vb, 'etch.oxideNotchHeight', scope);
           const clampedD = d !== null ? Math.max(10, Math.round(d)) : undefined;
           nextV = {
             ...nextV,
@@ -1082,6 +1088,8 @@ export function resolveFlowParameters(flow: ProcessFlow): ProcessFlow {
               ...(et !== null ? { etchTimeSec: Math.max(1, Math.round(et)) } : {}),
               ...(sd !== null ? { scallopDepth: Math.max(5, Math.round(sd)) } : {}),
               ...(sp !== null ? { scallopPitch: Math.max(20, Math.round(sp)) } : {}),
+              ...(onw !== null ? { oxideNotchWidth: Math.max(10, Math.round(onw)) } : {}),
+              ...(onh !== null ? { oxideNotchHeight: Math.max(10, Math.round(onh)) } : {}),
             },
           };
         } else if (v.type === 'cmp' && v.cmp) {

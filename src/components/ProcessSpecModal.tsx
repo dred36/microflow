@@ -1075,7 +1075,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
         </td>
 
         {/* LSL */}
-        <td className="px-2 py-2.5 w-[96px]">
+        <td className="px-2 py-2.5 min-w-[116px]">
           <input
             type="number"
             step="any"
@@ -1088,7 +1088,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
               }
             }}
             placeholder="None"
-            className={`w-full px-2 py-1 rounded-md bg-slate-950 border font-mono text-xs text-right tabular-nums focus:outline-none ${
+            className={`w-full min-w-[98px] px-2.5 py-1.5 rounded-md bg-slate-950 border font-mono text-[13px] text-right tabular-nums focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
               diag.hasConflict
                 ? 'border-rose-500/70 text-rose-200 focus:border-rose-400'
                 : 'border-slate-700/80 text-slate-100 focus:border-teal-400'
@@ -1100,7 +1100,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
         </td>
 
         {/* Target */}
-        <td className="px-2 py-2.5 w-[100px]">
+        <td className="px-2 py-2.5 min-w-[120px]">
           <input
             type="number"
             step="any"
@@ -1113,7 +1113,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
               }
             }}
             placeholder="None"
-            className={`w-full px-2 py-1 rounded-md bg-slate-950 border font-mono text-xs font-semibold text-right tabular-nums focus:outline-none ${
+            className={`w-full min-w-[102px] px-2.5 py-1.5 rounded-md bg-slate-950 border font-mono text-[13px] font-semibold text-right tabular-nums focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
               diag.hasConflict
                 ? 'border-rose-500/70 text-rose-200 focus:border-rose-400'
                 : 'border-teal-500/45 text-teal-200 focus:border-teal-400'
@@ -1125,7 +1125,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
         </td>
 
         {/* USL */}
-        <td className="px-2 py-2.5 w-[96px]">
+        <td className="px-2 py-2.5 min-w-[116px]">
           <input
             type="number"
             step="any"
@@ -1138,7 +1138,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
               }
             }}
             placeholder="None"
-            className={`w-full px-2 py-1 rounded-md bg-slate-950 border font-mono text-xs text-right tabular-nums focus:outline-none ${
+            className={`w-full min-w-[98px] px-2.5 py-1.5 rounded-md bg-slate-950 border font-mono text-[13px] text-right tabular-nums focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
               diag.hasConflict
                 ? 'border-rose-500/70 text-rose-200 focus:border-rose-400'
                 : 'border-slate-700/80 text-slate-100 focus:border-teal-400'
@@ -1150,15 +1150,15 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
         </td>
 
         {/* Unit */}
-        <td className="px-2 py-2.5 w-[96px]">
+        <td className="px-2 py-2.5 min-w-[110px]">
           {isCustomUnitMode ? (
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1 min-w-[96px]">
               <input
                 type="text"
                 value={spec.unit}
                 onChange={(e) => handleUpdateSpec(spec.id, { unit: e.target.value })}
                 placeholder="unit"
-                className="w-full px-1.5 py-1 rounded-md bg-slate-950 border border-slate-700 font-mono text-xs text-slate-100 focus:outline-none focus:border-teal-400"
+                className="w-full min-w-[68px] px-2 py-1.5 rounded-md bg-slate-950 border border-slate-700 font-mono text-xs text-slate-100 focus:outline-none focus:border-teal-400"
               />
               <button
                 type="button"
@@ -1168,7 +1168,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
                     handleUpdateSpec(spec.id, { unit: 'nm' });
                   }
                 }}
-                className="p-1 rounded bg-slate-800 text-slate-400 hover:text-white text-[10px]"
+                className="p-1 rounded bg-slate-800 text-slate-400 hover:text-white text-[10px] shrink-0"
                 title="Switch back to unit presets"
               >
                 ×
@@ -1184,7 +1184,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
                   handleUpdateSpec(spec.id, { unit: e.target.value });
                 }
               }}
-              className="w-full px-1.5 py-1 rounded-md bg-slate-950 border border-slate-700/80 font-mono text-xs text-slate-200 focus:outline-none focus:border-teal-400"
+              className="w-full min-w-[96px] px-2 py-1.5 rounded-md bg-slate-950 border border-slate-700/80 font-mono text-xs text-slate-100 focus:outline-none focus:border-teal-400"
             >
               {SPEC_UNITS.map((u) => (
                 <option key={u} value={u}>
@@ -1296,7 +1296,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-100">
-      <div className="w-full max-w-6xl h-[90vh] flex flex-col rounded-2xl bg-slate-900 border border-slate-700/90 shadow-2xl overflow-hidden text-slate-200">
+      <div className="w-full max-w-[90rem] h-[90vh] flex flex-col rounded-2xl bg-slate-900 border border-slate-700/90 shadow-2xl overflow-hidden text-slate-200">
         {/* Top Modal Header */}
         <div className="px-4 sm:px-5 py-3 bg-slate-950/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -1581,17 +1581,17 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
               </button>
             </div>
           ) : (
-            <table className="w-full border-collapse text-left">
+            <table className="w-full min-w-[1180px] border-collapse text-left">
               <thead className="sticky top-0 z-10 bg-slate-900/95 backdrop-blur-sm border-b border-slate-800 text-[10.5px] font-mono uppercase tracking-wider text-slate-400">
                 <tr>
                   <th className="px-2.5 py-2 w-16"># / On</th>
                   <th className="px-2.5 py-2">Specification / Metrology / Notes</th>
                   <th className="px-2.5 py-2">Category</th>
                   <th className="px-2.5 py-2">Linked Step</th>
-                  <th className="px-2 py-2 text-right">LSL</th>
-                  <th className="px-2 py-2 text-right text-teal-300">Target</th>
-                  <th className="px-2 py-2 text-right">USL</th>
-                  <th className="px-2 py-2">Unit</th>
+                  <th className="px-2 py-2 text-right min-w-[116px]">LSL</th>
+                  <th className="px-2 py-2 text-right text-teal-300 min-w-[120px]">Target</th>
+                  <th className="px-2 py-2 text-right min-w-[116px]">USL</th>
+                  <th className="px-2 py-2 min-w-[110px]">Unit</th>
                   <th className="px-2.5 py-2">Spec Window</th>
                   <th className="px-2 py-2 text-right">Actions</th>
                 </tr>
