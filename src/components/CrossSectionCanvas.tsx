@@ -37,6 +37,7 @@ import {
 } from '../lib/piecewiseZScale';
 import { PiecewiseZPopover, CustomZCanvasTool, BufferedNumberInput } from './PiecewiseZPopover';
 import { copySvgElementToClipboard } from '../lib/batchExportUtils';
+import { isLightHexColor } from '../lib/appSettings';
 import {
   ZoomIn,
   ZoomOut,
@@ -174,6 +175,17 @@ interface CrossSectionCanvasProps {
   onClearReleaseRegions?: () => void;
   onOpenBatchExport?: () => void;
   onOpenHelp?: () => void;
+  canvasBgColor?: string;
+  displayPreferences?: {
+    renderMode: 'hatch' | 'solid';
+    showOutlines: boolean;
+    showAxesAndLabels: boolean;
+    showMaskOverlay: boolean;
+    showAlignmentOverlay: boolean;
+    showLegend: boolean;
+    caliperSnap: boolean;
+    caliperAngleSnap: boolean;
+  };
 }
 
 export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
@@ -232,7 +244,17 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   onClearReleaseRegions,
   onOpenBatchExport,
   onOpenHelp,
+  canvasBgColor = '#060a12',
+  displayPreferences,
 }) => {
+  const isLightCanvas = isLightHexColor(canvasBgColor);
+  const canvasGridStroke = isLightCanvas ? '#475569' : '#94a3b8';
+  const canvasAxisLineStroke = isLightCanvas ? '#475569' : '#64748b';
+  const canvasAxisTextFill = isLightCanvas ? '#334155' : '#94a3b8';
+  const canvasMarkerIdleFill = isLightCanvas ? '#475569' : '#64748b';
+  const canvasScaleStroke = isLightCanvas ? '#0f172a' : '#e2e8f0';
+  const canvasScaleHalo = isLightCanvas ? '#ffffff' : '#020617';
+  const canvasScaleTextFill = isLightCanvas ? '#0f172a' : '#f1f5f9';
   const containerRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -347,8 +369,12 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
 
   // Measurement caliper tool
   const [measureMode, setMeasureMode] = useState<boolean>(false);
-  const [caliperSnap, setCaliperSnap] = useState<boolean>(true);
-  const [caliperAngleSnap, setCaliperAngleSnap] = useState<boolean>(true);
+  const [caliperSnap, setCaliperSnap] = useState<boolean>(
+    displayPreferences?.caliperSnap ?? true
+  );
+  const [caliperAngleSnap, setCaliperAngleSnap] = useState<boolean>(
+    displayPreferences?.caliperAngleSnap ?? true
+  );
   const [autoPinMeasures, setAutoPinMeasures] = useState<boolean>(false);
   const [shiftKeyDown, setShiftKeyDown] = useState<boolean>(false);
   const [ctrlKeyDown, setCtrlKeyDown] = useState<boolean>(false);
@@ -373,12 +399,55 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   const [hoverSvgPos, setHoverSvgPos] = useState<{ x: number; y: number } | null>(null);
 
   // Display toggles
-  const [showOutlines, setShowOutlines] = useState<boolean>(true);
-  const [showAxesAndLabels, setShowAxesAndLabels] = useState<boolean>(true);
-  const [showMaskOverlay, setShowMaskOverlay] = useState<boolean>(true);
-  const [showAlignmentOverlay, setShowAlignmentOverlay] = useState<boolean>(true);
-  const [renderMode, setRenderMode] = useState<'hatch' | 'solid'>('hatch');
-  const [showLegend, setShowLegend] = useState<boolean>(true);
+  const [showOutlines, setShowOutlines] = useState<boolean>(
+    displayPreferences?.showOutlines ?? true
+  );
+  const [showAxesAndLabels, setShowAxesAndLabels] = useState<boolean>(
+    displayPreferences?.showAxesAndLabels ?? true
+  );
+  const [showMaskOverlay, setShowMaskOverlay] = useState<boolean>(
+    displayPreferences?.showMaskOverlay ?? true
+  );
+  const [showAlignmentOverlay, setShowAlignmentOverlay] = useState<boolean>(
+    displayPreferences?.showAlignmentOverlay ?? true
+  );
+  const [renderMode, setRenderMode] = useState<'hatch' | 'solid'>(
+    displayPreferences?.renderMode ?? 'hatch'
+  );
+  const [showLegend, setShowLegend] = useState<boolean>(
+    displayPreferences?.showLegend ?? true
+  );
+
+  const prevDisplayPrefsRef = useRef(displayPreferences);
+  useEffect(() => {
+    if (!displayPreferences) return;
+    const prev = prevDisplayPrefsRef.current;
+    if (prev?.renderMode !== displayPreferences.renderMode) {
+      setRenderMode(displayPreferences.renderMode);
+    }
+    if (prev?.showOutlines !== displayPreferences.showOutlines) {
+      setShowOutlines(displayPreferences.showOutlines);
+    }
+    if (prev?.showAxesAndLabels !== displayPreferences.showAxesAndLabels) {
+      setShowAxesAndLabels(displayPreferences.showAxesAndLabels);
+    }
+    if (prev?.showMaskOverlay !== displayPreferences.showMaskOverlay) {
+      setShowMaskOverlay(displayPreferences.showMaskOverlay);
+    }
+    if (prev?.showAlignmentOverlay !== displayPreferences.showAlignmentOverlay) {
+      setShowAlignmentOverlay(displayPreferences.showAlignmentOverlay);
+    }
+    if (prev?.showLegend !== displayPreferences.showLegend) {
+      setShowLegend(displayPreferences.showLegend);
+    }
+    if (prev?.caliperSnap !== displayPreferences.caliperSnap) {
+      setCaliperSnap(displayPreferences.caliperSnap);
+    }
+    if (prev?.caliperAngleSnap !== displayPreferences.caliperAngleSnap) {
+      setCaliperAngleSnap(displayPreferences.caliperAngleSnap);
+    }
+    prevDisplayPrefsRef.current = displayPreferences;
+  }, [displayPreferences]);
   const [showNotes, setShowNotes] = useState<boolean>(true);
   const [notesMinimized, setNotesMinimized] = useState<boolean>(false);
   const [insetExpanded, setInsetExpanded] = useState<boolean>(false);
@@ -2330,8 +2399,14 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   const handleExportSingleSvg = () => {
     const svgEl = svgRef.current || containerRef.current?.querySelector('svg');
     if (!svgEl) return;
+    const clone = svgEl.cloneNode(true) as SVGSVGElement;
+    const bgRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    bgRect.setAttribute('width', '100%');
+    bgRect.setAttribute('height', '100%');
+    bgRect.setAttribute('fill', canvasBgColor);
+    clone.insertBefore(bgRect, clone.firstChild);
     const serializer = new XMLSerializer();
-    const svgString = serializer.serializeToString(svgEl);
+    const svgString = serializer.serializeToString(clone);
     const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -2345,7 +2420,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   const handleCopyCanvasToClipboard = () => {
     const svgEl = svgRef.current || containerRef.current?.querySelector('svg');
     if (!svgEl) return;
-    copySvgElementToClipboard(svgEl as SVGSVGElement, svgWidth, svgHeight, '#060a12')
+    copySvgElementToClipboard(svgEl as SVGSVGElement, svgWidth, svgHeight, canvasBgColor)
       .then((kind) => {
         setCanvasCopied(kind);
         if (canvasCopyTimerRef.current !== null) {
@@ -2946,7 +3021,8 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       <div
         ref={containerRef}
         onWheel={handleWheel}
-        className={`relative flex-1 min-h-0 min-w-0 overflow-hidden bg-[#060a12] touch-none ${
+        style={{ backgroundColor: canvasBgColor }}
+        className={`relative flex-1 min-h-0 min-w-0 overflow-hidden touch-none ${
           regionZoomMode
             ? ctrlKeyDown
               ? 'cursor-zoom-out'
@@ -3005,7 +3081,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                       y1={toScreen(0, rawMaxY).y - 40}
                       x2={pt.x}
                       y2={datumY + 25}
-                      stroke="#94a3b8"
+                      stroke={canvasGridStroke}
                       strokeWidth="1"
                       strokeDasharray="3 3"
                     />
@@ -3248,7 +3324,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                         y1={datumY}
                         x2={effectivePaddingX + effectiveContentWidth}
                         y2={datumY}
-                        stroke="#64748b"
+                        stroke={canvasAxisLineStroke}
                         strokeWidth="1.5"
                       />
 
@@ -3259,11 +3335,11 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                         const pt = toScreen(xNm, 0);
                         return (
                           <g key={`xtick_${i}`} transform={`translate(${pt.x}, ${datumY})`}>
-                            <line y1="0" y2="6" stroke="#64748b" strokeWidth="1" />
+                            <line y1="0" y2="6" stroke={canvasAxisLineStroke} strokeWidth="1" />
                             <text
                               y="18"
                               textAnchor="middle"
-                              fill="#94a3b8"
+                              fill={canvasAxisTextFill}
                               fontSize="9.5"
                               fontFamily="JetBrains Mono, monospace"
                             >
@@ -3279,10 +3355,10 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                         y={toScreen(0, boundMaxY).y - 10}
                         fill={
                           activeStepSide === 'front' || !activeStepSide
-                            ? '#38bdf8'
+                            ? isLightCanvas ? '#0284c7' : '#38bdf8'
                             : activeStepSide === 'both'
-                            ? '#34d399'
-                            : '#64748b'
+                            ? isLightCanvas ? '#059669' : '#34d399'
+                            : canvasMarkerIdleFill
                         }
                         fontSize="9.5"
                         fontWeight="600"
@@ -3295,10 +3371,10 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                         y={datumY + 34}
                         fill={
                           activeStepSide === 'back'
-                            ? '#fbbf24'
+                            ? isLightCanvas ? '#d97706' : '#fbbf24'
                             : activeStepSide === 'both'
-                            ? '#34d399'
-                            : '#64748b'
+                            ? isLightCanvas ? '#059669' : '#34d399'
+                            : canvasMarkerIdleFill
                         }
                         fontSize="9.5"
                         fontWeight="600"
@@ -4885,7 +4961,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                       y1="0"
                       x2={barPixels}
                       y2="0"
-                      stroke="#020617"
+                      stroke={canvasScaleHalo}
                       strokeWidth="5"
                       strokeLinecap="round"
                       opacity="0.7"
@@ -4895,23 +4971,23 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                       y1="0"
                       x2={barPixels}
                       y2="0"
-                      stroke="#e2e8f0"
+                      stroke={canvasScaleStroke}
                       strokeWidth="2.5"
                     />
-                    <line x1="0" y1="-4.5" x2="0" y2="4.5" stroke="#e2e8f0" strokeWidth="2" />
+                    <line x1="0" y1="-4.5" x2="0" y2="4.5" stroke={canvasScaleStroke} strokeWidth="2" />
                     <line
                       x1={barPixels}
                       y1="-4.5"
                       x2={barPixels}
                       y2="4.5"
-                      stroke="#e2e8f0"
+                      stroke={canvasScaleStroke}
                       strokeWidth="2"
                     />
                     <text
                       x={labelX}
                       y="-7"
-                      fill="#f1f5f9"
-                      stroke="#020617"
+                      fill={canvasScaleTextFill}
+                      stroke={canvasScaleHalo}
                       strokeWidth="3"
                       paintOrder="stroke"
                       fontSize="10.5"
@@ -5776,7 +5852,8 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                   onPointerDown={startInsetDrag}
                   onDoubleClick={() => setInsetPos(null)}
                   title="Drag to move inset (double-click to reset position)"
-                  className={`relative w-full bg-[#060a12] select-none touch-none ${
+                  style={{ backgroundColor: canvasBgColor }}
+                  className={`relative w-full select-none touch-none ${
                     insetDrag ? 'cursor-grabbing' : 'cursor-grab'
                   } ${
                     insetExpanded ? 'h-44 sm:h-52' : 'h-28 sm:h-36'

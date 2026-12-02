@@ -1,10 +1,15 @@
 @import "tailwindcss";
 
 @layer base {
+  :root {
+    --mf-app-bg: #030712;
+    --mf-canvas-bg: #060a12;
+  }
+
   body {
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-    color: #0f172a;
-    background-color: #f8fafc;
+    color: #f1f5f9;
+    background-color: var(--mf-app-bg);
     overflow: hidden;
   }
 

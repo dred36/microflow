@@ -20,11 +20,14 @@ import {
 } from '../lib/waferEdgeSimulator';
 import { getMaterialById } from '../lib/materials';
 import { ThicknessUnit, formatThickness } from '../lib/units';
+import { isLightHexColor } from '../lib/appSettings';
 import { SvgPatterns } from './SvgPatterns';
 import {
   X,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
+  ChevronDown,
   Play,
   Pause,
   Shield,
@@ -38,12 +41,14 @@ import {
   ArrowLeftRight,
   ListOrdered,
   ArrowUpRight,
+  Layers,
 } from 'lucide-react';
 
 interface WaferEdgeModalProps {
   flow: ProcessFlow;
   activeStepIndex: number;
   thicknessUnit: ThicknessUnit;
+  canvasBgColor?: string;
   onUpdateFlow: (updated: ProcessFlow) => void;
   onUpdateStepAtIndex: (stepIndex: number, updatedStep: ProcessStep) => void;
   onSelectStepIndex: (stepIndex: number) => void;
@@ -225,12 +230,14 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
   flow,
   activeStepIndex,
   thicknessUnit,
+  canvasBgColor = '#050b18',
   onUpdateFlow,
   onUpdateStepAtIndex,
   onSelectStepIndex,
   onJumpToProcessStep,
   onClose,
 }) => {
+  const isLightCanvas = isLightHexColor(canvasBgColor);
   const edgeConfig = useMemo(() => resolveWaferEdgeConfig(flow), [flow]);
 
   const simResult = useMemo(
@@ -253,6 +260,10 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
   const [focusView, setFocusView] = useState<
     'full-bevel' | 'top-shoulder' | 'bottom-shoulder'
   >('full-bevel');
+  const [svgZoom, setSvgZoom] = useState<1 | 2 | 3>(1);
+  const [svgRegion, setSvgRegion] = useState<'bevel' | 'shoulder' | 'field'>('bevel');
+  const [mobileTab, setMobileTab] = useState<'view' | 'timeline' | 'geometry'>('view');
+  const [mobileMetricsOpen, setMobileMetricsOpen] = useState<boolean>(false);
   const [showEbrOverlay, setShowEbrOverlay] = useState<boolean>(true);
   const [showRingOverlay, setShowRingOverlay] = useState<boolean>(true);
   const [hoverColIdx, setHoverColIdx] = useState<number | null>(null);
@@ -261,6 +272,7 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
     String(+simResult.nominalWaferThicknessUm.toFixed(1))
   );
   const svgRef = useRef<SVGSVGElement>(null);
+  const pointerScrubbingRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (!isThicknessFocused) {
@@ -468,19 +480,68 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
     return ticks;
   }, [spanMm]);
 
-  const handleSvgMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
+  // Active zoomed viewBox for magnifying bevel shoulder on phones or detailed inspection
+  const activeViewBox = useMemo(() => {
+    if (svgZoom === 1) {
+      return { x: 0, y: 0, w: SVG_W, h: SVG_H };
+    }
+    const vbW = SVG_W / svgZoom;
+    const vbH = SVG_H / svgZoom;
+    const maxVx = SVG_W - vbW;
+    const vx =
+      svgRegion === 'bevel'
+        ? maxVx
+        : svgRegion === 'shoulder'
+        ? maxVx * 0.52
+        : 0;
+    const vy =
+      focusView === 'top-shoulder'
+        ? 0
+        : focusView === 'bottom-shoulder'
+        ? SVG_H - vbH
+        : (SVG_H - vbH) / 2;
+    return { x: vx, y: vy, w: vbW, h: vbH };
+  }, [svgZoom, svgRegion, focusView]);
+
+  const updateProbeFromClientX = (clientX: number) => {
     if (!svgRef.current || cols.length === 0) return;
     const rect = svgRef.current.getBoundingClientRect();
-    const scaleX = SVG_W / Math.max(1, rect.width);
-    const svgX = (e.clientX - rect.left) * scaleX;
+    const scaleX = activeViewBox.w / Math.max(1, rect.width);
+    const svgX = activeViewBox.x + (clientX - rect.left) * scaleX;
     const xMm = ((svgX - PAD_L) / plotW) * spanMm;
-    if (xMm < -0.15 || xMm > spanMm + 0.15) {
-      setHoverColIdx(null);
+    if (xMm < -0.2 || xMm > spanMm + 0.2) {
       return;
     }
     const clampedX = Math.max(0, Math.min(spanMm, xMm));
     const idx = Math.round((clampedX / spanMm) * (cols.length - 1));
     setHoverColIdx(Math.max(0, Math.min(cols.length - 1, idx)));
+  };
+
+  const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    pointerScrubbingRef.current = true;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if unsupported
+    }
+    updateProbeFromClientX(e.clientX);
+  };
+
+  const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.pointerType === 'mouse' || pointerScrubbingRef.current) {
+      updateProbeFromClientX(e.clientX);
+    }
+  };
+
+  const handleSvgPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    pointerScrubbingRef.current = false;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
   };
 
   const hoveredCol = hoverColIdx !== null ? cols[hoverColIdx] : null;
@@ -548,42 +609,46 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-[96vw] max-w-[1440px] h-[92vh] bg-slate-900 border border-slate-700/90 rounded-xl shadow-2xl flex flex-col overflow-hidden text-slate-100">
+      <div className="w-full h-dvh sm:w-[96vw] sm:max-w-[1440px] sm:h-[92vh] bg-slate-900 border-0 sm:border sm:border-slate-700/90 sm:rounded-xl shadow-2xl flex flex-col overflow-hidden text-slate-100">
         {/* Top Modal Header */}
-        <div className="shrink-0 px-4 py-2.5 bg-slate-950/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="shrink-0 px-3 sm:px-4 py-2 sm:py-2.5 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-500/40 flex items-center justify-center shrink-0">
               <Shield className="w-4 h-4 text-cyan-400" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-sm font-semibold text-white tracking-tight">
+                <h2 className="text-xs sm:text-sm font-semibold text-white tracking-tight truncate">
                   Wafer Edge Condition Simulator
                 </h2>
-                <span className="text-slate-600">·</span>
-                <span className="text-xs font-mono text-slate-400 tabular-nums">
+                <span className="hidden sm:inline text-slate-600">·</span>
+                <span className="hidden sm:inline text-xs font-mono text-slate-400 tabular-nums">
                   {simResult.config.diameterMm} mm {simResult.config.bevelProfile} bevel ·{' '}
                   {+simResult.nominalWaferThicknessUm.toFixed(1)} µm thick ·{' '}
                   {spanMm.toFixed(1)} mm perimeter
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400 truncate">
+              <p className="text-[10.5px] sm:text-[11px] text-slate-400 truncate sm:hidden font-mono tabular-nums">
+                {simResult.config.diameterMm} mm · {+simResult.nominalWaferThicknessUm.toFixed(1)} µm ·{' '}
+                {activeSnapshot.stepNumber === 0 ? 'Substrate' : `Step ${activeSnapshot.stepNumber}/${simResult.snapshots.length - 1}`}
+              </p>
+              <p className="hidden sm:block text-[11px] text-slate-400 truncate">
                 Simulates spin-coat edge beads, EBR solvent cuts, clamp/focus edge rings, thermal bevel oxidation &amp; exclusion mismatches across {flow.steps.filter((s) => s.enabled).length} process steps
               </p>
             </div>
           </div>
 
-          {/* Quick Access to Process Steps, Step Scrubber & Close */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Quick Access to Process Steps, Desktop Step Scrubber & Close */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => handleJumpToProcessSteps(activeSnapshot.stepIndex)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-cyan-500/50 text-cyan-300 hover:text-cyan-200 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors"
+              className="min-h-[36px] flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-cyan-500/50 text-cyan-300 hover:text-cyan-200 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors"
               title={
                 activeSnapshot.stepIndex >= 0
                   ? `Jump to Step ${activeSnapshot.stepNumber} in Process Steps Editor`
@@ -591,15 +656,16 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
               }
             >
               <ListOrdered className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              <span>
+              <span className="hidden sm:inline">
                 {activeSnapshot.stepIndex >= 0
                   ? `Edit Step ${activeSnapshot.stepNumber}`
                   : 'Process Steps'}
               </span>
+              <span className="sm:hidden">Edit</span>
               <ArrowUpRight className="w-3 h-3 shrink-0" />
             </button>
 
-            <div className="flex items-center bg-slate-900 border border-slate-700 rounded-lg p-0.5">
+            <div className="hidden lg:flex items-center bg-slate-900 border border-slate-700 rounded-lg p-0.5">
               <button
                 type="button"
                 onClick={() => {
@@ -654,20 +720,31 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition-colors"
+              className="min-h-[36px] min-w-[36px] flex items-center justify-center p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition-colors"
               title="Close (Esc)"
+              aria-label="Close Wafer Edge Simulator"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        {/* Main Asymmetric Split Console */}
+        {/* Main Asymmetric Split Console (Desktop Split / Mobile Tabbed) */}
         <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
           {/* Left Console: Wafer Edge Parameters & Interactive Step Timeline */}
-          <aside className="w-full lg:w-[355px] shrink-0 border-b lg:border-b-0 lg:border-r border-slate-800 bg-slate-900/70 flex flex-col min-h-0 max-h-[38vh] lg:max-h-none">
+          <aside
+            className={`${
+              mobileTab === 'view' ? 'hidden lg:flex' : 'flex flex-1 lg:flex-initial'
+            } w-full lg:w-[355px] shrink-0 lg:border-r border-slate-800 bg-slate-900/70 flex-col min-h-0`}
+          >
             {/* Wafer Geometry Config */}
-            <div className="p-3 border-b border-slate-800 space-y-2.5 shrink-0">
+            <div
+              className={`${
+                mobileTab === 'geometry'
+                  ? 'flex-1 overflow-y-auto block'
+                  : 'hidden lg:block'
+              } p-3 border-b border-slate-800 space-y-2.5 shrink-0`}
+            >
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
                   <SlidersHorizontal className="w-3.5 h-3.5 text-cyan-400" />
@@ -942,8 +1019,14 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
               </div>
             </div>
 
-            {/* Process Steps & Inline EBR / Edge Ring Editor */}
-            <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5 min-h-0">
+            {/* Process Steps & Inline EBR / Edge Ring / CMP Editor */}
+            <div
+              className={`${
+                mobileTab === 'timeline'
+                  ? 'flex-1 overflow-y-auto block'
+                  : 'hidden lg:block lg:flex-1 lg:overflow-y-auto'
+              } p-2.5 space-y-1.5 min-h-0`}
+            >
               <div className="px-1 pb-1 flex items-center justify-between gap-2 text-[10.5px]">
                 <span className="font-semibold uppercase tracking-wider text-slate-400">
                   Process Edge Timeline
@@ -973,6 +1056,7 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                   snap.stepIndex >= 0 ? flow.steps[snap.stepIndex] : undefined;
                 const isLitho = flowStep?.type === 'lithography';
                 const isEtch = flowStep?.type === 'etch';
+                const isCmp = flowStep?.type === 'cmp';
                 const isPvdDep =
                   flowStep?.type === 'deposition' &&
                   (flowStep.deposition?.method === 'Sputter' ||
@@ -1089,6 +1173,38 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                                       ? 'Seed: Metals'
                                       : 'Seed: Metals/Si'
                                     : 'Blanket Plating'}
+                                </span>
+                              </>
+                            )}
+                            {isCmp && (
+                              <>
+                                <span className="text-slate-600">·</span>
+                                <span className="text-slate-400">
+                                  {flowStep.side === 'both'
+                                    ? 'Both'
+                                    : flowStep.side === 'back'
+                                    ? 'Back'
+                                    : 'Front'}
+                                </span>
+                                <span className="text-slate-600">·</span>
+                                <span className="text-indigo-300">
+                                  {flowStep.cmp?.operation === 'grind' ? 'Grind' : 'Polish'}{' '}
+                                  {flowStep.cmp?.mode === 'target-height'
+                                    ? `→ ${formatThickness(
+                                        flowStep.cmp.targetHeight ?? 3000,
+                                        thicknessUnit
+                                      )}`
+                                    : flowStep.cmp?.mode === 'stop-on-layer'
+                                    ? `Stop: ${
+                                        getMaterialById(
+                                          flow.materials,
+                                          flowStep.cmp.stopMaterialId || ''
+                                        ).formula || 'Layer'
+                                      }`
+                                    : `-${formatThickness(
+                                        flowStep.cmp?.depth ?? flowStep.thickness ?? 300,
+                                        thicknessUnit
+                                      )}`}
                                 </span>
                               </>
                             )}
@@ -1451,6 +1567,124 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                         )}
                       </div>
                     )}
+
+                    {/* Quick Inline CMP / Grinding Controls */}
+                    {isSelected && isCmp && flowStep && (() => {
+                      const cmpCfg = flowStep.cmp || {
+                        mode: 'polish-depth' as const,
+                        depth: flowStep.thickness ?? 300,
+                        operation: 'polish' as const,
+                      };
+                      const cmpMode = cmpCfg.mode ?? 'polish-depth';
+                      const cmpOp = cmpCfg.operation ?? 'polish';
+                      const cmpDepthNm = cmpCfg.depth ?? flowStep.thickness ?? 300;
+                      const cmpTargetNm = cmpCfg.targetHeight ?? 3000;
+                      return (
+                        <div className="px-2.5 pb-2.5 pt-1.5 border-t border-slate-700/70 space-y-2 bg-slate-900/50 rounded-b-lg">
+                          <div className="grid grid-cols-2 gap-1.5 text-[10.5px]">
+                            <div>
+                              <label className="block text-[10px] text-slate-400 mb-0.5">
+                                Operation
+                              </label>
+                              <select
+                                value={cmpOp}
+                                onChange={(e) =>
+                                  onUpdateStepAtIndex(snap.stepIndex, {
+                                    ...flowStep,
+                                    cmp: {
+                                      ...cmpCfg,
+                                      operation: e.target.value as 'polish' | 'grind',
+                                    },
+                                  })
+                                }
+                                className="w-full px-1.5 py-1 rounded bg-slate-950 border border-slate-700 text-slate-200 text-[10.5px] focus:outline-none focus:border-indigo-400"
+                              >
+                                <option value="polish">CMP Polish (Slurry)</option>
+                                <option value="grind">Mechanical Grind</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label className="block text-[10px] text-slate-400 mb-0.5">
+                                Removal Mode
+                              </label>
+                              <select
+                                value={cmpMode}
+                                onChange={(e) =>
+                                  onUpdateStepAtIndex(snap.stepIndex, {
+                                    ...flowStep,
+                                    cmp: {
+                                      ...cmpCfg,
+                                      mode: e.target.value as
+                                        | 'polish-depth'
+                                        | 'stop-on-layer'
+                                        | 'target-height',
+                                    },
+                                  })
+                                }
+                                className="w-full px-1.5 py-1 rounded bg-slate-950 border border-slate-700 text-slate-200 text-[10.5px] focus:outline-none focus:border-indigo-400"
+                              >
+                                <option value="polish-depth">Removed Thickness</option>
+                                <option value="stop-on-layer">Stop on Layer</option>
+                                <option value="target-height">Target Z Height</option>
+                              </select>
+                            </div>
+                          </div>
+
+                          {cmpMode === 'polish-depth' && (
+                            <div>
+                              <div className="flex justify-between text-[10px] text-slate-400 mb-0.5">
+                                <span>Removed Thickness (nm)</span>
+                                <span className="font-mono text-indigo-300 tabular-nums">
+                                  {formatThickness(cmpDepthNm, thicknessUnit)}
+                                </span>
+                              </div>
+                              <input
+                                type="number"
+                                min={1}
+                                step="any"
+                                value={cmpDepthNm}
+                                onChange={(e) => {
+                                  const v = parseFloat(e.target.value);
+                                  if (!Number.isFinite(v) || v < 0) return;
+                                  onUpdateStepAtIndex(snap.stepIndex, {
+                                    ...flowStep,
+                                    thickness: v,
+                                    cmp: { ...cmpCfg, depth: v },
+                                  });
+                                }}
+                                className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-100 text-[11px] font-mono tabular-nums focus:outline-none focus:border-indigo-400"
+                              />
+                            </div>
+                          )}
+
+                          {cmpMode === 'target-height' && (
+                            <div>
+                              <div className="flex justify-between text-[10px] text-slate-400 mb-0.5">
+                                <span>Target Z Height (nm)</span>
+                                <span className="font-mono text-indigo-300 tabular-nums">
+                                  {formatThickness(cmpTargetNm, thicknessUnit)}
+                                </span>
+                              </div>
+                              <input
+                                type="number"
+                                min={0}
+                                step="any"
+                                value={cmpTargetNm}
+                                onChange={(e) => {
+                                  const v = parseFloat(e.target.value);
+                                  if (!Number.isFinite(v) || v < 0) return;
+                                  onUpdateStepAtIndex(snap.stepIndex, {
+                                    ...flowStep,
+                                    cmp: { ...cmpCfg, targetHeight: v },
+                                  });
+                                }}
+                                className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-100 text-[11px] font-mono tabular-nums focus:outline-none focus:border-indigo-400"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               })}
@@ -1458,52 +1692,59 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
           </aside>
 
           {/* Right Main Area: Interactive Wafer Bevel Canvas + Diagnostics */}
-          <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#020617]">
+          <div
+            className={`${
+              mobileTab === 'view' ? 'flex' : 'hidden lg:flex'
+            } flex-1 flex-col min-w-0 min-h-0 bg-[#020617]`}
+          >
             {/* Canvas Control Bar */}
-            <div className="shrink-0 px-3 py-2 border-b border-slate-800/90 bg-slate-950/70 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <div className="flex items-center gap-2">
+            <div className="shrink-0 px-2.5 sm:px-3 py-1.5 sm:py-2 border-b border-slate-800/90 bg-slate-950/70 flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 text-[11px]">
+              <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
                 <div className="flex items-center bg-slate-900 border border-slate-800 rounded-md p-0.5">
                   <button
                     type="button"
                     onClick={() => setFocusView('full-bevel')}
-                    className={`px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    className={`min-h-[30px] sm:min-h-0 px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                       focusView === 'full-bevel'
                         ? 'bg-cyan-600 text-white'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                     title="Show entire wafer bevel from top to bottom shoulder"
                   >
-                    Full Bevel
+                    <span className="sm:hidden">Full</span>
+                    <span className="hidden sm:inline">Full Bevel</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setFocusView('top-shoulder')}
-                    className={`px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    className={`min-h-[30px] sm:min-h-0 px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                       focusView === 'top-shoulder'
                         ? 'bg-cyan-600 text-white'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                     title="Zoom in on frontside & top bevel shoulder"
                   >
-                    Top Shoulder
+                    <span className="sm:hidden">Top</span>
+                    <span className="hidden sm:inline">Top Shoulder</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setFocusView('bottom-shoulder')}
-                    className={`px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    className={`min-h-[30px] sm:min-h-0 px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                       focusView === 'bottom-shoulder'
                         ? 'bg-cyan-600 text-white'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                     title="Zoom in on backside & bottom bevel shoulder"
                   >
-                    Bottom Shoulder
+                    <span className="sm:hidden">Bottom</span>
+                    <span className="hidden sm:inline">Bottom Shoulder</span>
                   </button>
                 </div>
 
-                <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-md px-1.5 py-0.5">
-                  <ZoomIn className="w-3 h-3 text-slate-400" />
-                  <span className="text-[10px] text-slate-400">Film Scale:</span>
+                <div className="flex items-center gap-0.5 sm:gap-1 bg-slate-900 border border-slate-800 rounded-md px-1.5 py-0.5">
+                  <ZoomIn className="w-3 h-3 text-slate-400 hidden sm:inline" />
+                  <span className="text-[10px] text-slate-400">Film:</span>
                   {(['auto', 2, 5, 12] as const).map((m) => (
                     <button
                       key={String(m)}
@@ -1518,6 +1759,41 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                       {m === 'auto' ? 'Auto' : `${m}×`}
                     </button>
                   ))}
+                </div>
+
+                {/* Radial Zoom Framing (ideal for mobile screens) */}
+                <div className="flex items-center gap-0.5 bg-slate-900 border border-slate-800 rounded-md px-1.5 py-0.5">
+                  <span className="text-[10px] text-slate-400">Zoom:</span>
+                  {([1, 2, 3] as const).map((z) => (
+                    <button
+                      key={z}
+                      type="button"
+                      onClick={() => setSvgZoom(z)}
+                      className={`px-1.5 py-0.5 rounded font-mono text-[10px] transition-colors ${
+                        svgZoom === z
+                          ? 'bg-slate-700 text-sky-300'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {z}×
+                    </button>
+                  ))}
+                  {svgZoom > 1 && (
+                    <select
+                      value={svgRegion}
+                      onChange={(e) =>
+                        setSvgRegion(
+                          e.target.value as 'bevel' | 'shoulder' | 'field'
+                        )
+                      }
+                      aria-label="Zoom focus zone"
+                      className="ml-0.5 bg-slate-950 border border-slate-700 rounded px-1 py-0.5 text-[10px] font-mono text-slate-200 focus:outline-none"
+                    >
+                      <option value="bevel">Apex</option>
+                      <option value="shoulder">Shoulder</option>
+                      <option value="field">Die Field</option>
+                    </select>
+                  )}
                 </div>
               </div>
 
@@ -1546,13 +1822,24 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
             </div>
 
             {/* SVG Radial Cross-Section Viewport */}
-            <div className="flex-1 relative min-h-[240px] flex items-center justify-center p-2 overflow-hidden">
+            <div
+              style={{ backgroundColor: canvasBgColor }}
+              className="flex-1 relative min-h-[210px] flex items-center justify-center p-1 sm:p-2 overflow-hidden touch-none"
+            >
               <svg
                 ref={svgRef}
-                viewBox={`0 0 ${SVG_W} ${SVG_H}`}
-                className="w-full h-full max-h-full select-none cursor-crosshair"
-                onMouseMove={handleSvgMouseMove}
-                onMouseLeave={() => setHoverColIdx(null)}
+                viewBox={`${activeViewBox.x} ${activeViewBox.y} ${activeViewBox.w} ${activeViewBox.h}`}
+                className="w-full h-full max-h-full select-none cursor-crosshair touch-none"
+                style={{ touchAction: 'none' }}
+                onPointerDown={handleSvgPointerDown}
+                onPointerMove={handleSvgPointerMove}
+                onPointerUp={handleSvgPointerUp}
+                onPointerCancel={handleSvgPointerUp}
+                onPointerLeave={(e) => {
+                  if (e.pointerType === 'mouse' && !pointerScrubbingRef.current) {
+                    setHoverColIdx(null);
+                  }
+                }}
               >
                 <SvgPatterns materials={flow.materials} idPrefix="edge_" />
                 <defs>
@@ -1572,8 +1859,8 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                   y={PAD_T}
                   width={plotW + PAD_R - 14}
                   height={plotH}
-                  fill="#050b18"
-                  stroke="#1e293b"
+                  fill={canvasBgColor}
+                  stroke={isLightCanvas ? '#cbd5e1' : '#1e293b'}
                   strokeWidth="1"
                 />
 
@@ -1586,7 +1873,15 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                         y1={PAD_T}
                         x2={gx}
                         y2={PAD_T + plotH}
-                        stroke={dMm === 0 ? '#475569' : '#0f172a'}
+                        stroke={
+                          dMm === 0
+                            ? isLightCanvas
+                              ? '#64748b'
+                              : '#475569'
+                            : isLightCanvas
+                            ? '#e2e8f0'
+                            : '#0f172a'
+                        }
                         strokeWidth={dMm === 0 ? 1.2 : 1}
                         strokeDasharray={dMm === 0 ? '4 3' : undefined}
                       />
@@ -1594,7 +1889,9 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                         x={gx}
                         y={PAD_T + plotH + 16}
                         textAnchor="middle"
-                        className="fill-slate-400 font-mono text-[10px]"
+                        className={`${
+                          isLightCanvas ? 'fill-slate-700' : 'fill-slate-400'
+                        } font-mono text-[10px]`}
                       >
                         {dMm.toFixed(0)} mm
                       </text>
@@ -1606,7 +1903,9 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                   x={PAD_L + plotW / 2}
                   y={SVG_H - 8}
                   textAnchor="middle"
-                  className="fill-slate-500 font-mono text-[10px]"
+                  className={`${
+                    isLightCanvas ? 'fill-slate-600' : 'fill-slate-500'
+                  } font-mono text-[10px]`}
                 >
                   Radial Distance Inward from Wafer Apex (mm) · Interior Die Field ← → Wafer Bevel Apex
                 </text>
@@ -1621,7 +1920,7 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                         y1={PAD_T}
                         x2={bevelX}
                         y2={PAD_T + plotH}
-                        stroke="#334155"
+                        stroke={isLightCanvas ? '#94a3b8' : '#334155'}
                         strokeWidth="1"
                         strokeDasharray="2 3"
                       />
@@ -1629,7 +1928,9 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                         x={bevelX - 4}
                         y={PAD_T + 14}
                         textAnchor="end"
-                        className="fill-slate-500 font-mono text-[9px]"
+                        className={`${
+                          isLightCanvas ? 'fill-slate-600' : 'fill-slate-500'
+                        } font-mono text-[9px]`}
                       >
                         Bevel ({simResult.config.bevelWidthMm.toFixed(2)} mm) →
                       </text>
@@ -1820,7 +2121,9 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                       <text
                         x={PAD_L + 22}
                         y={mapZ(0) - 5}
-                        className="fill-slate-300 font-mono text-[9.5px]"
+                        className={`${
+                          isLightCanvas ? 'fill-slate-700' : 'fill-slate-300'
+                        } font-mono text-[9.5px]`}
                       >
                         Wafer Core · {baseSubMat.formula} ({+simResult.nominalWaferThicknessUm.toFixed(1)} µm total, vertical scale compressed)
                       </text>
@@ -2024,7 +2327,11 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
 
                 {/* Legend (top-left inside plot) */}
                 <g transform={`translate(${PAD_L + 10}, ${PAD_T + 14})`}>
-                  <text className="fill-slate-300 font-mono text-[10px] font-semibold">
+                  <text
+                    className={`${
+                      isLightCanvas ? 'fill-slate-700' : 'fill-slate-300'
+                    } font-mono text-[10px] font-semibold`}
+                  >
                     Film Scale: {effectiveFilmScale.toFixed(1)}× · Apex = 0.00 mm ·{' '}
                     {focusView === 'bottom-shoulder'
                       ? 'Bottom Shoulder'
@@ -2035,18 +2342,29 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                 </g>
               </svg>
 
-              {/* Floating Hover Telemetry Box */}
+              {/* Floating Hover / Touch-Scrub Telemetry Box */}
               {hoveredCol && (
-                <div className="pointer-events-none absolute top-3 right-3 bg-slate-950/92 border border-slate-700 rounded-lg px-3 py-2 text-[10.5px] font-mono shadow-xl max-w-[260px]">
-                  <div className="flex items-center justify-between gap-3 border-b border-slate-800 pb-1 mb-1">
+                <div className="absolute top-2 right-2 sm:top-3 sm:right-3 bg-slate-950/92 border border-slate-700 rounded-lg px-2.5 sm:px-3 py-1.5 sm:py-2 text-[10px] sm:text-[10.5px] font-mono shadow-xl max-w-[235px] sm:max-w-[265px]">
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-1 mb-1">
                     <span className="text-sky-300 font-semibold tabular-nums">
                       r = {hoveredCol.distFromEdgeMm.toFixed(2)} mm
                     </span>
-                    <span className="text-slate-400">
-                      {hoveredCol.distFromEdgeMm <= simResult.config.bevelWidthMm
-                        ? 'Bevel Slope'
-                        : 'Flat Shoulder'}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-slate-400">
+                        {hoveredCol.distFromEdgeMm <= simResult.config.bevelWidthMm
+                          ? 'Bevel Slope'
+                          : 'Flat Shoulder'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setHoverColIdx(null)}
+                        className="lg:hidden p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800"
+                        title="Clear probe"
+                        aria-label="Clear radial probe"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
                   </div>
                   <div className="space-y-0.5 text-slate-300 tabular-nums">
                     {hoveredCol.frontLayers.length === 0 &&
@@ -2054,7 +2372,10 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                       <div className="text-slate-400">
                         Bare {baseSubMat.formula}
                         {hoveredCol.subEtchedTopNm > 1
-                          ? ` (-${formatThickness(Math.round(hoveredCol.subEtchedTopNm), thicknessUnit)} top)`
+                          ? ` (-${formatThickness(Math.round(hoveredCol.subEtchedTopNm), thicknessUnit)} etch)`
+                          : ''}
+                        {hoveredCol.subCmpRemovedTopNm > 1
+                          ? ` (-${formatThickness(Math.round(hoveredCol.subCmpRemovedTopNm), thicknessUnit)} CMP)`
                           : ''}
                       </div>
                     ) : (
@@ -2082,15 +2403,34 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                           );
                         })
                     )}
-                    {(hoveredCol.backLayers.length > 0 || hoveredCol.subEtchedBotNm > 1) && (
+                    {hoveredCol.subCmpRemovedTopNm > 1 &&
+                      (hoveredCol.frontLayers.length > 0 ||
+                        hoveredCol.upperSubstrateLayers.length > 0) && (
+                        <div className="flex items-center justify-between gap-2 text-[10px] text-indigo-300">
+                          <span>Top Sub CMP</span>
+                          <span>
+                            -{formatThickness(Math.round(hoveredCol.subCmpRemovedTopNm), thicknessUnit)}
+                          </span>
+                        </div>
+                      )}
+                    {(hoveredCol.backLayers.length > 0 ||
+                      hoveredCol.subEtchedBotNm > 1 ||
+                      hoveredCol.subCmpRemovedBotNm > 1) && (
                       <div className="pt-1 mt-1 border-t border-slate-800 space-y-0.5 text-slate-400">
                         <div className="flex items-center justify-between gap-2 text-[10px]">
                           <span>Backside</span>
-                          {hoveredCol.subEtchedBotNm > 1 && (
-                            <span className="text-amber-300">
-                              -{formatThickness(Math.round(hoveredCol.subEtchedBotNm), thicknessUnit)} Si etched
-                            </span>
-                          )}
+                          <span className="flex items-center gap-1.5">
+                            {hoveredCol.subEtchedBotNm > 1 && (
+                              <span className="text-amber-300">
+                                -{formatThickness(Math.round(hoveredCol.subEtchedBotNm), thicknessUnit)} etch
+                              </span>
+                            )}
+                            {hoveredCol.subCmpRemovedBotNm > 1 && (
+                              <span className="text-indigo-300">
+                                -{formatThickness(Math.round(hoveredCol.subCmpRemovedBotNm), thicknessUnit)} CMP
+                              </span>
+                            )}
+                          </span>
                         </div>
                         {hoveredCol.backLayers.length === 0 ? (
                           <div>Bare {baseSubMat.formula}</div>
@@ -2126,8 +2466,96 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
               )}
             </div>
 
-            {/* Bottom Metrics & Edge Diagnostics Tray */}
-            <div className="shrink-0 border-t border-slate-800 bg-slate-950/90 p-3 space-y-2.5">
+            {/* Mobile Step Scrubber Bar (< lg) */}
+            <div className="lg:hidden shrink-0 px-2.5 py-1.5 border-t border-slate-800 bg-slate-950/95 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPlaying(false);
+                  setSnapIndex((i) => Math.max(0, i - 1));
+                }}
+                disabled={clampedSnapIndex <= 0}
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-700 text-slate-200 disabled:opacity-35"
+                aria-label="Previous Step"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (clampedSnapIndex >= simResult.snapshots.length - 1) {
+                    setSnapIndex(0);
+                  }
+                  setIsPlaying((p) => !p);
+                }}
+                className="min-h-[38px] flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 flex items-center justify-center gap-2 text-xs"
+              >
+                {isPlaying ? (
+                  <Pause className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                ) : (
+                  <Play className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                )}
+                <span className="font-mono text-sky-300 shrink-0 tabular-nums">
+                  {activeSnapshot.stepNumber === 0
+                    ? 'Sub'
+                    : `${activeSnapshot.stepNumber}/${simResult.snapshots.length - 1}`}
+                </span>
+                <span className="text-slate-200 font-medium truncate">
+                  {activeSnapshot.title}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPlaying(false);
+                  setSnapIndex((i) =>
+                    Math.min(simResult.snapshots.length - 1, i + 1)
+                  );
+                }}
+                disabled={clampedSnapIndex >= simResult.snapshots.length - 1}
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-700 text-slate-200 disabled:opacity-35"
+                aria-label="Next Step"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Bottom Metrics & Edge Diagnostics Tray (Collapsible on Mobile, Always Open on Desktop) */}
+            <div className="shrink-0 border-t border-slate-800 bg-slate-950/90">
+              {/* Compact Mobile Accordion Toggle (< lg) */}
+              <button
+                type="button"
+                onClick={() => setMobileMetricsOpen((v) => !v)}
+                className="lg:hidden w-full min-h-[40px] px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] hover:bg-slate-900/70 transition-colors"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className={`font-mono font-semibold shrink-0 ${activeMeta.textClass}`}>
+                    {activeMeta.glyph} {activeMeta.label}
+                  </span>
+                  <span className="text-slate-600 shrink-0">·</span>
+                  <span className="font-mono text-slate-300 truncate">
+                    {activeSnapshot.metrics.exposedBevelMetals.length > 0
+                      ? `Metal: ${activeSnapshot.metrics.exposedBevelMetals.join(', ')}`
+                      : activeSnapshot.diagnostics[0]?.title || 'Edge Nominal'}
+                  </span>
+                </div>
+                <span className="flex items-center gap-1 text-cyan-300 font-medium shrink-0">
+                  <span>{mobileMetricsOpen ? 'Hide' : 'Metrics'}</span>
+                  {mobileMetricsOpen ? (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  )}
+                </span>
+              </button>
+
+              <div
+                className={`${
+                  mobileMetricsOpen ? 'block max-h-[36vh] overflow-y-auto' : 'hidden lg:block'
+                } p-3 space-y-2.5`}
+              >
               {/* Tabular Metrics Strip */}
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-[11px] font-mono tabular-nums">
                 <div className="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800">
@@ -2282,9 +2710,50 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                   );
                 })}
               </div>
+              </div>
             </div>
           </div>
         </div>
+
+        {/* Mobile Bottom Tab Switcher (< lg) */}
+        <nav className="lg:hidden shrink-0 grid grid-cols-3 bg-slate-950 border-t border-slate-800 text-[11px] font-medium select-none">
+          <button
+            type="button"
+            onClick={() => setMobileTab('view')}
+            className={`min-h-[44px] flex items-center justify-center gap-1.5 border-r border-slate-800/80 transition-colors ${
+              mobileTab === 'view'
+                ? 'bg-cyan-950/50 text-cyan-300 font-semibold'
+                : 'text-slate-300 active:bg-slate-800'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>Bevel View</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileTab('timeline')}
+            className={`min-h-[44px] flex items-center justify-center gap-1.5 border-r border-slate-800/80 transition-colors ${
+              mobileTab === 'timeline'
+                ? 'bg-cyan-950/50 text-cyan-300 font-semibold'
+                : 'text-slate-300 active:bg-slate-800'
+            }`}
+          >
+            <ListOrdered className="w-3.5 h-3.5" />
+            <span>Timeline ({simResult.snapshots.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileTab('geometry')}
+            className={`min-h-[44px] flex items-center justify-center gap-1.5 transition-colors ${
+              mobileTab === 'geometry'
+                ? 'bg-cyan-950/50 text-cyan-300 font-semibold'
+                : 'text-slate-300 active:bg-slate-800'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>Geometry</span>
+          </button>
+        </nav>
       </div>
     </div>
   );

@@ -42,7 +42,17 @@ import { BatchExportModal } from './components/BatchExportModal';
 import { ExportProcessModal } from './components/ExportProcessModal';
 import { ImportFromFlowModal } from './components/ImportFromFlowModal';
 import { HelpModal, HelpTopicId } from './components/HelpModal';
+import { SettingsModal } from './components/SettingsModal';
 import { FlowImportMode } from './lib/flowImportUtils';
+import {
+  AppSettings,
+  DEFAULT_APP_SETTINGS,
+  loadAppSettings,
+  saveAppSettings,
+  applyAppThemeCssVars,
+  resolveEffectiveAppBg,
+  resolveEffectiveCanvasBg,
+} from './lib/appSettings';
 import { SubstrateEditor } from './components/SubstrateEditor';
 import { resolveFlowParameters } from './lib/variableUtils';
 import { syncActiveVariantSnapshot } from './lib/variantUtils';
@@ -135,35 +145,91 @@ export default function App() {
     return resolveFlowParameters(ensureFlowBlocks(ensureFlowMasks(basePreset)));
   });
 
+  const [appSettings, setAppSettings] = useState<AppSettings>(() => {
+    const loaded = loadAppSettings();
+    applyAppThemeCssVars(loaded);
+    return loaded;
+  });
+
+  useEffect(() => {
+    applyAppThemeCssVars(appSettings);
+    saveAppSettings(appSettings);
+  }, [appSettings]);
+
+  const effectiveAppBg = useMemo(
+    () => resolveEffectiveAppBg(appSettings),
+    [appSettings]
+  );
+  const effectiveCanvasBg = useMemo(
+    () => resolveEffectiveCanvasBg(appSettings),
+    [appSettings]
+  );
+
+  const canvasDisplayPreferences = useMemo(
+    () => ({
+      renderMode: appSettings.defaultRenderMode,
+      showOutlines: appSettings.showOutlines,
+      showAxesAndLabels: appSettings.showAxesAndLabels,
+      showMaskOverlay: appSettings.showMaskOverlay,
+      showAlignmentOverlay: appSettings.showAlignmentOverlay,
+      showLegend: appSettings.showLegend,
+      caliperSnap: appSettings.caliperSnap,
+      caliperAngleSnap: appSettings.caliperAngleSnap,
+    }),
+    [
+      appSettings.defaultRenderMode,
+      appSettings.showOutlines,
+      appSettings.showAxesAndLabels,
+      appSettings.showMaskOverlay,
+      appSettings.showAlignmentOverlay,
+      appSettings.showLegend,
+      appSettings.caliperSnap,
+      appSettings.caliperAngleSnap,
+    ]
+  );
+
   const [activeStepIndex, setActiveStepIndex] = useState<number>(() =>
     flow.steps.length > 0 ? 0 : -1
   );
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
-  const [playSpeed, setPlaySpeed] = useState<number>(1);
-  const [thicknessUnit, setThicknessUnit] = useState<ThicknessUnit>(() => {
-    try {
-      const saved = localStorage.getItem('microflow_thickness_unit');
-      if (saved === 'um' || saved === 'nm') return saved;
-    } catch {
-      // ignore
-    }
-    return 'nm';
-  });
-  const [lockSharedYScale, setLockSharedYScale] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('microflow_lock_shared_y_scale') === 'true';
-    } catch {
-      return false;
-    }
-  });
-  const [zScale, setZScale] = useState<number>(2.0);
-  const [zAspect1to1, setZAspect1to1] = useState<boolean>(false);
+  const [playSpeed, setPlaySpeed] = useState<number>(() => appSettings.defaultPlaySpeed);
+  const [thicknessUnit, setThicknessUnit] = useState<ThicknessUnit>(
+    () => appSettings.defaultThicknessUnit
+  );
+  const [lockSharedYScale, setLockSharedYScale] = useState<boolean>(
+    () => appSettings.lockSharedYScale
+  );
+  const [zScale, setZScale] = useState<number>(() => appSettings.defaultZScale);
+  const [zAspect1to1, setZAspect1to1] = useState<boolean>(
+    () => appSettings.defaultZAspect1to1
+  );
   const [piecewiseZMode, setPiecewiseZMode] = useState<PiecewiseZMode>('linear');
   const [piecewiseAutoCompression, setPiecewiseAutoCompression] = useState<number>(0.75);
   const [piecewiseCustomConfig, setPiecewiseCustomConfig] = useState<CustomZZonesConfig>({
     breakpointsNm: [],
     zoneGains: [1],
   });
+
+  const handleUpdateAppSettings = (next: AppSettings) => {
+    setAppSettings((prev) => {
+      if (prev.defaultThicknessUnit !== next.defaultThicknessUnit) {
+        setThicknessUnit(next.defaultThicknessUnit);
+      }
+      if (prev.defaultPlaySpeed !== next.defaultPlaySpeed) {
+        setPlaySpeed(next.defaultPlaySpeed);
+      }
+      if (prev.defaultZScale !== next.defaultZScale) {
+        setZScale(next.defaultZScale);
+      }
+      if (prev.defaultZAspect1to1 !== next.defaultZAspect1to1) {
+        setZAspect1to1(next.defaultZAspect1to1);
+      }
+      if (prev.lockSharedYScale !== next.lockSharedYScale) {
+        setLockSharedYScale(next.lockSharedYScale);
+      }
+      return next;
+    });
+  };
 
   // Modals state
   const [showPresets, setShowPresets] = useState<boolean>(false);
@@ -185,6 +251,7 @@ export default function App() {
   const [showMultiStep, setShowMultiStep] = useState<boolean>(false);
   const [showBatchExport, setShowBatchExport] = useState<boolean>(false);
   const [showExportProcess, setShowExportProcess] = useState<boolean>(false);
+  const [showSettings, setShowSettings] = useState<boolean>(false);
   const [showAbout, setShowAbout] = useState<boolean>(false);
   const [helpModal, setHelpModal] = useState<{
     open: boolean;
@@ -785,6 +852,10 @@ export default function App() {
           ) {
             patch.side = 'both';
           }
+          const isNextConformalMethod =
+            nextMethod === 'ALD' ||
+            nextMethod === 'LPCVD' ||
+            nextMethod === 'Thermal Oxidation';
           patch.deposition = {
             ...activeStep.deposition,
             method: nextMethod,
@@ -795,6 +866,10 @@ export default function App() {
                   platingSelective: activeStep.deposition.platingSelective ?? true,
                   platingSeedScope:
                     activeStep.deposition.platingSeedScope ?? 'conductive',
+                }
+              : isNextConformalMethod && activeStep.deposition.method !== nextMethod
+              ? {
+                  depositionType: 'conformal' as const,
                 }
               : {}),
           };
@@ -989,7 +1064,10 @@ export default function App() {
   };
 
   return (
-    <div className="flex flex-col h-dvh w-screen overflow-hidden bg-slate-950 text-slate-100 font-sans">
+    <div
+      style={{ backgroundColor: effectiveAppBg }}
+      className="flex flex-col h-dvh w-screen overflow-hidden text-slate-100 font-sans"
+    >
       {/* Top Application Header (hidden in Focus Full Screen fallback mode) */}
       {!isFocusFullscreen && (
         <Header
@@ -1018,6 +1096,7 @@ export default function App() {
           onOpenMultiStepView={() => setShowMultiStep(true)}
           onOpenBatchExport={() => setShowBatchExport(true)}
           onOpenAbout={() => setShowAbout(true)}
+          onOpenSettings={() => setShowSettings(true)}
           onExportJson={handleExportJson}
           onExportCsv={handleExportCsv}
           onImportJson={handleImportJson}
@@ -1208,7 +1287,10 @@ export default function App() {
         )}
 
         {/* Main Viewport: Persistent Fixed-Height Photomask Slot + Interactive Cross-Section Canvas */}
-        <main className="flex-1 flex flex-col h-full bg-[#030712] p-1.5 sm:p-3 overflow-hidden gap-2 min-w-0">
+        <main
+          style={{ backgroundColor: effectiveAppBg }}
+          className="flex-1 flex flex-col h-full p-1.5 sm:p-3 overflow-hidden gap-2 min-w-0"
+        >
           {/* Permanent Fixed-Height (36px) Track Slot — zero height change across all step types */}
           {!isFocusFullscreen && (
             <div className="h-9 shrink-0 relative z-[35]">
@@ -1392,6 +1474,8 @@ export default function App() {
               onClearReleaseRegions={handleClearReleaseRegions}
               onOpenBatchExport={() => setShowBatchExport(true)}
               onOpenHelp={() => openHelp('viewport')}
+              canvasBgColor={effectiveCanvasBg}
+              displayPreferences={canvasDisplayPreferences}
             />
           </div>
         </main>
@@ -1607,6 +1691,7 @@ export default function App() {
           flow={flow}
           activeStepIndex={activeStepIndex}
           thicknessUnit={thicknessUnit}
+          canvasBgColor={effectiveCanvasBg}
           onUpdateFlow={handleUpdateFlow}
           onUpdateStepAtIndex={(stepIdx, updatedStep) => {
             setFlow((prev) => {
@@ -1707,6 +1792,15 @@ export default function App() {
             setImportFlowModal((prev) => ({ ...prev, open: false }))
           }
           onOpenHelp={() => openHelp('import')}
+        />
+      )}
+
+      {showSettings && (
+        <SettingsModal
+          settings={appSettings}
+          onUpdateSettings={handleUpdateAppSettings}
+          onResetDefaults={() => handleUpdateAppSettings({ ...DEFAULT_APP_SETTINGS })}
+          onClose={() => setShowSettings(false)}
         />
       )}
 

@@ -1259,7 +1259,10 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         const isNextDryFilm = nextMethod === 'Dry Film Lamination';
                         const wasSpinCoat = prevDep.method === 'Spin Coat';
                         const isNextSpinCoat = nextMethod === 'Spin Coat';
-                        const isNextThermalOx = nextMethod === 'Thermal Oxidation';
+                        const isNextConformalDefault =
+                          nextMethod === 'Thermal Oxidation' ||
+                          nextMethod === 'LPCVD' ||
+                          nextMethod === 'ALD';
                         const wasBothSidesDep = isBothSidesDepositionMethod(prevDep.method);
                         const isNextBothSidesDep = isBothSidesDepositionMethod(nextMethod);
 
@@ -1289,7 +1292,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                   depositionType: 'spin-coat' as const,
                                   planarization: prevDep.planarization ?? 100,
                                 }
-                              : isNextThermalOx
+                              : isNextConformalDefault && prevDep.method !== nextMethod
                               ? {
                                   depositionType: 'conformal' as const,
                                 }

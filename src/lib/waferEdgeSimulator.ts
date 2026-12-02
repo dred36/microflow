@@ -22,7 +22,11 @@ export function isWetEtchType(etchType?: EtchConfig['etchType']): boolean {
 export function isBothSidesDepositionMethod(
   method?: DepositionConfig['method']
 ): boolean {
-  return method === 'Thermal Oxidation' || method === 'LPCVD';
+  return (
+    method === 'Thermal Oxidation' ||
+    method === 'LPCVD' ||
+    method === 'ALD'
+  );
 }
 import {
   getMaterialById,
@@ -66,6 +70,8 @@ export interface WaferEdgeColumn {
   subEtchedNm: number;
   subEtchedTopNm: number;
   subEtchedBotNm: number;
+  subCmpRemovedTopNm: number;
+  subCmpRemovedBotNm: number;
   hasEdgeBead: boolean;
   hasClampOnResist: boolean;
   hasExposedGapEtch: boolean;
@@ -661,6 +667,8 @@ export function simulateWaferEdge(
       subEtchedNm: 0,
       subEtchedTopNm: 0,
       subEtchedBotNm: 0,
+      subCmpRemovedTopNm: 0,
+      subCmpRemovedBotNm: 0,
       hasEdgeBead: false,
       hasClampOnResist: false,
       hasExposedGapEtch: false,
@@ -767,10 +775,6 @@ export function simulateWaferEdge(
       const depMat = getMaterialById(materials, matId);
       const thicknessNm = Math.max(1, dep.thickness ?? step.thickness ?? 200);
       const isThermalOx = dep.method === 'Thermal Oxidation';
-      const isConformal =
-        dep.depositionType === 'conformal' ||
-        dep.method === 'LPCVD' ||
-        dep.method === 'ALD';
       const isSpin = dep.depositionType === 'spin-coat' || dep.method === 'Spin Coat';
       const isDryFilm =
         dep.depositionType === 'dry-film' || dep.method === 'Dry Film Lamination';
@@ -778,6 +782,10 @@ export function simulateWaferEdge(
         dep.method === 'Electroplating' || dep.method === 'Electroless Plating';
       const isPlating =
         dep.depositionType === 'bottom-up' || isPlatingMethod;
+      const isConformal =
+        !isPlatingMethod &&
+        (dep.depositionType === 'conformal' ||
+          ((dep.method === 'LPCVD' || dep.method === 'ALD') && !dep.depositionType));
       const selectivePlating =
         isPlatingMethod && Boolean(dep.platingSelective);
       const seedScope = dep.platingSeedScope ?? 'conductive';
@@ -947,19 +955,18 @@ export function simulateWaferEdge(
             }
           }
         } else if (isConformal) {
-          // LPCVD / ALD / conformal wraps uniformly onto bevel and ~1.5 mm backside lip
-          const bevelCoverage = onBevel ? 0.85 + 0.15 * col.slopeCos : 1.0;
+          // Conformal deposition maintains uniform layer thickness across both flat shoulder and wafer bevel
           if (side === 'front' || side === 'both') {
             col.frontLayers = mergeTopLayer(col.frontLayers, {
               materialId: matId,
-              thicknessNm: thicknessNm * bevelCoverage,
+              thicknessNm,
               stepId: step.id,
             });
           }
           if (side === 'back' || side === 'both') {
             col.backLayers = mergeTopLayer(col.backLayers, {
               materialId: matId,
-              thicknessNm: thicknessNm * bevelCoverage,
+              thicknessNm,
               stepId: step.id,
             });
           } else if (d <= 1.4) {
@@ -1720,57 +1727,329 @@ export function simulateWaferEdge(
           stepIndex: idx,
         });
       }
-    } else if (step.type === 'cmp' && step.cmp) {
-      const removeNm = Math.max(0, step.cmp.depth ?? step.thickness ?? 150);
+    } else if (step.type === 'cmp') {
+      const cmpCfg = step.cmp ?? {
+        operation: 'cmp' as const,
+        mode: 'polish-depth' as const,
+        depth: step.thickness ?? 300,
+      };
+      const operation = cmpCfg.operation ?? 'cmp';
+      const mode = cmpCfg.mode ?? 'polish-depth';
       const polishFront = side === 'front' || side === 'both';
       const polishBack = side === 'back' || side === 'both';
-      for (const col of cols) {
-        const d = col.distFromEdgeMm;
-        if (d < config.bevelWidthMm) continue;
-        const rollOffBoost = d < 1.6 ? 1 + 0.22 * (1 - (d - config.bevelWidthMm) / 1.15) : 1;
-        if (polishFront) {
-          let rem = removeNm * rollOffBoost;
-          for (let i = col.frontLayers.length - 1; i >= 0 && rem > 0.5; i--) {
-            const seg = col.frontLayers[i];
-            if (
-              step.cmp.mode === 'stop-on-layer' &&
-              step.cmp.stopMaterialId &&
-              seg.materialId === step.cmp.stopMaterialId
-            ) {
-              rem = 0;
-              break;
-            }
-            const cut = Math.min(seg.thicknessNm, rem);
-            seg.thicknessNm -= cut;
-            rem -= cut;
+
+      const lowerSubThickNm = lowerSubLayers.reduce(
+        (acc, l) => acc + Math.max(0, l.thickness || 0),
+        0
+      );
+      const coreSubThickNm = Math.max(0, baseSubLayer.thickness || 0);
+      const getColFrontSimZ = (c: WaferEdgeColumn): number =>
+        lowerSubThickNm +
+        coreSubThickNm +
+        (c.subTopUm - c.baseTopUm) * 1000 +
+        sumThicknessNm(c.upperSubstrateLayers) +
+        sumThicknessNm(c.frontLayers);
+      const getColBackSimZ = (c: WaferEdgeColumn): number =>
+        lowerSubThickNm +
+        (c.subBotUm - c.baseBotUm) * 1000 -
+        sumThicknessNm(c.backLayers);
+
+      const flatCols = cols.filter((c) => c.distFromEdgeMm >= config.bevelWidthMm);
+      const interiorCol = cols[0];
+      const requestedDepthNm = Math.max(0, cmpCfg.depth ?? step.thickness ?? 300);
+
+      // Determine stop-layer target plane in 2D simulation coordinates when mode === 'stop-on-layer'
+      let highestFrontStopSimZ = -Infinity;
+      let lowestBackStopSimZ = Infinity;
+      if (mode === 'stop-on-layer' && cmpCfg.stopMaterialId) {
+        for (const c of flatCols) {
+          let zFront = lowerSubThickNm + coreSubThickNm + (c.subTopUm - c.baseTopUm) * 1000;
+          if (baseSubLayer.materialId === cmpCfg.stopMaterialId) {
+            highestFrontStopSimZ = Math.max(highestFrontStopSimZ, zFront);
           }
-          col.frontLayers = col.frontLayers.filter((l) => l.thicknessNm > 0.5);
-        }
-        if (polishBack) {
-          let rem = removeNm * rollOffBoost;
-          for (let i = col.backLayers.length - 1; i >= 0 && rem > 0.5; i--) {
-            const seg = col.backLayers[i];
-            if (
-              step.cmp.mode === 'stop-on-layer' &&
-              step.cmp.stopMaterialId &&
-              seg.materialId === step.cmp.stopMaterialId
-            ) {
-              rem = 0;
-              break;
+          for (const seg of c.upperSubstrateLayers) {
+            zFront += seg.thicknessNm;
+            if (seg.materialId === cmpCfg.stopMaterialId) {
+              highestFrontStopSimZ = Math.max(highestFrontStopSimZ, zFront);
             }
-            const cut = Math.min(seg.thicknessNm, rem);
-            seg.thicknessNm -= cut;
-            rem -= cut;
           }
-          col.backLayers = col.backLayers.filter((l) => l.thicknessNm > 0.5);
+          for (const seg of c.frontLayers) {
+            zFront += seg.thicknessNm;
+            if (seg.materialId === cmpCfg.stopMaterialId) {
+              highestFrontStopSimZ = Math.max(highestFrontStopSimZ, zFront);
+            }
+          }
+
+          let zBack = lowerSubThickNm + (c.subBotUm - c.baseBotUm) * 1000;
+          if (baseSubLayer.materialId === cmpCfg.stopMaterialId) {
+            lowestBackStopSimZ = Math.min(lowestBackStopSimZ, zBack);
+          }
+          for (const seg of c.backLayers) {
+            zBack -= seg.thicknessNm;
+            if (seg.materialId === cmpCfg.stopMaterialId) {
+              lowestBackStopSimZ = Math.min(lowestBackStopSimZ, zBack);
+            }
+          }
         }
       }
+
+      const interiorFrontSimZ = interiorCol ? getColFrontSimZ(interiorCol) : 0;
+      const interiorBackSimZ = interiorCol ? getColBackSimZ(interiorCol) : 0;
+      const frontTargetPlaneSimZ =
+        mode === 'target-height' && cmpCfg.targetHeight !== undefined
+          ? cmpCfg.targetHeight
+          : mode === 'stop-on-layer'
+          ? highestFrontStopSimZ > -Infinity
+            ? highestFrontStopSimZ
+            : interiorFrontSimZ - 200
+          : interiorFrontSimZ - requestedDepthNm;
+
+      const backTargetPlaneSimZ =
+        mode === 'target-height' && cmpCfg.targetHeight !== undefined
+          ? cmpCfg.targetHeight
+          : mode === 'stop-on-layer'
+          ? lowestBackStopSimZ < Infinity
+            ? lowestBackStopSimZ
+            : interiorBackSimZ + 200
+          : interiorBackSimZ + requestedDepthNm;
+
+      // For grinding/deep thinning, compute flat core plane in physical bevel µm so bevel protrusions below/above grind wheel also trim
+      const frontFlatCoreCutUm =
+        interiorCol
+          ? interiorCol.subTopUm -
+            Math.max(
+              0,
+              Math.max(0, interiorFrontSimZ - frontTargetPlaneSimZ) -
+                sumThicknessNm(interiorCol.frontLayers) -
+                sumThicknessNm(interiorCol.upperSubstrateLayers)
+            ) /
+              1000
+          : halfWaferUm;
+      const backFlatCoreCutUm =
+        interiorCol
+          ? interiorCol.subBotUm +
+            Math.max(
+              0,
+              Math.max(0, backTargetPlaneSimZ - interiorBackSimZ) -
+                sumThicknessNm(interiorCol.backLayers)
+            ) /
+              1000
+          : -halfWaferUm;
+
+      const rollZone = Math.max(0.25, 1.6 - config.bevelWidthMm);
+      let maxRemovedFrontNm = 0;
+      let maxRemovedBackNm = 0;
+      let interiorRemovedFrontNm = 0;
+      let interiorRemovedBackNm = 0;
+      let hitStopFront = false;
+      let hitStopBack = false;
+
+      for (let ci = 0; ci < cols.length; ci++) {
+        const col = cols[ci];
+        const d = col.distFromEdgeMm;
+        const onBevel = d < config.bevelWidthMm;
+
+        // Soft-pad CMP/polish contacts flat shoulder (d >= bevelWidthMm) with edge roll-off;
+        // rigid grinding contacts any wafer column protruding past the flat grind plane.
+        const rollOffBoost =
+          operation === 'grind'
+            ? 1.0
+            : d < 1.6
+            ? 1 + 0.22 * Math.max(0, 1 - (d - config.bevelWidthMm) / rollZone)
+            : 1.0;
+
+        if (polishFront) {
+          let rem = 0;
+          if (onBevel) {
+            if (operation === 'grind' && col.subTopUm > frontFlatCoreCutUm) {
+              rem = (col.subTopUm - frontFlatCoreCutUm) * 1000 + sumThicknessNm(col.frontLayers) + sumThicknessNm(col.upperSubstrateLayers);
+            }
+          } else {
+            const colFrontSimZ = getColFrontSimZ(col);
+            const baseRemoval =
+              mode === 'polish-depth'
+                ? Math.max(requestedDepthNm, colFrontSimZ - frontTargetPlaneSimZ)
+                : Math.max(0, colFrontSimZ - frontTargetPlaneSimZ);
+            rem = baseRemoval * rollOffBoost;
+          }
+
+          if (rem > 0.5) {
+            let removedHere = 0;
+            let stopped = false;
+
+            for (let i = col.frontLayers.length - 1; i >= 0 && rem > 0.5; i--) {
+              const seg = col.frontLayers[i];
+              if (
+                mode === 'stop-on-layer' &&
+                cmpCfg.stopMaterialId &&
+                seg.materialId === cmpCfg.stopMaterialId
+              ) {
+                rem = 0;
+                stopped = true;
+                hitStopFront = true;
+                break;
+              }
+              const cut = Math.min(seg.thicknessNm, rem);
+              seg.thicknessNm -= cut;
+              rem -= cut;
+              removedHere += cut;
+            }
+            col.frontLayers = col.frontLayers.filter((l) => l.thicknessNm > 0.5);
+
+            if (!stopped && rem > 0.5 && col.upperSubstrateLayers.length > 0) {
+              for (
+                let i = col.upperSubstrateLayers.length - 1;
+                i >= 0 && rem > 0.5;
+                i--
+              ) {
+                const seg = col.upperSubstrateLayers[i];
+                if (
+                  mode === 'stop-on-layer' &&
+                  cmpCfg.stopMaterialId &&
+                  seg.materialId === cmpCfg.stopMaterialId
+                ) {
+                  rem = 0;
+                  stopped = true;
+                  hitStopFront = true;
+                  break;
+                }
+                const cut = Math.min(seg.thicknessNm, rem);
+                seg.thicknessNm -= cut;
+                rem -= cut;
+                removedHere += cut;
+              }
+              col.upperSubstrateLayers = col.upperSubstrateLayers.filter(
+                (l) => l.thicknessNm > 0.5
+              );
+            }
+
+            if (!stopped && rem > 0.5) {
+              if (
+                mode === 'stop-on-layer' &&
+                cmpCfg.stopMaterialId &&
+                baseSubLayer.materialId === cmpCfg.stopMaterialId
+              ) {
+                hitStopFront = true;
+              } else {
+                const remainingCoreNm = Math.max(
+                  0,
+                  (col.subTopUm - col.subBotUm) * 1000 - 50
+                );
+                const coreCut = Math.min(remainingCoreNm, rem);
+                if (coreCut > 0.5) {
+                  col.subTopUm -= coreCut / 1000;
+                  col.subCmpRemovedTopNm += coreCut;
+                  removedHere += coreCut;
+                }
+              }
+            }
+
+            maxRemovedFrontNm = Math.max(maxRemovedFrontNm, removedHere);
+            if (ci === 0) interiorRemovedFrontNm = removedHere;
+          }
+        }
+
+        if (polishBack) {
+          let rem = 0;
+          if (onBevel) {
+            if (operation === 'grind' && col.subBotUm < backFlatCoreCutUm) {
+              rem = (backFlatCoreCutUm - col.subBotUm) * 1000 + sumThicknessNm(col.backLayers);
+            }
+          } else {
+            const colBackSimZ = getColBackSimZ(col);
+            const baseRemoval =
+              mode === 'polish-depth'
+                ? Math.max(requestedDepthNm, backTargetPlaneSimZ - colBackSimZ)
+                : Math.max(0, backTargetPlaneSimZ - colBackSimZ);
+            rem = baseRemoval * rollOffBoost;
+          }
+
+          if (rem > 0.5) {
+            let removedHere = 0;
+            let stopped = false;
+
+            for (let i = col.backLayers.length - 1; i >= 0 && rem > 0.5; i--) {
+              const seg = col.backLayers[i];
+              if (
+                mode === 'stop-on-layer' &&
+                cmpCfg.stopMaterialId &&
+                seg.materialId === cmpCfg.stopMaterialId
+              ) {
+                rem = 0;
+                stopped = true;
+                hitStopBack = true;
+                break;
+              }
+              const cut = Math.min(seg.thicknessNm, rem);
+              seg.thicknessNm -= cut;
+              rem -= cut;
+              removedHere += cut;
+            }
+            col.backLayers = col.backLayers.filter((l) => l.thicknessNm > 0.5);
+
+            if (!stopped && rem > 0.5) {
+              if (
+                mode === 'stop-on-layer' &&
+                cmpCfg.stopMaterialId &&
+                baseSubLayer.materialId === cmpCfg.stopMaterialId
+              ) {
+                hitStopBack = true;
+              } else {
+                const remainingCoreNm = Math.max(
+                  0,
+                  (col.subTopUm - col.subBotUm) * 1000 - 50
+                );
+                const coreCut = Math.min(remainingCoreNm, rem);
+                if (coreCut > 0.5) {
+                  col.subBotUm += coreCut / 1000;
+                  col.subCmpRemovedBotNm += coreCut;
+                  removedHere += coreCut;
+                }
+              }
+            }
+
+            maxRemovedBackNm = Math.max(maxRemovedBackNm, removedHere);
+            if (ci === 0) interiorRemovedBackNm = removedHere;
+          }
+        }
+      }
+
+      const opLabel =
+        operation === 'grind'
+          ? 'Wafer Grinding / Thinning'
+          : operation === 'polish'
+          ? 'Fine Lapping / Polishing'
+          : 'CMP Planarization';
+      const sideDesc =
+        side === 'both' ? 'front & back' : side === 'back' ? 'backside' : 'front side';
+      const fmtNm = (v: number) =>
+        v >= 1000 ? `${+(v / 1000).toFixed(2)} µm` : `${Math.round(v)} nm`;
+      const removedSummary =
+        side === 'both'
+          ? `front ${fmtNm(interiorRemovedFrontNm || maxRemovedFrontNm)}, back ${fmtNm(interiorRemovedBackNm || maxRemovedBackNm)}`
+          : side === 'back'
+          ? fmtNm(interiorRemovedBackNm || maxRemovedBackNm)
+          : fmtNm(interiorRemovedFrontNm || maxRemovedFrontNm);
+      const modeDesc =
+        mode === 'stop-on-layer' && cmpCfg.stopMaterialId
+          ? `Stop on ${getMaterialById(materials, cmpCfg.stopMaterialId).formula}${
+              hitStopFront || hitStopBack ? ' (barrier reached)' : ''
+            }`
+          : mode === 'target-height'
+          ? `Target Z = ${fmtNm(cmpCfg.targetHeight ?? 0)}`
+          : `Fixed removal = ${fmtNm(requestedDepthNm)}`;
+
       stepDiags.push({
         id: `cmp_${step.id}`,
-        severity: 'caution',
-        title: 'CMP Edge Roll-Off & Bevel Step Height',
+        severity: operation === 'grind' ? 'nominal' : 'caution',
+        title:
+          operation === 'grind'
+            ? `${opLabel} (${sideDesc}, -${removedSummary})`
+            : `${opLabel} · Edge Roll-Off & Bevel Step (${removedSummary} removed)`,
         detail:
-          'Polishing pad clears flat shoulder with ~22% edge roll-off near 0.5–1.6 mm while leaving unpolished film buildup on the bevel slope.',
+          operation === 'grind'
+            ? `${modeDesc} on ${sideDesc}; grinding wheel removed ${removedSummary} across the wafer shoulder and thinned the bevel profile.`
+            : `${modeDesc} on ${sideDesc}; polishing pad removed ${removedSummary} across the flat die field with ~22% edge roll-off near ${config.bevelWidthMm.toFixed(2)}–1.60 mm while leaving unpolished film buildup on the bevel slope.`,
         zoneMm: [0, 1.6],
         stepIndex: idx,
       });
