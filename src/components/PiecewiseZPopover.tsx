@@ -25,7 +25,7 @@ interface BufferedNumberInputProps {
   ariaLabel?: string;
 }
 
-const BufferedNumberInput: React.FC<BufferedNumberInputProps> = ({
+export const BufferedNumberInput: React.FC<BufferedNumberInputProps> = ({
   value,
   min,
   max,

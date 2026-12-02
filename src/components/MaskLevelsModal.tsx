@@ -71,6 +71,12 @@ import { simulateCrossSection, buildRenderPolygons } from '../lib/simulationEngi
 import { getMaterialById } from '../lib/materials';
 import { SvgPatterns } from './SvgPatterns';
 import { ThicknessUnit } from '../lib/units';
+import {
+  PiecewiseZMode,
+  CustomZZonesConfig,
+  computePiecewiseZTransform,
+  subdividePolygonAtBreakpoints,
+} from '../lib/piecewiseZScale';
 
 interface MaskLevelsModalProps {
   flow: ProcessFlow;
@@ -82,6 +88,13 @@ interface MaskLevelsModalProps {
   onOpenVariablesModal?: () => void;
   activeStepIndex?: number;
   thicknessUnit?: ThicknessUnit;
+  zScale?: number;
+  zAspect1to1?: boolean;
+  piecewiseMode?: PiecewiseZMode;
+  autoCompression?: number;
+  customZConfig?: CustomZZonesConfig;
+  sharedYBounds?: { minY: number; maxY: number };
+  lockSharedYScale?: boolean;
   onOpenImportMasks?: () => void;
   onOpenHelp?: () => void;
 }
@@ -219,6 +232,13 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
   onOpenVariablesModal,
   activeStepIndex: _activeStepIndex,
   thicknessUnit = 'nm',
+  zScale = 2.0,
+  zAspect1to1 = false,
+  piecewiseMode = 'linear',
+  autoCompression = 0.75,
+  customZConfig,
+  sharedYBounds,
+  lockSharedYScale = false,
   onOpenImportMasks,
   onOpenHelp,
 }) => {
@@ -4297,10 +4317,20 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                         }
                       }
 
+                      const useSharedYScale = lockSharedYScale && Boolean(sharedYBounds);
+                      const effectiveMinY = useSharedYScale
+                        ? Math.min(fMinY, sharedYBounds!.minY)
+                        : fMinY;
+                      const effectiveMaxY = useSharedYScale
+                        ? Math.max(fMaxY, sharedYBounds!.maxY, 2500)
+                        : fMaxY;
+
                       const fSpanX = Math.max(100, fMaxX - fMinX);
-                      const fSpanY = Math.max(300, fMaxY - fMinY);
+                      const fSpanY = Math.max(300, effectiveMaxY - effectiveMinY);
                       const rawSx = availW / fSpanX;
-                      const rawSy = (availH * 0.65) / fSpanY;
+                      const rawSy = zAspect1to1
+                        ? rawSx
+                        : (availH * 0.65 * (zScale / 2.0)) / fSpanY;
                       const rawWaferH = fSpanY * rawSy;
                       const fitFactor = rawWaferH > availH ? availH / rawWaferH : 1;
                       const insetSx = rawSx * fitFactor;
@@ -4308,24 +4338,45 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                       const insetOffsetX = (insetVbW - fSpanX * insetSx) / 2 - fMinX * insetSx;
                       const insetCenterY = insetVbH / 2 + (fSpanY * insetSy) / 2;
 
+                      const insetZTransform = computePiecewiseZTransform({
+                        mode: piecewiseMode,
+                        polygons,
+                        rawMinY: effectiveMinY,
+                        rawMaxY: effectiveMaxY,
+                        waferWidth,
+                        autoCompression,
+                        customConfig: customZConfig,
+                      });
+
                       const toInset = (x: number, y: number) => ({
                         x: insetOffsetX + x * insetSx,
-                        y: insetCenterY - (y - fMinY) * insetSy,
+                        y: insetCenterY - (insetZTransform.mapY(y) - effectiveMinY) * insetSy,
                       });
 
                       const buildInsetPath = (pts: { x: number; y: number }[]) => {
-                        if (pts.length < 3) return '';
-                        const first = toInset(pts[0].x, pts[0].y);
+                        const subPts =
+                          insetZTransform.isActive && insetZTransform.breakpoints.length > 0
+                            ? subdividePolygonAtBreakpoints(pts, insetZTransform.breakpoints)
+                            : pts;
+                        if (subPts.length < 3) return '';
+                        const first = toInset(subPts[0].x, subPts[0].y);
                         let d = `M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`;
-                        for (let i = 1; i < pts.length; i++) {
-                          const pt = toInset(pts[i].x, pts[i].y);
+                        for (let i = 1; i < subPts.length; i++) {
+                          const pt = toInset(subPts[i].x, subPts[i].y);
                           d += ` L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`;
                         }
                         return d + ' Z';
                       };
 
-                      const datumLeft = toInset(fMinX, fMinY);
-                      const datumRight = toInset(fMaxX, fMinY);
+                      const datumLeft = toInset(fMinX, effectiveMinY);
+                      const datumRight = toInset(fMaxX, effectiveMinY);
+                      const breakLines =
+                        insetZTransform.isActive && insetZTransform.breakpoints.length > 0
+                          ? insetZTransform.breakpoints.map((bp) => toInset(fMinX, bp).y)
+                          : [];
+                      const zScaleLabel = zAspect1to1
+                        ? '1:1'
+                        : `${Number.isInteger(zScale) ? zScale : zScale.toFixed(1)}×Z`;
 
                       return (
                         <div
@@ -4477,16 +4528,29 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                                 strokeWidth="0.7"
                                 strokeDasharray="3 2"
                               />
+                              {breakLines.map((by, bi) => (
+                                <line
+                                  key={`bp_${bi}`}
+                                  x1={datumLeft.x}
+                                  y1={by}
+                                  x2={datumRight.x}
+                                  y2={by}
+                                  stroke="#38bdf8"
+                                  strokeOpacity="0.35"
+                                  strokeWidth="0.6"
+                                  strokeDasharray="2 2"
+                                />
+                              ))}
                             </svg>
 
-                            <div className="pointer-events-none absolute bottom-1 right-1.5 text-[9px] font-mono text-slate-500">
+                            <div className="pointer-events-none absolute bottom-1 right-1.5 text-[9px] font-mono text-slate-500 tabular-nums">
                               {isDisabled
                                 ? 'Step skipped'
                                 : `${((fMaxX - fMinX) / 1000).toFixed(1)} µm × ${
                                     thicknessUnit === 'um'
-                                      ? `${((fMaxY - fMinY) / 1000).toFixed(2)} µm`
-                                      : `${Math.round(fMaxY - fMinY)} nm`
-                                  }`}
+                                      ? `${((effectiveMaxY - effectiveMinY) / 1000).toFixed(2)} µm`
+                                      : `${Math.round(effectiveMaxY - effectiveMinY)} nm`
+                                  } · ${zScaleLabel}`}
                             </div>
                           </div>
                         </div>

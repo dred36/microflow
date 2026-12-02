@@ -19,9 +19,11 @@ import {
   DEFAULT_GDS_LAYER_PATTERNS,
   GDS_LAYER_PALETTE,
   GDS_PATTERN_OPTIONS,
+  GdsBooleanOp,
   SECTION_LINE_COLORS,
   arcIntervalToPolylineSegments,
   ParsedGdsStream,
+  booleanGdsShapes,
   computeGdsBounds,
   computeRawSectionIntervals,
   createDefaultGdsLayout,
@@ -94,6 +96,38 @@ import {
   Focus,
   Search,
 } from 'lucide-react';
+
+function BooleanMergeIcon({ className = 'w-3.5 h-3.5' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
+      <path
+        d="M2.5 2.5H10V6H13.5V13.5H6V10H2.5V2.5Z"
+        fill="currentColor"
+        fillOpacity="0.3"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function BooleanXorIcon({ className = 'w-3.5 h-3.5' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
+      <path
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d="M2.5 2.5H10V6H13.5V13.5H6V10H2.5V2.5ZM6 6H10V10H6V6Z"
+        fill="currentColor"
+        fillOpacity="0.35"
+        stroke="currentColor"
+        strokeWidth="1.25"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
 
 function getGdsPatternDefId(color: string, pattern: GdsPatternType): string {
   const safeColor = color.replace(/[^a-zA-Z0-9]/g, '') || 'default';
@@ -945,19 +979,36 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
       }
 
       const polys = shapeToPolygons(s);
-      for (const poly of polys) {
+      if (s.type === 'polygon' && s.holes && s.holes.length > 0) {
         let inside = false;
-        for (let a = 0, b = poly.length - 1; a < poly.length; b = a++) {
-          const xi = poly[a].x;
-          const yi = poly[a].y;
-          const xj = poly[b].x;
-          const yj = poly[b].y;
-          const intersect =
-            yi > pt.y !== yj > pt.y &&
-            pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi + 1e-9) + xi;
-          if (intersect) inside = !inside;
+        for (const poly of polys) {
+          for (let a = 0, b = poly.length - 1; a < poly.length; b = a++) {
+            const xi = poly[a].x;
+            const yi = poly[a].y;
+            const xj = poly[b].x;
+            const yj = poly[b].y;
+            const intersect =
+              yi > pt.y !== yj > pt.y &&
+              pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi + 1e-9) + xi;
+            if (intersect) inside = !inside;
+          }
         }
         if (inside) return s;
+      } else {
+        for (const poly of polys) {
+          let inside = false;
+          for (let a = 0, b = poly.length - 1; a < poly.length; b = a++) {
+            const xi = poly[a].x;
+            const yi = poly[a].y;
+            const xj = poly[b].x;
+            const yj = poly[b].y;
+            const intersect =
+              yi > pt.y !== yj > pt.y &&
+              pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi + 1e-9) + xi;
+            if (intersect) inside = !inside;
+          }
+          if (inside) return s;
+        }
       }
     }
     return null;
@@ -2612,6 +2663,63 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
     setShowArrayTool(false);
   };
 
+  const handleBooleanSelectedShapes = (op: GdsBooleanOp) => {
+    if (selectedShapes.length < 2) {
+      onNotify?.(
+        'Select 2 or more shapes (Shift+Click or drag marquee box) to Merge or XOR.',
+        'warn'
+      );
+      return;
+    }
+
+    const primaryShape =
+      selectedShapes.find(
+        (s) => s.layer === activeLayerNum && (s.datatype ?? 0) === activeDatatype
+      ) || selectedShapes[0];
+    const targetLayer = primaryShape.layer;
+    const targetDatatype = primaryShape.datatype ?? 0;
+    const uniformPattern = selectedShapes.every((s) => s.pattern === primaryShape.pattern)
+      ? primaryShape.pattern
+      : undefined;
+
+    const resultShapes = booleanGdsShapes(
+      selectedShapes,
+      op,
+      {
+        layer: targetLayer,
+        datatype: targetDatatype,
+        ...(uniformPattern ? { pattern: uniformPattern } : {}),
+      },
+      Date.now()
+    );
+
+    const remainingShapes = layout.shapes.filter((s) => !selectedShapeIdSet.has(s.id));
+    updateLayout({
+      ...layout,
+      shapes: [...remainingShapes, ...resultShapes],
+    });
+    setSelectedShapeIds(resultShapes.map((s) => s.id));
+    setShowArrayTool(false);
+
+    const opLabel = op === 'union' ? 'Merged' : 'XORed';
+    if (resultShapes.length === 0) {
+      onNotify?.(
+        `${opLabel} ${selectedShapes.length} shapes — overlapping regions cancelled out completely.`,
+        'warn'
+      );
+      return;
+    }
+    const distinctLayers = new Set(
+      selectedShapes.map((s) => gdsLayerKey(s.layer, s.datatype ?? 0))
+    );
+    const layerNote =
+      distinctLayers.size > 1 ? ` onto L${targetLayer}/${targetDatatype}` : '';
+    onNotify?.(
+      `${opLabel} ${selectedShapes.length} shapes into ${resultShapes.length} shape(s)${layerNote}.`,
+      'success'
+    );
+  };
+
   return (
     <div className="relative flex-1 flex flex-col overflow-hidden bg-slate-950">
       <input
@@ -2776,6 +2884,36 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                 >
                   <Sparkles className="w-3.5 h-3.5 text-amber-400" />
                   <span>Example GDS</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleBooleanSelectedShapes('union');
+                    setMobileToolsMenuOpen(false);
+                  }}
+                  disabled={selectedShapes.length < 2}
+                  className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none text-sky-300 border border-slate-700 text-[11px] font-medium whitespace-nowrap shrink-0"
+                  title="Merge (Union) 2+ selected shapes"
+                >
+                  <BooleanMergeIcon className="w-3.5 h-3.5" />
+                  <span>Merge</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleBooleanSelectedShapes('xor');
+                    setMobileToolsMenuOpen(false);
+                  }}
+                  disabled={selectedShapes.length < 2}
+                  className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none text-amber-300 border border-slate-700 text-[11px] font-medium whitespace-nowrap shrink-0"
+                  title="XOR (Symmetric Difference) 2+ selected shapes"
+                >
+                  <BooleanXorIcon className="w-3.5 h-3.5" />
+                  <span>XOR</span>
                 </button>
               </div>
 
@@ -2956,6 +3094,36 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
 
         {/* File Import & Layout Actions */}
         <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="flex items-center bg-slate-950 border border-slate-800 rounded-lg p-0.5">
+            <button
+              type="button"
+              onClick={() => handleBooleanSelectedShapes('union')}
+              disabled={selectedShapes.length < 2}
+              className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium text-sky-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0"
+              title={
+                selectedShapes.length >= 2
+                  ? `Merge (Union) ${selectedShapes.length} selected shapes`
+                  : 'Select 2+ shapes (Shift+Click or drag box) to Merge (Union)'
+              }
+            >
+              <BooleanMergeIcon className="w-3.5 h-3.5" />
+              <span>Merge</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleBooleanSelectedShapes('xor')}
+              disabled={selectedShapes.length < 2}
+              className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium text-amber-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0"
+              title={
+                selectedShapes.length >= 2
+                  ? `XOR (Symmetric Difference) ${selectedShapes.length} selected shapes`
+                  : 'Select 2+ shapes (Shift+Click or drag box) to XOR'
+              }
+            >
+              <BooleanXorIcon className="w-3.5 h-3.5" />
+              <span>XOR</span>
+            </button>
+          </div>
           <div className="flex items-center bg-slate-950 border border-slate-800 rounded-lg p-0.5">
             <button
               type="button"
@@ -3224,6 +3392,31 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                 const fillOpacity = effectivePattern === 'solid' ? 0.35 : undefined;
                 const isSel = selectedShapeIdSet.has(shape.id);
                 const polys = shapeToPolygons(shape);
+
+                if (shape.type === 'polygon' && shape.holes && shape.holes.length > 0 && polys.length > 0) {
+                  const d = polys
+                    .map((poly) =>
+                      poly
+                        .map((p, idx) => {
+                          const sp = worldToScreen(p.x, p.y);
+                          return `${idx === 0 ? 'M' : 'L'}${sp.x.toFixed(1)},${sp.y.toFixed(1)}`;
+                        })
+                        .join(' ') + ' Z'
+                    )
+                    .join(' ');
+                  return (
+                    <g key={shape.id}>
+                      <path
+                        d={d}
+                        fill={fillAttr}
+                        fillOpacity={fillOpacity}
+                        fillRule="evenodd"
+                        stroke={isSel ? '#ffffff' : color}
+                        strokeWidth={isSel ? 2.2 : 1.4}
+                      />
+                    </g>
+                  );
+                }
 
                 return (
                   <g key={shape.id}>
@@ -3566,6 +3759,37 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                     const ghost = moveGdsShape(selectedShape, c * arrayPitchX, r * arrayPitchY);
                     const gPolys = shapeToPolygons(ghost);
                     const gColor = getLayerForShape(selectedShape)?.color || '#38bdf8';
+                    if (
+                      ghost.type === 'polygon' &&
+                      ghost.holes &&
+                      ghost.holes.length > 0 &&
+                      gPolys.length > 0
+                    ) {
+                      const d = gPolys
+                        .map((poly) =>
+                          poly
+                            .map((p, idx) => {
+                              const sp = worldToScreen(p.x, p.y);
+                              return `${idx === 0 ? 'M' : 'L'}${sp.x.toFixed(1)},${sp.y.toFixed(1)}`;
+                            })
+                            .join(' ') + ' Z'
+                        )
+                        .join(' ');
+                      return (
+                        <g key={`arr_ghost_${c}_${r}`}>
+                          <path
+                            d={d}
+                            fill={gColor}
+                            fillOpacity="0.14"
+                            fillRule="evenodd"
+                            stroke={gColor}
+                            strokeOpacity="0.75"
+                            strokeWidth="1.2"
+                            strokeDasharray="4 3"
+                          />
+                        </g>
+                      );
+                    }
                     return (
                       <g key={`arr_ghost_${c}_${r}`}>
                         {gPolys.map((poly, pIdx) => {
@@ -4981,6 +5205,36 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                 </div>
               </div>
 
+              {/* Boolean Operations (Merge / XOR) */}
+              <div className="p-2 rounded-lg bg-slate-900/80 border border-slate-800 space-y-1.5">
+                <span className="text-[10px] font-semibold text-slate-300 block">
+                  Boolean Operations
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleBooleanSelectedShapes('union')}
+                    className="flex items-center justify-center gap-1.5 py-1 px-2 rounded bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/40 text-sky-200 text-[10.5px] font-semibold transition-colors whitespace-nowrap shrink-0"
+                    title="Merge selected shapes into unified geometry (Union)"
+                  >
+                    <BooleanMergeIcon className="w-3.5 h-3.5" />
+                    <span>Merge (Union)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleBooleanSelectedShapes('xor')}
+                    className="flex items-center justify-center gap-1.5 py-1 px-2 rounded bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[10.5px] font-semibold transition-colors whitespace-nowrap shrink-0"
+                    title="XOR selected shapes — overlapping areas cancel out (Symmetric Difference)"
+                  >
+                    <BooleanXorIcon className="w-3.5 h-3.5" />
+                    <span>XOR Shapes</span>
+                  </button>
+                </div>
+                <p className="text-[9.5px] text-slate-500 leading-snug">
+                  Merge unites overlapping shapes; XOR removes overlapping regions (creates cutouts/holes).
+                </p>
+              </div>
+
               {/* Group Origin X1 / Y1 */}
               <div className="grid grid-cols-2 gap-1.5">
                 <label className="space-y-0.5">
@@ -5953,6 +6207,11 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                         />
                       </label>
                     </div>
+                    {selectedShape.holes && selectedShape.holes.length > 0 && (
+                      <div className="px-2 py-1 rounded bg-slate-900/80 border border-slate-800 font-mono text-[10px] text-amber-300">
+                        Includes {selectedShape.holes.length} interior cutout hole{selectedShape.holes.length > 1 ? 's' : ''}
+                      </div>
+                    )}
                     {selectedShape.points && selectedShape.points.length <= 10 && (
                       <div className="space-y-1 pt-1 border-t border-slate-800/80">
                         <span className="text-[10px] text-slate-500 block">

@@ -411,6 +411,7 @@ export interface GdsShape {
   height?: number;
   // polygon & path
   points?: GdsPoint[];
+  holes?: GdsPoint[][]; // interior cutouts for boolean XOR / merged polygons
   pathWidth?: number; // nm
   // circle
   cx?: number;

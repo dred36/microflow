@@ -343,6 +343,26 @@ export const GdsTopCellModal: React.FC<GdsTopCellModalProps> = ({
                       }
 
                       const polys = shapeToPolygons(shape);
+                      if (shape.type === 'polygon' && shape.holes && shape.holes.length > 0 && polys.length > 0) {
+                        const d = polys
+                          .map((poly) =>
+                            poly
+                              .map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p.x},${-p.y}`)
+                              .join(' ') + ' Z'
+                          )
+                          .join(' ');
+                        return (
+                          <path
+                            key={shape.id}
+                            d={d}
+                            fill={color}
+                            fillOpacity={0.28}
+                            fillRule="evenodd"
+                            stroke={color}
+                            strokeWidth={svgView.strokeWidth}
+                          />
+                        );
+                      }
                       return (
                         <g key={shape.id}>
                           {polys.map((poly, pIdx) => (

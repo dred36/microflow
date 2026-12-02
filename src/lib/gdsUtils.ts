@@ -14,6 +14,12 @@ import {
   PhotomaskLevel,
 } from '../types/microfab';
 import { RETICLE_PALETTE } from './maskUtils';
+import * as polygonClippingNs from 'polygon-clipping';
+import type { MultiPolygon, Pair, Ring } from 'polygon-clipping';
+
+const polygonClipping =
+  (polygonClippingNs as unknown as { default?: typeof polygonClippingNs }).default ??
+  polygonClippingNs;
 
 export const GDS_LAYER_PALETTE = [
   ...RETICLE_PALETTE,
@@ -840,7 +846,8 @@ export function shapeToPolygons(shape: GdsShape): GdsPoint[][] {
 
   if (shape.type === 'polygon') {
     if (!shape.points || shape.points.length < 3) return [];
-    return [shape.points];
+    const validHoles = (shape.holes || []).filter((h) => h.length >= 3);
+    return [shape.points, ...validHoles];
   }
 
   if (shape.type === 'path') {
@@ -884,40 +891,43 @@ export function shapeToPolygons(shape: GdsShape): GdsPoint[][] {
 }
 
 /**
- * Intersects a finite section line P1->P2 with a closed polygon using exact rotated scanline crossings.
+ * Intersects a finite section line P1->P2 with one polygon ring or an even-odd [outer, ...holes] ring group.
  * Returns normalized distance intervals [sStart, sEnd] in [0, lineLength].
  */
-function intersectLineWithPolygon(
+function intersectLineWithPolygonGroup(
   x1: number,
   y1: number,
   ux: number,
   uy: number,
   lineLen: number,
-  poly: GdsPoint[]
+  rings: GdsPoint[][]
 ): [number, number][] {
-  if (poly.length < 3 || lineLen <= 1e-3) return [];
+  if (rings.length === 0 || lineLen <= 1e-3) return [];
 
-  // Transform vertices to section-line frame: s along cut, d perpendicular distance
   const vx = -uy;
   const vy = ux;
-  const local = poly.map((p) => {
-    const dx = p.x - x1;
-    const dy = p.y - y1;
-    return {
-      s: dx * ux + dy * uy,
-      d: dx * vx + dy * vy,
-    };
-  });
-
   const crossings: number[] = [];
-  for (let i = 0; i < local.length; i++) {
-    const a = local[i];
-    const b = local[(i + 1) % local.length];
 
-    // Standard half-open crossing rule avoids double-counting vertices
-    if ((a.d <= 0 && b.d > 0) || (b.d <= 0 && a.d > 0)) {
-      const t = (0 - a.d) / (b.d - a.d);
-      crossings.push(a.s + t * (b.s - a.s));
+  for (const poly of rings) {
+    if (poly.length < 3) continue;
+    const local = poly.map((p) => {
+      const dx = p.x - x1;
+      const dy = p.y - y1;
+      return {
+        s: dx * ux + dy * uy,
+        d: dx * vx + dy * vy,
+      };
+    });
+
+    for (let i = 0; i < local.length; i++) {
+      const a = local[i];
+      const b = local[(i + 1) % local.length];
+
+      // Standard half-open crossing rule avoids double-counting vertices
+      if ((a.d <= 0 && b.d > 0) || (b.d <= 0 && a.d > 0)) {
+        const t = (0 - a.d) / (b.d - a.d);
+        crossings.push(a.s + t * (b.s - a.s));
+      }
     }
   }
 
@@ -1053,11 +1063,18 @@ export function computeRawSectionIntervals(
   const pts = getSectionPoints(section);
   if (pts.length < 2) return { cutLength: 0, intervals: [] };
 
-  // Pre-collect polygons on the target layer once
-  const layerPolys: GdsPoint[][] = [];
+  // Pre-collect polygons on the target layer once (grouping [outer, ...holes] for even-odd cutouts)
+  const layerPolyGroups: GdsPoint[][][] = [];
   for (const shape of shapes) {
     if (!shapeMatchesLayer(shape, layer, datatype)) continue;
-    layerPolys.push(...shapeToPolygons(shape));
+    if (shape.type === 'polygon' && shape.holes && shape.holes.length > 0) {
+      const rings = shapeToPolygons(shape);
+      if (rings.length > 0) layerPolyGroups.push(rings);
+    } else {
+      for (const poly of shapeToPolygons(shape)) {
+        layerPolyGroups.push([poly]);
+      }
+    }
   }
 
   let cutLength = 0;
@@ -1074,8 +1091,8 @@ export function computeRawSectionIntervals(
     const ux = dx / segLen;
     const uy = dy / segLen;
 
-    for (const poly of layerPolys) {
-      const segHits = intersectLineWithPolygon(pA.x, pA.y, ux, uy, segLen, poly);
+    for (const group of layerPolyGroups) {
+      const segHits = intersectLineWithPolygonGroup(pA.x, pA.y, ux, uy, segLen, group);
       for (const [hA, hB] of segHits) {
         raw.push([cutLength + hA, cutLength + hB]);
       }
@@ -1239,6 +1256,13 @@ export function moveGdsShape(shape: GdsShape, dx: number, dy: number): GdsShape 
   return {
     ...shape,
     points: (shape.points || []).map((p) => ({ x: p.x + dx, y: p.y + dy })),
+    ...(shape.holes && shape.holes.length > 0
+      ? {
+          holes: shape.holes.map((ring) =>
+            ring.map((p) => ({ x: p.x + dx, y: p.y + dy }))
+          ),
+        }
+      : {}),
   };
 }
 
@@ -1321,12 +1345,16 @@ export function resizePointShapeToBounds(
   const b = getGdsShapeBounds(shape);
   const scaleX = b.width > 1 ? targetWidth / b.width : 1;
   const scaleY = b.height > 1 ? targetHeight / b.height : 1;
+  const mapPt = (p: GdsPoint): GdsPoint => ({
+    x: Math.round(targetMinX + (p.x - b.minX) * scaleX),
+    y: Math.round(targetMinY + (p.y - b.minY) * scaleY),
+  });
   return {
     ...shape,
-    points: pts.map((p) => ({
-      x: Math.round(targetMinX + (p.x - b.minX) * scaleX),
-      y: Math.round(targetMinY + (p.y - b.minY) * scaleY),
-    })),
+    points: pts.map(mapPt),
+    ...(shape.holes && shape.holes.length > 0
+      ? { holes: shape.holes.map((ring) => ring.map(mapPt)) }
+      : {}),
   };
 }
 
@@ -1389,10 +1417,251 @@ export function rescaleGdsShape(
     };
   }
 
+  const scaledHoles =
+    shape.holes && shape.holes.length > 0
+      ? shape.holes.map((ring) =>
+          ring.map((p) => ({
+            x: Math.round(cx + (p.x - cx) * sx),
+            y: Math.round(cy + (p.y - cy) * sy),
+          }))
+        )
+      : undefined;
+
   return {
     ...shape,
     points: scaledPts,
+    ...(scaledHoles ? { holes: scaledHoles } : {}),
   };
+}
+
+function snapBooleanCoord(v: number): number {
+  const roundedInt = Math.round(v);
+  if (Math.abs(v - roundedInt) < 1e-4) return roundedInt;
+  return Math.round(v * 100) / 100;
+}
+
+function toClosedClippingRing(pts: GdsPoint[]): Ring {
+  const ring: Ring = pts.map((p) => [p.x, p.y]);
+  if (ring.length > 0) {
+    const first = ring[0];
+    const last = ring[ring.length - 1];
+    if (Math.hypot(last[0] - first[0], last[1] - first[1]) > 1e-6) {
+      ring.push([first[0], first[1]]);
+    }
+  }
+  return ring;
+}
+
+function computeRingAreaAbs(pts: GdsPoint[]): number {
+  if (pts.length < 3) return 0;
+  let sum = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    sum += a.x * b.y - b.x * a.y;
+  }
+  return Math.abs(sum) * 0.5;
+}
+
+function simplifyBooleanRing(rawRing: Pair[]): GdsPoint[] {
+  if (rawRing.length < 3) return [];
+  const pts: GdsPoint[] = rawRing.map(([x, y]) => ({
+    x: snapBooleanCoord(x),
+    y: snapBooleanCoord(y),
+  }));
+
+  // Drop closing duplicate vertex if present
+  if (pts.length > 1) {
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    if (Math.hypot(last.x - first.x, last.y - first.y) < 1e-3) {
+      pts.pop();
+    }
+  }
+
+  // Remove consecutive duplicates
+  const deduped: GdsPoint[] = [];
+  for (const p of pts) {
+    const prev = deduped[deduped.length - 1];
+    if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) >= 1e-3) {
+      deduped.push(p);
+    }
+  }
+  if (
+    deduped.length > 1 &&
+    Math.hypot(deduped[0].x - deduped[deduped.length - 1].x, deduped[0].y - deduped[deduped.length - 1].y) <
+      1e-3
+  ) {
+    deduped.pop();
+  }
+  if (deduped.length < 3) return [];
+
+  // Strip strictly colinear intermediate vertices around the closed loop
+  let current = deduped;
+  let changed = true;
+  while (changed && current.length >= 3) {
+    changed = false;
+    const next: GdsPoint[] = [];
+    const n = current.length;
+    for (let i = 0; i < n; i++) {
+      const prev = current[(i - 1 + n) % n];
+      const curr = current[i];
+      const nxt = current[(i + 1) % n];
+      const dx1 = curr.x - prev.x;
+      const dy1 = curr.y - prev.y;
+      const dx2 = nxt.x - curr.x;
+      const dy2 = nxt.y - curr.y;
+      const len1 = Math.hypot(dx1, dy1);
+      const len2 = Math.hypot(dx2, dy2);
+      if (len1 < 1e-3 || len2 < 1e-3) {
+        changed = true;
+        continue;
+      }
+      const crossNorm = Math.abs(dx1 * dy2 - dy1 * dx2) / (len1 * len2);
+      const dot = dx1 * dx2 + dy1 * dy2;
+      if (crossNorm < 1e-5 && dot > 0) {
+        changed = true;
+        continue;
+      }
+      next.push(curr);
+    }
+    current = next;
+  }
+
+  return current.length >= 3 ? current : [];
+}
+
+function tryPolygonAsAxisAlignedRect(
+  pts: GdsPoint[]
+): { x: number; y: number; width: number; height: number } | null {
+  if (pts.length !== 4) return null;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of pts) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  const width = snapBooleanCoord(maxX - minX);
+  const height = snapBooleanCoord(maxY - minY);
+  if (width < 1 || height < 1) return null;
+
+  for (let i = 0; i < 4; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % 4];
+    const isH = Math.abs(b.y - a.y) < 1e-3;
+    const isV = Math.abs(b.x - a.x) < 1e-3;
+    if (!isH && !isV) return null;
+    const onX = Math.abs(a.x - minX) < 1e-3 || Math.abs(a.x - maxX) < 1e-3;
+    const onY = Math.abs(a.y - minY) < 1e-3 || Math.abs(a.y - maxY) < 1e-3;
+    if (!onX || !onY) return null;
+  }
+
+  return {
+    x: snapBooleanCoord(minX),
+    y: snapBooleanCoord(minY),
+    width,
+    height,
+  };
+}
+
+function shapeToClippingMultiPolygon(shape: GdsShape): MultiPolygon {
+  const polys = shapeToPolygons(shape).filter((p) => p.length >= 3);
+  if (polys.length === 0) return [];
+
+  if (shape.type === 'polygon') {
+    const rings = polys.map(toClosedClippingRing);
+    try {
+      return polygonClipping.union([rings]);
+    } catch {
+      return [rings];
+    }
+  }
+
+  if (shape.type === 'path') {
+    const subGeoms: MultiPolygon[] = polys.map((p) => [[toClosedClippingRing(p)]]);
+    if (subGeoms.length === 1) return subGeoms[0];
+    try {
+      return polygonClipping.union(subGeoms[0], ...subGeoms.slice(1));
+    } catch {
+      return subGeoms.flat();
+    }
+  }
+
+  return [[toClosedClippingRing(polys[0])]];
+}
+
+export type GdsBooleanOp = 'union' | 'xor';
+
+/**
+ * Performs a 2D boolean operation (Merge/Union or XOR) on selected GDS shapes
+ * and returns normalized GdsShape[] (rectangles where possible, or polygons with optional holes).
+ */
+export function booleanGdsShapes(
+  shapes: GdsShape[],
+  op: GdsBooleanOp,
+  targetStyle: { layer: number; datatype?: number; pattern?: GdsPatternType },
+  idSeed: number = Date.now()
+): GdsShape[] {
+  const geoms = shapes.map(shapeToClippingMultiPolygon).filter((g) => g.length > 0);
+  if (geoms.length === 0) return [];
+
+  let clipped: MultiPolygon;
+  try {
+    if (geoms.length === 1) {
+      clipped = op === 'union' ? polygonClipping.union(geoms[0]) : geoms[0];
+    } else if (op === 'union') {
+      clipped = polygonClipping.union(geoms[0], ...geoms.slice(1));
+    } else {
+      clipped = polygonClipping.xor(geoms[0], ...geoms.slice(1));
+    }
+  } catch {
+    return [];
+  }
+
+  const out: GdsShape[] = [];
+  const datatype = targetStyle.datatype ?? 0;
+
+  clipped.forEach((polyRings, idx) => {
+    if (!polyRings || polyRings.length === 0) return;
+    const outer = simplifyBooleanRing(polyRings[0]);
+    if (outer.length < 3 || computeRingAreaAbs(outer) < 1) return;
+
+    const holes = polyRings
+      .slice(1)
+      .map(simplifyBooleanRing)
+      .filter((h) => h.length >= 3 && computeRingAreaAbs(h) >= 1);
+
+    if (holes.length === 0) {
+      const rect = tryPolygonAsAxisAlignedRect(outer);
+      if (rect) {
+        out.push({
+          id: `gds_rect_${op}_${idSeed}_${idx}`,
+          type: 'rect',
+          layer: targetStyle.layer,
+          datatype,
+          ...(targetStyle.pattern ? { pattern: targetStyle.pattern } : {}),
+          ...rect,
+        });
+        return;
+      }
+    }
+
+    out.push({
+      id: `gds_poly_${op}_${idSeed}_${idx}`,
+      type: 'polygon',
+      layer: targetStyle.layer,
+      datatype,
+      ...(targetStyle.pattern ? { pattern: targetStyle.pattern } : {}),
+      points: outer,
+      ...(holes.length > 0 ? { holes } : {}),
+    });
+  });
+
+  return out;
 }
 
 /**

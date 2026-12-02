@@ -587,11 +587,11 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           )}
 
-          {/* JSON Import / Export */}
+          {/* Process Import / Export */}
           <div className="flex items-center gap-0.5 bg-slate-800 p-0.5 rounded-md border border-slate-700">
             <label
               className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-700 cursor-pointer transition-colors"
-              title="Import Recipe JSON"
+              title="Import Process"
             >
               <Upload className="w-3 h-3" />
               <input
@@ -604,7 +604,7 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               onClick={onExportJson}
               className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-700 transition-colors"
-              title="Export Recipe JSON"
+              title="Export Process"
             >
               <Download className="w-3 h-3" />
             </button>
@@ -863,7 +863,7 @@ export const Header: React.FC<HeaderProps> = ({
 
               <label className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-slate-300 hover:bg-slate-800 cursor-pointer">
                 <Upload className="w-4 h-4 text-slate-400" />
-                <span>Import Recipe JSON</span>
+                <span>Import Process</span>
                 <input
                   type="file"
                   accept=".json"
@@ -880,7 +880,7 @@ export const Header: React.FC<HeaderProps> = ({
                 className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-slate-300 hover:bg-slate-800"
               >
                 <Download className="w-4 h-4 text-slate-400" />
-                <span>Export Recipe JSON</span>
+                <span>Export Process</span>
               </button>
               {onExportCsv && (
                 <button

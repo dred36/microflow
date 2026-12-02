@@ -35,7 +35,7 @@ import {
   insertCustomZBreakpoint,
   collectZLandmarks,
 } from '../lib/piecewiseZScale';
-import { PiecewiseZPopover, CustomZCanvasTool } from './PiecewiseZPopover';
+import { PiecewiseZPopover, CustomZCanvasTool, BufferedNumberInput } from './PiecewiseZPopover';
 import { copySvgElementToClipboard } from '../lib/batchExportUtils';
 import {
   ZoomIn,
@@ -5126,6 +5126,18 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                             {preset}×
                           </button>
                         ))}
+                        <div className="inline-flex items-center gap-0.5">
+                          <BufferedNumberInput
+                            value={selectedUserGain}
+                            min={0.001}
+                            max={10000}
+                            decimals={3}
+                            ariaLabel={`Zone ${selectedBand.index + 1} gain factor`}
+                            onCommit={(v) => handleUpdateCustomZoneGain(selectedBand.index, v)}
+                            className="w-14 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-white font-mono text-[10px] text-right focus:outline-none focus:border-cyan-400"
+                          />
+                          <span className="font-mono text-slate-400 text-[10px]">×</span>
+                        </div>
                       </div>
                       {adjacentBpIdx !== null && (
                         <button

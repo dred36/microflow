@@ -39,6 +39,7 @@ import { VariablesModal } from './components/VariablesModal';
 import { VariantManagerModal } from './components/VariantManagerModal';
 import { AboutModal } from './components/AboutModal';
 import { BatchExportModal } from './components/BatchExportModal';
+import { ExportProcessModal } from './components/ExportProcessModal';
 import { ImportFromFlowModal } from './components/ImportFromFlowModal';
 import { HelpModal, HelpTopicId } from './components/HelpModal';
 import { FlowImportMode } from './lib/flowImportUtils';
@@ -179,6 +180,7 @@ export default function App() {
   const [showRunSheet, setShowRunSheet] = useState<boolean>(false);
   const [showMultiStep, setShowMultiStep] = useState<boolean>(false);
   const [showBatchExport, setShowBatchExport] = useState<boolean>(false);
+  const [showExportProcess, setShowExportProcess] = useState<boolean>(false);
   const [showAbout, setShowAbout] = useState<boolean>(false);
   const [helpModal, setHelpModal] = useState<{
     open: boolean;
@@ -905,14 +907,7 @@ export default function App() {
   };
 
   const handleExportJson = () => {
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(flow, null, 2));
-    const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute('href', dataStr);
-    downloadAnchor.setAttribute(
-      'download',
-      `${flow.title.toLowerCase().replace(/\s+/g, '_')}_recipe.json`
-    );
-    downloadAnchor.click();
+    setShowExportProcess(true);
   };
 
   const handleExportCsv = () => {
@@ -1466,6 +1461,13 @@ export default function App() {
           onOpenVariablesModal={() => setShowVariables(true)}
           activeStepIndex={activeStepIndex}
           thicknessUnit={thicknessUnit}
+          zScale={zScale}
+          zAspect1to1={zAspect1to1}
+          piecewiseMode={piecewiseZMode}
+          autoCompression={piecewiseAutoCompression}
+          customZConfig={piecewiseCustomConfig}
+          sharedYBounds={sharedYBounds}
+          lockSharedYScale={lockSharedYScale}
           onOpenImportMasks={() =>
             setImportFlowModal({
               open: true,
@@ -1630,6 +1632,13 @@ export default function App() {
           flow={flow}
           thicknessUnit={thicknessUnit}
           onClose={() => setShowBatchExport(false)}
+        />
+      )}
+
+      {showExportProcess && (
+        <ExportProcessModal
+          flow={flow}
+          onClose={() => setShowExportProcess(false)}
         />
       )}
 

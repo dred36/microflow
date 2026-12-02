@@ -2328,9 +2328,10 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                       })}
                     </g>
 
-                    {/* Piecewise Z Breakpoint Guides */}
+                    {/* Piecewise Z Breakpoint Guides (hidden in Custom Z mode to keep flowchart diagram clean) */}
                     {cardZTransform &&
                       cardZTransform.isActive &&
+                      piecewiseMode !== 'custom' &&
                       cardZTransform.breakpoints.map((bp, bpIdx) => {
                         const bpY = toScreenLocal(0, bp).y;
                         return (
