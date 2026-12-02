@@ -492,6 +492,9 @@ export type WaferEdgeBevelProfile = 'rounded' | 'chamfered' | 'square';
 
 export interface WaferEdgeConfig {
   diameterMm?: number; // Wafer diameter: 100, 150, 200, 300 mm (default 200)
+  waferThicknessUm?: number; // Explicit wafer core thickness in µm; undefined = auto from substrate core or SEMI default
+  matchSubstrateThickness?: boolean; // When true, always sync wafer thickness with substrate core thickness; when false, use SEMI default or custom thickness
+  coreLayerId?: string; // Explicit substrate layer ID treated as the wafer core; undefined = auto-detect
   bevelProfile?: WaferEdgeBevelProfile; // Wafer edge bevel shape (default 'rounded')
   bevelWidthMm?: number; // Bevel transition width from edge apex (default 0.45 mm)
   viewSpanMm?: number; // Simulated radial perimeter span in mm (default 5.5 mm)

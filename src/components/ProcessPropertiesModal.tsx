@@ -56,6 +56,10 @@ import { getDefaultStepTitle } from '../lib/stepDefaults';
 import { resolveResistMaterialId, getMaterialById } from '../lib/materials';
 import { resolveFlowParameters } from '../lib/variableUtils';
 import {
+  isWetEtchType,
+  isBothSidesDepositionMethod,
+} from '../lib/waferEdgeSimulator';
+import {
   ThicknessUnit,
   formatThickness,
   formatCleanDecimal,
@@ -838,8 +842,12 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         )
       : undefined;
 
+    const wasWet = isWetEtchType(prevEtch.etchType);
+    const isNextWet = isWetEtchType(recipe.etchType);
+
     onUpdateStepAtIndex(stepIdx, {
       ...step,
+      ...(isNextWet && !wasWet ? { side: 'both' as const } : {}),
       thickness: derivedDepth,
       etch: {
         ...prevEtch,
@@ -858,6 +866,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         rateMode,
         etchTimeSec,
         depth: derivedDepth,
+        ...(isNextWet ? { edgeRingEnabled: false } : {}),
       },
       toolRecipe: {
         ...(step.toolRecipe || {
@@ -1284,7 +1293,32 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   } else if (method === 'Dry Film Lamination') {
                     depositionType = 'dry-film';
                   }
-                  patchDep({ method, depositionType });
+                  const wasPlating =
+                    dep.method === 'Electroplating' ||
+                    dep.method === 'Electroless Plating';
+                  const isNextPlating =
+                    method === 'Electroplating' ||
+                    method === 'Electroless Plating';
+                  const wasBothSides = isBothSidesDepositionMethod(dep.method);
+                  const isNextBothSides = isBothSidesDepositionMethod(method);
+                  onUpdateStepAtIndex(idx, {
+                    ...step,
+                    ...(isNextBothSides && !wasBothSides
+                      ? { side: 'both' as const }
+                      : {}),
+                    thickness: dep.thickness,
+                    deposition: {
+                      ...dep,
+                      method,
+                      depositionType,
+                      ...(isNextPlating && !wasPlating
+                        ? {
+                            platingSelective: dep.platingSelective ?? true,
+                            platingSeedScope: dep.platingSeedScope ?? 'conductive',
+                          }
+                        : {}),
+                    },
+                  });
                 }}
                 className="w-full px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700/80 text-[10.5px] text-slate-200 focus:outline-none cursor-pointer"
               >
@@ -1351,12 +1385,22 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
             <div className="space-y-1">
               <select
                 value={etch.etchType}
-                onChange={(e) =>
-                  patchEtch({
-                    etchType: e.target.value as EtchConfig['etchType'],
-                    etchRecipeId: undefined,
-                  })
-                }
+                onChange={(e) => {
+                  const nextEtchType = e.target.value as EtchConfig['etchType'];
+                  const wasWet = isWetEtchType(etch.etchType);
+                  const isNextWet = isWetEtchType(nextEtchType);
+                  onUpdateStepAtIndex(idx, {
+                    ...step,
+                    ...(isNextWet && !wasWet ? { side: 'both' as const } : {}),
+                    thickness: etch.depth,
+                    etch: {
+                      ...etch,
+                      etchType: nextEtchType,
+                      etchRecipeId: undefined,
+                      ...(isNextWet ? { edgeRingEnabled: false } : {}),
+                    },
+                  });
+                }}
                 className="w-full px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700/80 text-[10.5px] text-slate-200 focus:outline-none cursor-pointer"
               >
                 {SUB_MECHANISM_OPTIONS.etch.map((opt) => (

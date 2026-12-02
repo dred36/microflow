@@ -256,7 +256,17 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
   const [showEbrOverlay, setShowEbrOverlay] = useState<boolean>(true);
   const [showRingOverlay, setShowRingOverlay] = useState<boolean>(true);
   const [hoverColIdx, setHoverColIdx] = useState<number | null>(null);
+  const [isThicknessFocused, setIsThicknessFocused] = useState<boolean>(false);
+  const [thicknessDraft, setThicknessDraft] = useState<string>(() =>
+    String(+simResult.nominalWaferThicknessUm.toFixed(1))
+  );
   const svgRef = useRef<SVGSVGElement>(null);
+
+  useEffect(() => {
+    if (!isThicknessFocused) {
+      setThicknessDraft(String(+simResult.nominalWaferThicknessUm.toFixed(1)));
+    }
+  }, [simResult.nominalWaferThicknessUm, isThicknessFocused]);
 
   // Clamp snapshot index when steps change
   const clampedSnapIndex = Math.max(
@@ -310,7 +320,7 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
 
   const baseSubMat = getMaterialById(
     flow.materials,
-    flow.substrateLayers?.[0]?.materialId || flow.substrateMaterialId || 'mat_si_sub'
+    simResult.baseSubMaterialId
   );
 
   // Coordinate mapping for SVG
@@ -322,7 +332,14 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
 
   // Visual wafer half-thickness & thin-film scaling so nanometer films & millimeter bevel both stay legible
   const nominalHalfUm = simResult.nominalWaferThicknessUm / 2;
-  const visualHalfWaferUm = focusView === 'full-bevel' ? 34 : 22;
+  const thicknessRatio = Math.max(
+    0.12,
+    Math.min(2.2, simResult.nominalWaferThicknessUm / 725)
+  );
+  const visualHalfWaferUm =
+    focusView === 'full-bevel'
+      ? Math.max(10, Math.min(44, 30 * Math.pow(thicknessRatio, 0.52)))
+      : 22;
 
   // Compute max physical front & back film thickness across all snapshots for stable 'auto' magnification
   const { maxFrontFilmUm, maxBackFilmUm } = useMemo(() => {
@@ -551,7 +568,7 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                 <span className="text-slate-600">·</span>
                 <span className="text-xs font-mono text-slate-400 tabular-nums">
                   {simResult.config.diameterMm} mm {simResult.config.bevelProfile} bevel ·{' '}
-                  {Math.round(simResult.nominalWaferThicknessUm)} µm thick ·{' '}
+                  {+simResult.nominalWaferThicknessUm.toFixed(1)} µm thick ·{' '}
                   {spanMm.toFixed(1)} mm perimeter
                 </span>
               </div>
@@ -747,6 +764,182 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                   />
                 </div>
               </div>
+
+              {/* Wafer Thickness & Core Layer Detection */}
+              <div className="space-y-1.5 pt-0.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400 mb-0.5">
+                      <span>Wafer Thickness</span>
+                      {simResult.thicknessSource === 'custom' ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateWaferEdgeConfig({
+                              matchSubstrateThickness: undefined,
+                              waferThicknessUm: undefined,
+                            })
+                          }
+                          className="text-[9.5px] font-mono text-cyan-400 hover:text-cyan-300 hover:underline whitespace-nowrap shrink-0"
+                          title="Reset wafer thickness to automatic Substrate Core / SEMI default"
+                        >
+                          Reset Auto
+                        </button>
+                      ) : (
+                        <span
+                          className="text-[9.5px] font-mono text-slate-500 truncate"
+                          title={
+                            simResult.thicknessSource === 'substrate-core'
+                              ? `Matched to Substrate Core #${simResult.coreLayerIndex + 1} (${+simResult.substrateCoreThicknessUm.toFixed(2)} µm)`
+                              : `Substrate core slice is ${+simResult.substrateCoreThicknessUm.toFixed(2)} µm, using ${simResult.config.diameterMm} mm SEMI standard (${simResult.diameterDefaultThicknessUm} µm)`
+                          }
+                        >
+                          {simResult.thicknessSource === 'substrate-core'
+                            ? `Core #${simResult.coreLayerIndex + 1}`
+                            : 'SEMI Auto'}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="number"
+                        min={0.5}
+                        max={3000}
+                        step="any"
+                        value={
+                          isThicknessFocused
+                            ? thicknessDraft
+                            : String(+simResult.nominalWaferThicknessUm.toFixed(1))
+                        }
+                        onFocus={(e) => {
+                          setIsThicknessFocused(true);
+                          setThicknessDraft(
+                            String(+simResult.nominalWaferThicknessUm.toFixed(1))
+                          );
+                          e.target.select();
+                        }}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setThicknessDraft(raw);
+                          const parsed = parseFloat(raw);
+                          if (Number.isFinite(parsed) && parsed >= 0.5 && parsed <= 3000) {
+                            updateWaferEdgeConfig({
+                              matchSubstrateThickness: false,
+                              waferThicknessUm: parsed,
+                            });
+                          }
+                        }}
+                        onBlur={() => {
+                          const parsed = parseFloat(thicknessDraft);
+                          if (Number.isFinite(parsed) && parsed > 0) {
+                            const clamped = Math.max(0.5, Math.min(3000, parsed));
+                            updateWaferEdgeConfig({
+                              matchSubstrateThickness: false,
+                              waferThicknessUm: clamped,
+                            });
+                            setThicknessDraft(String(+clamped.toFixed(1)));
+                          } else {
+                            setThicknessDraft(
+                              String(+simResult.nominalWaferThicknessUm.toFixed(1))
+                            );
+                          }
+                          setIsThicknessFocused(false);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            (e.target as HTMLInputElement).blur();
+                          } else if (e.key === 'Escape') {
+                            setThicknessDraft(
+                              String(+simResult.nominalWaferThicknessUm.toFixed(1))
+                            );
+                            setIsThicknessFocused(false);
+                            (e.target as HTMLInputElement).blur();
+                          }
+                        }}
+                        aria-label="Wafer thickness in micrometers"
+                        className="w-full min-w-0 px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-200 text-[11px] font-mono tabular-nums focus:outline-none focus:border-cyan-500"
+                      />
+                      <span className="text-[10.5px] font-mono text-slate-400 shrink-0">
+                        µm
+                      </span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400 mb-0.5">
+                      <span>Wafer Core</span>
+                      {simResult.config.coreLayerId ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateWaferEdgeConfig({ coreLayerId: undefined })
+                          }
+                          className="text-[9.5px] font-mono text-cyan-400 hover:text-cyan-300 hover:underline whitespace-nowrap shrink-0"
+                          title="Auto-detect bulk wafer core layer"
+                        >
+                          Auto
+                        </button>
+                      ) : (
+                        <span className="text-[9.5px] font-mono text-slate-500 tabular-nums shrink-0">
+                          {simResult.lowerSubstrateLayerCount > 0 ||
+                          simResult.upperSubstrateLayerCount > 0
+                            ? `${simResult.lowerSubstrateLayerCount}B / ${simResult.upperSubstrateLayerCount}T`
+                            : 'Single'}
+                        </span>
+                      )}
+                    </div>
+                    {(flow.substrateLayers?.length ?? 0) > 1 ? (
+                      <select
+                        value={simResult.baseSubLayerId}
+                        onChange={(e) =>
+                          updateWaferEdgeConfig({ coreLayerId: e.target.value })
+                        }
+                        aria-label="Wafer core substrate layer"
+                        className="w-full px-1.5 py-1 rounded bg-slate-950 border border-slate-700 text-slate-200 text-[10.5px] focus:outline-none focus:border-cyan-500 truncate"
+                      >
+                        {flow.substrateLayers.map((sl, idx) => {
+                          const sm = getMaterialById(flow.materials, sl.materialId);
+                          return (
+                            <option key={sl.id} value={sl.id}>
+                              #{idx + 1} {sl.name || sm.name} ({sm.formula})
+                            </option>
+                          );
+                        })}
+                      </select>
+                    ) : (
+                      <div
+                        className="w-full px-2 py-1 rounded bg-slate-950/70 border border-slate-800 text-slate-300 text-[10.5px] truncate"
+                        title={`${simResult.baseSubLayerName} (${baseSubMat.formula})`}
+                      >
+                        #1 {baseSubMat.formula}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <label className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-950/60 border border-slate-800/90 hover:border-slate-700 cursor-pointer text-[10.5px] text-slate-300 select-none transition-colors">
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={
+                        simResult.config.matchSubstrateThickness ??
+                        simResult.thicknessSource === 'substrate-core'
+                      }
+                      onChange={(e) =>
+                        updateWaferEdgeConfig({
+                          matchSubstrateThickness: e.target.checked,
+                          waferThicknessUm: undefined,
+                        })
+                      }
+                      className="rounded bg-slate-800 border-slate-600 text-cyan-500 focus:ring-0"
+                    />
+                    <span className="truncate">Match substrate thickness</span>
+                  </span>
+                  <span className="font-mono text-[10px] text-cyan-300/90 tabular-nums shrink-0">
+                    {+simResult.substrateCoreThicknessUm.toFixed(2)} µm
+                  </span>
+                </label>
+              </div>
             </div>
 
             {/* Process Steps & Inline EBR / Edge Ring Editor */}
@@ -784,6 +977,10 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                   flowStep?.type === 'deposition' &&
                   (flowStep.deposition?.method === 'Sputter' ||
                     flowStep.deposition?.method === 'E-Beam Evaporation');
+                const isPlatingDep =
+                  flowStep?.type === 'deposition' &&
+                  (flowStep.deposition?.method === 'Electroplating' ||
+                    flowStep.deposition?.method === 'Electroless Plating');
 
                 return (
                   <div
@@ -874,6 +1071,24 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                                   {flowStep.deposition?.edgeShadowShieldEnabled
                                     ? `Shield ${(flowStep.deposition.edgeShadowShieldMm ?? 2.0).toFixed(1)} mm`
                                     : 'No Shield'}
+                                </span>
+                              </>
+                            )}
+                            {isPlatingDep && (
+                              <>
+                                <span className="text-slate-600">·</span>
+                                <span
+                                  className={
+                                    flowStep.deposition?.platingSelective
+                                      ? 'text-cyan-300'
+                                      : 'text-amber-300'
+                                  }
+                                >
+                                  {flowStep.deposition?.platingSelective
+                                    ? flowStep.deposition.platingSeedScope === 'metal-only'
+                                      ? 'Seed: Metals'
+                                      : 'Seed: Metals/Si'
+                                    : 'Blanket Plating'}
                                 </span>
                               </>
                             )}
@@ -1161,6 +1376,77 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                               }
                               className="w-full accent-violet-500"
                             />
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Quick Inline Selective Seed-Surface Plating Controls */}
+                    {isSelected && isPlatingDep && flowStep?.deposition && (
+                      <div className="px-2.5 pb-2.5 pt-1.5 border-t border-slate-700/70 space-y-2 bg-slate-900/50 rounded-b-lg">
+                        <label className="flex items-center gap-1.5 cursor-pointer text-[11px] font-medium text-cyan-200">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(flowStep.deposition.platingSelective)}
+                            onChange={(e) =>
+                              onUpdateStepAtIndex(snap.stepIndex, {
+                                ...flowStep,
+                                deposition: {
+                                  ...flowStep.deposition!,
+                                  platingSelective: e.target.checked,
+                                  platingSeedScope:
+                                    flowStep.deposition?.platingSeedScope ??
+                                    'conductive',
+                                },
+                              })
+                            }
+                            className="rounded bg-slate-800 border-slate-600 text-cyan-500 focus:ring-0"
+                          />
+                          <span>Selective Seed-Surface Plating</span>
+                        </label>
+
+                        {flowStep.deposition.platingSelective && (
+                          <div className="grid grid-cols-2 gap-1 bg-slate-950 p-0.5 rounded border border-slate-800 text-[10px]">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateStepAtIndex(snap.stepIndex, {
+                                  ...flowStep,
+                                  deposition: {
+                                    ...flowStep.deposition!,
+                                    platingSeedScope: 'conductive',
+                                  },
+                                })
+                              }
+                              className={`py-0.5 px-1.5 rounded font-medium transition-colors ${
+                                (flowStep.deposition.platingSeedScope ??
+                                  'conductive') === 'conductive'
+                                  ? 'bg-cyan-600 text-white'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              Metals &amp; Si
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateStepAtIndex(snap.stepIndex, {
+                                  ...flowStep,
+                                  deposition: {
+                                    ...flowStep.deposition!,
+                                    platingSeedScope: 'metal-only',
+                                  },
+                                })
+                              }
+                              className={`py-0.5 px-1.5 rounded font-medium transition-colors ${
+                                flowStep.deposition.platingSeedScope ===
+                                'metal-only'
+                                  ? 'bg-cyan-600 text-white'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              Metals Only
+                            </button>
                           </div>
                         )}
                       </div>
@@ -1536,7 +1822,7 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                         y={mapZ(0) - 5}
                         className="fill-slate-300 font-mono text-[9.5px]"
                       >
-                        Wafer Core ({Math.round(simResult.nominalWaferThicknessUm)} µm total, vertical scale compressed)
+                        Wafer Core · {baseSubMat.formula} ({+simResult.nominalWaferThicknessUm.toFixed(1)} µm total, vertical scale compressed)
                       </text>
                     </g>
                   )}

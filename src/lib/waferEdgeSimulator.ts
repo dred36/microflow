@@ -7,14 +7,22 @@ import {
   ProcessFlow,
   ProcessStep,
   Material,
+  SubstrateLayer,
   WaferEdgeConfig,
   WaferEdgeBevelProfile,
+  DepositionConfig,
   EtchConfig,
   EtchRecipe,
 } from '../types/microfab';
 
 export function isWetEtchType(etchType?: EtchConfig['etchType']): boolean {
   return etchType === 'wet-isotropic' || etchType === 'wet-koh';
+}
+
+export function isBothSidesDepositionMethod(
+  method?: DepositionConfig['method']
+): boolean {
+  return method === 'Thermal Oxidation' || method === 'LPCVD';
 }
 import {
   getMaterialById,
@@ -116,13 +124,37 @@ export interface WaferEdgeStepSnapshot {
   };
 }
 
+export interface ResolvedWaferEdgeConfig {
+  diameterMm: number;
+  waferThicknessUm?: number;
+  matchSubstrateThickness?: boolean;
+  coreLayerId?: string;
+  bevelProfile: WaferEdgeBevelProfile;
+  bevelWidthMm: number;
+  viewSpanMm: number;
+}
+
+export type WaferThicknessSource =
+  | 'custom'
+  | 'substrate-core'
+  | 'diameter-default';
+
 export interface WaferEdgeSimulationResult {
-  config: Required<WaferEdgeConfig>;
+  config: ResolvedWaferEdgeConfig;
   nominalWaferThicknessUm: number;
+  thicknessSource: WaferThicknessSource;
+  diameterDefaultThicknessUm: number;
+  baseSubLayerId: string;
+  baseSubLayerName: string;
+  baseSubMaterialId: string;
+  coreLayerIndex: number;
+  substrateCoreThicknessUm: number;
+  lowerSubstrateLayerCount: number;
+  upperSubstrateLayerCount: number;
   snapshots: WaferEdgeStepSnapshot[];
 }
 
-const DEFAULT_WAFER_THICKNESS_BY_DIAMETER: Record<number, number> = {
+export const DEFAULT_WAFER_THICKNESS_BY_DIAMETER: Record<number, number> = {
   100: 525,
   150: 675,
   200: 725,
@@ -132,57 +164,157 @@ const DEFAULT_WAFER_THICKNESS_BY_DIAMETER: Record<number, number> = {
 export function resolveWaferEdgeConfig(
   flow: ProcessFlow,
   override?: WaferEdgeConfig
-): Required<WaferEdgeConfig> {
+): ResolvedWaferEdgeConfig {
   const src = override ?? flow.waferEdge ?? {};
   const diameterMm = src.diameterMm ?? 200;
+  const rawThickness = src.waferThicknessUm;
+  const waferThicknessUm =
+    rawThickness !== undefined && Number.isFinite(rawThickness) && rawThickness > 0
+      ? Math.max(0.5, Math.min(3000, rawThickness))
+      : undefined;
+  const matchSubstrateThickness = src.matchSubstrateThickness;
+  const coreLayerId = src.coreLayerId ? src.coreLayerId : undefined;
   const bevelProfile: WaferEdgeBevelProfile = src.bevelProfile ?? 'rounded';
   const bevelWidthMm = Math.max(0.15, Math.min(1.2, src.bevelWidthMm ?? 0.45));
   const viewSpanMm = Math.max(3.0, Math.min(8.0, src.viewSpanMm ?? 5.5));
   return {
     diameterMm,
+    waferThicknessUm,
+    matchSubstrateThickness,
+    coreLayerId,
     bevelProfile,
     bevelWidthMm,
     viewSpanMm,
   };
 }
 
+/**
+ * Identifies the bulk wafer core layer within a multi-layer substrate stack
+ * instead of assuming substrateLayers[0] is always the wafer core.
+ */
+export function resolveWaferCoreLayerIndex(
+  substrateLayers: SubstrateLayer[],
+  materials: Material[],
+  preferredCoreLayerId?: string
+): number {
+  if (substrateLayers.length <= 1) return 0;
+
+  if (preferredCoreLayerId) {
+    const explicitIdx = substrateLayers.findIndex(
+      (l) => l.id === preferredCoreLayerId
+    );
+    if (explicitIdx >= 0) return explicitIdx;
+  }
+
+  // Macroscopic layers (>= 20 µm = 20,000 nm) unambiguously identify physical wafer handles/cores
+  const maxThickNm = Math.max(...substrateLayers.map((l) => l.thickness || 0));
+  if (maxThickNm >= 20000) {
+    let bestIdx = 0;
+    let bestScore = -Infinity;
+    substrateLayers.forEach((layer, idx) => {
+      const mat = getMaterialById(materials, layer.materialId);
+      const t = layer.thickness || 0;
+      const name = layer.name || '';
+      const hasCoreName = /\b(bulk|wafer|handle|core|substrate)\b/i.test(name);
+      const tieBonus =
+        (mat.category === 'substrate' ? maxThickNm * 0.08 : 0) +
+        (hasCoreName ? maxThickNm * 0.04 : 0) +
+        (mat.category === 'semiconductor' ? maxThickNm * 0.02 : 0);
+      const score = t + tieBonus;
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = idx;
+      }
+    });
+    return bestIdx;
+  }
+
+  // Representative micro-scale stack (< 20 µm): rank by material role, layer naming, and thickness
+  let bestIdx = 0;
+  let bestScore = -Infinity;
+  substrateLayers.forEach((layer, idx) => {
+    const mat = getMaterialById(materials, layer.materialId);
+    const name = layer.name || '';
+    let score = 0;
+    if (mat.category === 'substrate') score += 1000;
+    else if (mat.category === 'semiconductor') score += 350;
+    else if (mat.category === 'metal' || mat.category === 'photoresist') score -= 300;
+
+    if (/\b(bulk|wafer|handle|core)\b/i.test(name)) score += 900;
+    else if (/\bsubstrate\b/i.test(name)) score += 450;
+
+    // Modest thickness tie-breaker so thicker structural layers win within the same class
+    score += Math.min(250, (layer.thickness || 0) / 40);
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = idx;
+    }
+  });
+
+  return bestIdx;
+}
+
 function computeBevelProfile(
   distFromEdgeMm: number,
   bevelWidthMm: number,
-  profile: WaferEdgeBevelProfile
+  profile: WaferEdgeBevelProfile,
+  nominalWaferThicknessUm: number
 ): { normZ: number; slopeCos: number } {
   if (distFromEdgeMm >= bevelWidthMm) {
     return { normZ: 1, slopeCos: 1 };
   }
-  const u = Math.max(0, Math.min(1, distFromEdgeMm / Math.max(0.05, bevelWidthMm)));
+  const safeBevelMm = Math.max(0.05, bevelWidthMm);
+  const u = Math.max(0, Math.min(1, distFromEdgeMm / safeBevelMm));
+  // Physical bevel slope aspect: half-wafer thickness (mm) divided by radial bevel width (mm)
+  const halfThickMm = Math.max(0.005, nominalWaferThicknessUm / 2000);
+  const bevelAspect = halfThickMm / safeBevelMm;
 
   if (profile === 'square') {
     const lip = 0.06;
     if (u >= lip) return { normZ: 1, slopeCos: 1 };
+    const dNorm = 1 / lip;
+    const slopeCos = Math.max(
+      0.12,
+      Math.min(1, 1 / Math.sqrt(1 + Math.pow(bevelAspect * dNorm, 2)))
+    );
     return {
       normZ: u / lip,
-      slopeCos: 0.2 + 0.8 * (u / lip),
+      slopeCos,
     };
   }
 
   if (profile === 'chamfered') {
-    // Lower steep apex nose (0..0.16) + 22-deg primary bevel chamfer (0.16..1.0)
+    // Lower steep apex nose (0..0.16) + primary bevel chamfer (0.16..1.0)
     if (u < 0.16) {
+      const dNorm = 0.28 / 0.16;
+      const slopeCos = Math.max(
+        0.16,
+        Math.min(1, 1 / Math.sqrt(1 + Math.pow(bevelAspect * dNorm, 2)))
+      );
       return {
         normZ: (u / 0.16) * 0.28,
-        slopeCos: 0.25,
+        slopeCos,
       };
     }
+    const dNorm = 0.72 / 0.84;
+    const slopeCos = Math.max(
+      0.32,
+      Math.min(0.98, 1 / Math.sqrt(1 + Math.pow(bevelAspect * dNorm, 2)))
+    );
     return {
       normZ: 0.28 + ((u - 0.16) / 0.84) * 0.72,
-      slopeCos: 0.78,
+      slopeCos,
     };
   }
 
   // 'rounded' SEMI T-profile elliptical bevel
   const normZ = Math.sqrt(Math.max(0, 1 - (1 - u) * (1 - u)));
-  // Derivative d(normZ)/du increases near u -> 0, giving realistic slope drop-off
-  const slopeCos = Math.max(0.14, Math.min(1, 0.14 + 0.86 * Math.pow(u, 0.55)));
+  const dNorm = (1 - u) / Math.max(0.12, normZ);
+  const slopeCos = Math.max(
+    0.14,
+    Math.min(1, 1 / Math.sqrt(1 + Math.pow(bevelAspect * dNorm, 2)))
+  );
   return { normZ, slopeCos };
 }
 
@@ -237,6 +369,23 @@ function getEffectiveOxideNmAboveSi(
   let oxideNm = 0;
   for (let i = col.frontLayers.length - 1; i >= 0; i--) {
     const seg = col.frontLayers[i];
+    const mat = getMaterialById(materials, seg.materialId);
+    if (isSiliconOxideMaterial(mat)) {
+      oxideNm += seg.thicknessNm;
+    } else if (isThermalOxidizableSiliconMaterial(mat)) {
+      break;
+    }
+  }
+  return oxideNm;
+}
+
+function getEffectiveBackOxideNmAboveSi(
+  col: WaferEdgeColumn,
+  materials: Material[]
+): number {
+  let oxideNm = 0;
+  for (let i = col.backLayers.length - 1; i >= 0; i--) {
+    const seg = col.backLayers[i];
     const mat = getMaterialById(materials, seg.materialId);
     if (isSiliconOxideMaterial(mat)) {
       oxideNm += seg.thicknessNm;
@@ -402,15 +551,48 @@ export function simulateWaferEdge(
           },
         ];
 
-  const baseSubLayer = substrateLayers[0];
-  const upperSubLayers = substrateLayers.slice(1);
+  const coreLayerIndex = resolveWaferCoreLayerIndex(
+    substrateLayers,
+    materials,
+    config.coreLayerId
+  );
+  const baseSubLayer = substrateLayers[coreLayerIndex];
+  const baseSubMat = getMaterialById(materials, baseSubLayer.materialId);
+  const lowerSubLayers = substrateLayers.slice(0, coreLayerIndex);
+  const upperSubLayers = substrateLayers.slice(coreLayerIndex + 1);
 
-  // Physical wafer thickness in µm for macro bevel geometry
-  const rawBaseSubUm = (baseSubLayer?.thickness || 3000) / 1000;
-  const nominalWaferThicknessUm =
-    rawBaseSubUm >= 100
-      ? rawBaseSubUm
-      : DEFAULT_WAFER_THICKNESS_BY_DIAMETER[config.diameterMm] ?? 725;
+  // Physical wafer thickness in µm for macro bevel geometry & slope physics
+  const substrateCoreThicknessUm = Math.max(
+    0.05,
+    (baseSubLayer?.thickness || 3000) / 1000
+  );
+  const diameterDefaultThicknessUm =
+    DEFAULT_WAFER_THICKNESS_BY_DIAMETER[config.diameterMm] ?? 725;
+  let nominalWaferThicknessUm: number;
+  let thicknessSource: WaferThicknessSource;
+  if (config.matchSubstrateThickness === true) {
+    nominalWaferThicknessUm = substrateCoreThicknessUm;
+    thicknessSource = 'substrate-core';
+  } else if (config.matchSubstrateThickness === false) {
+    if (config.waferThicknessUm !== undefined) {
+      nominalWaferThicknessUm = config.waferThicknessUm;
+      thicknessSource = 'custom';
+    } else {
+      nominalWaferThicknessUm = diameterDefaultThicknessUm;
+      thicknessSource = 'diameter-default';
+    }
+  } else if (config.waferThicknessUm !== undefined) {
+    nominalWaferThicknessUm = config.waferThicknessUm;
+    thicknessSource = 'custom';
+  } else if (substrateCoreThicknessUm >= 15) {
+    // Respect physical core wafer thicknesses (>= 15 µm, including thinned MEMS/3DIC wafers)
+    nominalWaferThicknessUm = substrateCoreThicknessUm;
+    thicknessSource = 'substrate-core';
+  } else {
+    // Micro cross-section slice heights (< 15 µm, e.g. 3000 nm) map to SEMI diameter nominal thickness
+    nominalWaferThicknessUm = diameterDefaultThicknessUm;
+    thicknessSource = 'diameter-default';
+  }
   const halfWaferUm = nominalWaferThicknessUm / 2;
 
   const numCols = 220;
@@ -421,12 +603,13 @@ export function simulateWaferEdge(
     const { normZ, slopeCos } = computeBevelProfile(
       distFromEdgeMm,
       config.bevelWidthMm,
-      config.bevelProfile
+      config.bevelProfile,
+      nominalWaferThicknessUm
     );
     const baseTopUm = halfWaferUm * normZ;
     const baseBotUm = -halfWaferUm * normZ;
 
-    // Upper substrate layers (e.g., BOX + SOI device layer) typically stop inside the bevel shoulder (~0.65 mm from edge)
+    // Upper substrate layers (above core, e.g. BOX + SOI device layer) inset inside the bevel shoulder
     const upperLayers: EdgeFilmSegment[] = [];
     if (upperSubLayers.length > 0) {
       const soiEdgeInsetMm = Math.max(config.bevelWidthMm + 0.15, 0.65);
@@ -436,6 +619,28 @@ export function simulateWaferEdge(
           upperLayers.push({
             materialId: ul.materialId,
             thicknessNm: Math.max(1, ul.thickness * taper),
+            stepId: 'substrate',
+          });
+        }
+      }
+    }
+
+    // Lower/backside substrate layers (below core) stack outward from subBotUm downward
+    const lowerBackLayers: EdgeFilmSegment[] = [];
+    if (lowerSubLayers.length > 0) {
+      const lowerEdgeInsetMm = config.bevelWidthMm * 0.45;
+      if (distFromEdgeMm >= lowerEdgeInsetMm) {
+        const taper = Math.min(
+          1,
+          (distFromEdgeMm - lowerEdgeInsetMm) /
+            Math.max(0.12, config.bevelWidthMm * 0.55)
+        );
+        for (let li = lowerSubLayers.length - 1; li >= 0; li--) {
+          const ll = lowerSubLayers[li];
+          lowerBackLayers.push({
+            materialId: ll.materialId,
+            thicknessNm: Math.max(1, ll.thickness * taper),
+            stepId: 'substrate',
           });
         }
       }
@@ -452,7 +657,7 @@ export function simulateWaferEdge(
       subBotUm: baseBotUm,
       upperSubstrateLayers: upperLayers,
       frontLayers: [],
-      backLayers: [],
+      backLayers: lowerBackLayers,
       subEtchedNm: 0,
       subEtchedTopNm: 0,
       subEtchedBotNm: 0,
@@ -473,14 +678,28 @@ export function simulateWaferEdge(
     materials
   );
 
+  const stackSummaryParts: string[] = [];
+  if (lowerSubLayers.length > 0) {
+    stackSummaryParts.push(`${lowerSubLayers.length} lower/backside`);
+  }
+  if (upperSubLayers.length > 0) {
+    stackSummaryParts.push(`${upperSubLayers.length} upper/frontside`);
+  }
+  const thicknessDesc =
+    thicknessSource === 'substrate-core'
+      ? `${+nominalWaferThicknessUm.toFixed(1)} µm from substrate core`
+      : thicknessSource === 'custom'
+      ? `${+nominalWaferThicknessUm.toFixed(1)} µm custom thickness`
+      : `${Math.round(nominalWaferThicknessUm)} µm SEMI default (core slice ${+substrateCoreThicknessUm.toFixed(1)} µm)`;
+
   const baseDiagnostics: WaferEdgeDiagnostic[] = [
     {
       id: 'sub_init',
       severity: 'nominal',
       title: `${config.diameterMm} mm Wafer Bevel Initialized`,
-      detail: `${config.bevelProfile.toUpperCase()} bevel (${config.bevelWidthMm.toFixed(2)} mm transition, ${Math.round(nominalWaferThicknessUm)} µm nominal thickness)${
-        upperSubLayers.length > 0
-          ? ` with ${upperSubLayers.length} upper substrate stack layer(s) inset from bevel shoulder.`
+      detail: `${config.bevelProfile.toUpperCase()} bevel (${config.bevelWidthMm.toFixed(2)} mm transition, ${thicknessDesc}); core #${coreLayerIndex + 1} "${baseSubLayer.name || baseSubMat.name}" (${baseSubMat.formula})${
+        stackSummaryParts.length > 0
+          ? ` with ${stackSummaryParts.join(' & ')} substrate layer(s).`
           : '.'
       }`,
     },
@@ -555,10 +774,47 @@ export function simulateWaferEdge(
       const isSpin = dep.depositionType === 'spin-coat' || dep.method === 'Spin Coat';
       const isDryFilm =
         dep.depositionType === 'dry-film' || dep.method === 'Dry Film Lamination';
+      const isPlatingMethod =
+        dep.method === 'Electroplating' || dep.method === 'Electroless Plating';
       const isPlating =
-        dep.depositionType === 'bottom-up' ||
-        dep.method === 'Electroplating' ||
-        dep.method === 'Electroless Plating';
+        dep.depositionType === 'bottom-up' || isPlatingMethod;
+      const selectivePlating =
+        isPlatingMethod && Boolean(dep.platingSelective);
+      const seedScope = dep.platingSeedScope ?? 'conductive';
+      const isSeedMaterial = (checkMatId: string): boolean => {
+        if (!selectivePlating) return true;
+        const m = getMaterialById(materials, checkMatId);
+        if (seedScope === 'metal-only') {
+          return m.category === 'metal';
+        }
+        return (
+          m.category === 'metal' ||
+          m.category === 'semiconductor' ||
+          (m.category === 'substrate' && !isSiliconOxideMaterial(m))
+        );
+      };
+      const hasExposedSeedOnSide = (
+        c: WaferEdgeColumn,
+        targetSide: 'front' | 'back'
+      ): boolean => {
+        if (!selectivePlating) return true;
+        if (targetSide === 'back') {
+          const topBack = c.backLayers[c.backLayers.length - 1];
+          return isSeedMaterial(
+            topBack ? topBack.materialId : baseSubLayer.materialId
+          );
+        }
+        const topFront = c.frontLayers[c.frontLayers.length - 1];
+        if (topFront) return isSeedMaterial(topFront.materialId);
+        const topUpper =
+          c.upperSubstrateLayers[c.upperSubstrateLayers.length - 1];
+        if (topUpper) return isSeedMaterial(topUpper.materialId);
+        return isSeedMaterial(baseSubLayer.materialId);
+      };
+      let platedColCount = 0;
+      let bevelPlatedColCount = 0;
+      let skippedNoSeedColCount = 0;
+
       const isPvdMethod =
         dep.method === 'Sputter' || dep.method === 'E-Beam Evaporation';
       const shadowShieldEnabled =
@@ -590,11 +846,14 @@ export function simulateWaferEdge(
             ? getMaterialById(materials, topUpper.materialId)
             : getMaterialById(materials, baseSubLayer.materialId);
 
-          // Check if barrier (e.g. Si3N4 or metal) blocks oxidation
-          const topIsBarrier =
-            topSeg &&
-            !isSiliconOxideMaterial(topMat) &&
-            !isThermalOxidizableSiliconMaterial(topMat);
+          // Check if barrier (e.g. Si3N4 or metal, or non-oxidizable upper/core substrate) blocks oxidation
+          const topIsBarrier = topSeg
+            ? !isSiliconOxideMaterial(topMat) &&
+              !isThermalOxidizableSiliconMaterial(topMat)
+            : topUpper
+            ? !isSiliconOxideMaterial(topMat) &&
+              !isThermalOxidizableSiliconMaterial(topMat)
+            : !isThermalOxidizableSiliconMaterial(topMat);
 
           if (!topIsBarrier) {
             const consumedSi = growthNm * 0.46;
@@ -609,17 +868,37 @@ export function simulateWaferEdge(
                 stepId: step.id,
               });
             } else {
-              col.subTopUm = Math.max(0, col.subTopUm - consumedSi / 1000);
+              col.subTopUm = Math.max(col.subBotUm, col.subTopUm - consumedSi / 1000);
               col.frontLayers = mergeTopLayer(col.frontLayers, {
                 materialId: matId,
                 thicknessNm: growthNm,
                 stepId: step.id,
               });
             }
-            // Thermal oxidation also grows on backside/bevel in furnace
-            if (side === 'both' || onBevel || d <= 2.0) {
-              const backGrowth = side === 'both' ? growthNm : growthNm * 0.85;
-              col.subBotUm = Math.min(0, col.subBotUm + (backGrowth * 0.46) / 1000);
+          }
+
+          // Thermal oxidation also grows on backside/bevel in furnace unless blocked by backside barrier
+          if (side === 'both' || onBevel || d <= 2.0) {
+            const backTopSeg = col.backLayers[col.backLayers.length - 1];
+            const backTopMat = backTopSeg
+              ? getMaterialById(materials, backTopSeg.materialId)
+              : baseSubMat;
+            const backIsBarrier = backTopSeg
+              ? !isSiliconOxideMaterial(backTopMat) &&
+                !isThermalOxidizableSiliconMaterial(backTopMat)
+              : !isThermalOxidizableSiliconMaterial(backTopMat);
+            if (!backIsBarrier) {
+              const existingBackOxNm = getEffectiveBackOxideNmAboveSi(col, materials);
+              const backDg =
+                existingBackOxNm > 0
+                  ? 1 / (1 + existingBackOxNm / Math.max(40, thicknessNm))
+                  : 1;
+              const backGrowth =
+                (side === 'both' ? thicknessNm * backDg : thicknessNm * backDg * 0.85);
+              col.subBotUm = Math.min(
+                col.subTopUm,
+                col.subBotUm + (backGrowth * 0.46) / 1000
+              );
               col.backLayers = mergeTopLayer(col.backLayers, {
                 materialId: matId,
                 thicknessNm: backGrowth,
@@ -699,13 +978,16 @@ export function simulateWaferEdge(
           const crowdBoost = isPlating
             ? 1 + 0.18 * Math.exp(-Math.pow((d - 0.9) / 0.5, 2))
             : 1;
-          // Sputter plasma has wider angular scatter onto the bevel nose than line-of-sight E-Beam
-          const dirFactor =
-            dep.method === 'Sputter'
-              ? Math.max(0.22, Math.pow(col.slopeCos, 0.72))
-              : dep.depositionType === 'directional'
-              ? Math.pow(col.slopeCos, 0.95)
-              : Math.pow(col.slopeCos, 1 - 0.65 * stepCov);
+          // Electroplating grows electrochemically on exposed seed surfaces; Sputter/E-Beam scale with bevel angle
+          const dirFactor = isPlating
+            ? onBevel
+              ? 0.88 + 0.12 * col.slopeCos
+              : 1.0
+            : dep.method === 'Sputter'
+            ? Math.max(0.22, Math.pow(col.slopeCos, 0.72))
+            : dep.depositionType === 'directional'
+            ? Math.pow(col.slopeCos, 0.95)
+            : Math.pow(col.slopeCos, 1 - 0.65 * stepCov);
 
           // Edge Shadow Shield exclusion for Sputter or E-Beam Evaporation
           let shieldMask = 1.0;
@@ -723,18 +1005,38 @@ export function simulateWaferEdge(
           const localNm = thicknessNm * dirFactor * crowdBoost * shieldMask;
           if (localNm > 0.5) {
             if (side === 'front' || side === 'both') {
-              col.frontLayers = mergeTopLayer(col.frontLayers, {
-                materialId: matId,
-                thicknessNm: localNm,
-                stepId: step.id,
-              });
+              const frontSeeded =
+                !isPlatingMethod || hasExposedSeedOnSide(col, 'front');
+              if (frontSeeded) {
+                col.frontLayers = mergeTopLayer(col.frontLayers, {
+                  materialId: matId,
+                  thicknessNm: localNm,
+                  stepId: step.id,
+                });
+                if (isPlatingMethod) {
+                  platedColCount += 1;
+                  if (onBevel) bevelPlatedColCount += 1;
+                }
+              } else if (selectivePlating) {
+                skippedNoSeedColCount += 1;
+              }
             }
             if (side === 'back' || side === 'both') {
-              col.backLayers = mergeTopLayer(col.backLayers, {
-                materialId: matId,
-                thicknessNm: localNm,
-                stepId: step.id,
-              });
+              const backSeeded =
+                !isPlatingMethod || hasExposedSeedOnSide(col, 'back');
+              if (backSeeded) {
+                col.backLayers = mergeTopLayer(col.backLayers, {
+                  materialId: matId,
+                  thicknessNm: localNm,
+                  stepId: step.id,
+                });
+                if (isPlatingMethod) {
+                  platedColCount += 1;
+                  if (onBevel) bevelPlatedColCount += 1;
+                }
+              } else if (selectivePlating) {
+                skippedNoSeedColCount += 1;
+              }
             }
           }
         }
@@ -777,6 +1079,44 @@ export function simulateWaferEdge(
           zoneMm: [0, shadowShieldWidthMm],
           stepIndex: idx,
         });
+      } else if (isPlatingMethod) {
+        const scopeLabel =
+          seedScope === 'metal-only' ? 'Metals Only' : 'Metals & Si';
+        const sideLabel =
+          side === 'both' ? 'front & back' : side === 'back' ? 'backside' : 'front side';
+        if (selectivePlating && platedColCount === 0) {
+          stepDiags.push({
+            id: `dep_plate_noseed_${step.id}`,
+            severity: 'caution',
+            title: `${dep.method}: No Exposed Seed Layer (${scopeLabel})`,
+            detail: `Selective plating found no exposed ${scopeLabel.toLowerCase()} seed surface on the ${sideLabel}; overlying resist or dielectric blocked plating across the perimeter.`,
+            stepIndex: idx,
+          });
+        } else if (selectivePlating && bevelPlatedColCount === 0) {
+          stepDiags.push({
+            id: `dep_plate_sel_${step.id}`,
+            severity: 'nominal',
+            title: `${dep.method} Selective to Seed (${scopeLabel})`,
+            detail: `Plated ${depMat.formula} strictly onto exposed ${scopeLabel.toLowerCase()} seed regions (${skippedNoSeedColCount > 0 ? 'unseeded bevel & dielectric/resist zones stayed unplated' : 'seed-only selectivity active'}).`,
+            stepIndex: idx,
+          });
+        } else if (selectivePlating) {
+          stepDiags.push({
+            id: `dep_plate_bevel_${step.id}`,
+            severity: 'nominal',
+            title: `${dep.method} Plated on Exposed Bevel Seed (${scopeLabel})`,
+            detail: `Seed surface (${scopeLabel.toLowerCase()}) is exposed on the bevel, so ${depMat.formula} plated onto shoulder and bevel seed areas while skipping areas without seed.`,
+            stepIndex: idx,
+          });
+        } else {
+          stepDiags.push({
+            id: `dep_plate_blanket_${step.id}`,
+            severity: 'nominal',
+            title: `${dep.method} Blanket Edge Coverage`,
+            detail: `Selective Seed-Surface Plating is OFF: ${depMat.formula} plated across both shoulder and bevel regardless of underlying seed material.`,
+            stepIndex: idx,
+          });
+        }
       } else {
         stepDiags.push({
           id: `dep_dir_${step.id}`,
@@ -1141,8 +1481,9 @@ export function simulateWaferEdge(
               !onBevel || isWet || etch.etchType === 'ashing'
                 ? 1.0
                 : Math.max(0.35, col.slopeCos);
+            const remainingCoreNm = Math.max(0, (col.subTopUm - col.subBotUm) * 1000);
             const siCut = Math.min(
-              Math.max(0, (col.subTopUm - col.subBotUm) * 1000 * 0.45),
+              remainingCoreNm * 0.92,
               remaining * bevelRateFactor
             );
             if (siCut > 0.5) {
@@ -1557,6 +1898,15 @@ export function simulateWaferEdge(
   return {
     config,
     nominalWaferThicknessUm,
+    thicknessSource,
+    diameterDefaultThicknessUm,
+    baseSubLayerId: baseSubLayer.id,
+    baseSubLayerName: baseSubLayer.name || baseSubMat.name,
+    baseSubMaterialId: baseSubLayer.materialId,
+    coreLayerIndex,
+    substrateCoreThicknessUm,
+    lowerSubstrateLayerCount: lowerSubLayers.length,
+    upperSubstrateLayerCount: upperSubLayers.length,
     snapshots,
   };
 }

@@ -61,6 +61,10 @@ import {
   formatDurationCompact,
 } from './lib/etchRates';
 import { getCleanroomTools, buildToolRecipeFromTool } from './lib/toolLibrary';
+import {
+  isWetEtchType,
+  isBothSidesDepositionMethod,
+} from './lib/waferEdgeSimulator';
 import { downloadProcessFlowCsv } from './lib/csvExportUtils';
 import { ThicknessUnit } from './lib/units';
 import { ListOrdered, Layers as LayersIcon, Sliders as SlidersIcon, X, Minimize, Scan } from 'lucide-react';
@@ -768,14 +772,43 @@ export default function App() {
       const firstSub = cap?.subMechanisms?.[0];
       if (firstSub) {
         if (activeStep.type === 'deposition' && activeStep.deposition) {
+          const nextMethod = firstSub as NonNullable<ProcessStep['deposition']>['method'];
+          const wasPlating =
+            activeStep.deposition.method === 'Electroplating' ||
+            activeStep.deposition.method === 'Electroless Plating';
+          const isNextPlating =
+            nextMethod === 'Electroplating' ||
+            nextMethod === 'Electroless Plating';
+          if (
+            isBothSidesDepositionMethod(nextMethod) &&
+            !isBothSidesDepositionMethod(activeStep.deposition.method)
+          ) {
+            patch.side = 'both';
+          }
           patch.deposition = {
             ...activeStep.deposition,
-            method: firstSub as NonNullable<ProcessStep['deposition']>['method'],
+            method: nextMethod,
+            ...(isNextPlating && !wasPlating
+              ? {
+                  depositionType:
+                    nextMethod === 'Electroplating' ? 'bottom-up' : 'conformal',
+                  platingSelective: activeStep.deposition.platingSelective ?? true,
+                  platingSeedScope:
+                    activeStep.deposition.platingSeedScope ?? 'conductive',
+                }
+              : {}),
           };
         } else if (activeStep.type === 'etch' && activeStep.etch) {
+          const nextEtchType = firstSub as NonNullable<ProcessStep['etch']>['etchType'];
+          const wasWet = isWetEtchType(activeStep.etch.etchType);
+          const isNextWet = isWetEtchType(nextEtchType);
+          if (isNextWet && !wasWet) {
+            patch.side = 'both';
+          }
           patch.etch = {
             ...activeStep.etch,
-            etchType: firstSub as NonNullable<ProcessStep['etch']>['etchType'],
+            etchType: nextEtchType,
+            ...(isNextWet ? { edgeRingEnabled: false } : {}),
           };
         } else if (activeStep.type === 'lithography' && activeStep.lithography) {
           if (['spin-coat', 'lor-bilayer', 'dry-film'].includes(firstSub)) {
@@ -857,8 +890,12 @@ export default function App() {
       ? undefined
       : activeStep.toolRecipe?.toolId;
 
+    const wasWet = isWetEtchType(activeStep.etch?.etchType);
+    const isNextWet = isWetEtchType(recipe.etchType);
+
     handleUpdateStep({
       ...activeStep,
+      ...(isNextWet && !wasWet ? { side: 'both' as const } : {}),
       thickness: derivedDepth,
       etch: {
         ...(activeStep.etch || {
@@ -884,6 +921,7 @@ export default function App() {
         rateMode,
         etchTimeSec,
         depth: derivedDepth,
+        ...(isNextWet ? { edgeRingEnabled: false } : {}),
       },
       toolRecipe: {
         ...(activeStep.toolRecipe || {

@@ -59,7 +59,7 @@ import {
 } from '../lib/variantUtils';
 import { resolveFlowParameters } from '../lib/variableUtils';
 import { simulateCrossSection, buildRenderPolygons } from '../lib/simulationEngine';
-import { isWetEtchType } from '../lib/waferEdgeSimulator';
+import { isWetEtchType, isBothSidesDepositionMethod } from '../lib/waferEdgeSimulator';
 import { ThicknessInput } from './ThicknessInput';
 import {
   ParametricThicknessInput,
@@ -1260,8 +1260,13 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         const wasSpinCoat = prevDep.method === 'Spin Coat';
                         const isNextSpinCoat = nextMethod === 'Spin Coat';
                         const isNextThermalOx = nextMethod === 'Thermal Oxidation';
+                        const wasBothSidesDep = isBothSidesDepositionMethod(prevDep.method);
+                        const isNextBothSidesDep = isBothSidesDepositionMethod(nextMethod);
 
                         handleUpdate({
+                          ...(isNextBothSidesDep && !wasBothSidesDep
+                            ? { side: 'both' as const }
+                            : {}),
                           deposition: {
                             ...prevDep,
                             method: nextMethod,
@@ -2924,7 +2929,11 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           ? Math.max(5, Math.round((chosenRefRate * nextSec) / 60))
                           : currentDepth;
 
+                      const wasWet = isWetEtchType(currentEtchType);
+                      const isNextWet = isWetEtchType(chosen.etchType);
+
                       handleUpdate({
+                        ...(isNextWet && !wasWet ? { side: 'both' as const } : {}),
                         thickness: derivedDepth,
                         etch: {
                           ...(step.etch || {
@@ -2950,6 +2959,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           rateMode: nextMode,
                           etchTimeSec: nextSec,
                           depth: derivedDepth,
+                          ...(isNextWet ? { edgeRingEnabled: false } : {}),
                         },
                         toolRecipe: {
                           ...(step.toolRecipe || {
@@ -3214,7 +3224,10 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         const nextEtchType = e.target.value as any;
                         const keepRecipe =
                           linkedRecipe && linkedRecipe.etchType === nextEtchType;
+                        const wasWet = isWetEtchType(currentEtchType);
+                        const isNextWet = isWetEtchType(nextEtchType);
                         handleUpdate({
+                          ...(isNextWet && !wasWet ? { side: 'both' as const } : {}),
                           etch: {
                             ...(step.etch || {
                               depth: step.thickness || 300,
