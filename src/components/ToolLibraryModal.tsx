@@ -338,7 +338,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
               <Wrench className="w-4 h-4" />
             </span>
             <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-bold text-white truncate">
+              <h2 className="text-sm sm:text-base font-bold text-slate-50 truncate">
                 Cleanroom Tool &amp; Equipment Library
               </h2>
               <p className="hidden sm:block text-xs text-slate-400">
@@ -360,7 +360,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors"
               aria-label="Close Tool Library"
             >
               <X className="w-5 h-5" />
@@ -475,7 +475,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                       }}
                       className={`p-2.5 rounded-xl text-xs cursor-pointer border transition-colors ${
                         isSelected
-                          ? 'bg-sky-950/45 border-sky-500/80 text-white shadow-md'
+                          ? 'bg-sky-950/45 border-sky-500/80 text-slate-50 shadow-md'
                           : 'bg-slate-950/40 border-slate-800 hover:bg-slate-800/40 text-slate-300'
                       }`}
                     >
@@ -567,7 +567,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                       </span>
                     ) : (
                       <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="text-sm sm:text-base font-bold text-white">
+                        <h3 className="text-sm sm:text-base font-bold text-slate-50">
                           {inspected.name}
                         </h3>
                         <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[10px] font-mono text-sky-300">
@@ -684,7 +684,7 @@ export const ToolLibraryModal: React.FC<ToolLibraryModalProps> = ({
                             onChange={(e) =>
                               setEditingTool({ ...editingTool, name: e.target.value })
                             }
-                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-sky-500"
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-50 focus:outline-none focus:border-sky-500"
                           />
                         </div>
                         <div>

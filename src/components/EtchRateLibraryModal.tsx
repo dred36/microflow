@@ -204,7 +204,7 @@ export const EtchRateLibraryModal: React.FC<EtchRateLibraryModalProps> = ({
               <FlaskConical className="w-4 h-4" />
             </span>
             <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-bold text-white truncate">
+              <h2 className="text-sm sm:text-base font-bold text-slate-50 truncate">
                 Etch Rate &amp; Chemistry Library
               </h2>
               <p className="hidden sm:block text-xs text-slate-400">
@@ -226,7 +226,7 @@ export const EtchRateLibraryModal: React.FC<EtchRateLibraryModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors"
             >
               <X className="w-5 h-5" />
             </button>
@@ -300,7 +300,7 @@ export const EtchRateLibraryModal: React.FC<EtchRateLibraryModalProps> = ({
                       }}
                       className={`p-2.5 rounded-xl text-xs cursor-pointer border transition-colors ${
                         isSelected
-                          ? 'bg-amber-950/40 border-amber-500/80 text-white shadow-md'
+                          ? 'bg-amber-950/40 border-amber-500/80 text-slate-50 shadow-md'
                           : 'bg-slate-950/40 border-slate-800 hover:bg-slate-800/40 text-slate-300'
                       }`}
                     >
@@ -374,7 +374,7 @@ export const EtchRateLibraryModal: React.FC<EtchRateLibraryModalProps> = ({
                       </span>
                     ) : (
                       <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="text-sm sm:text-base font-bold text-white">
+                        <h3 className="text-sm sm:text-base font-bold text-slate-50">
                           {inspected.name}
                         </h3>
                         <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-mono text-amber-300">
@@ -461,7 +461,7 @@ export const EtchRateLibraryModal: React.FC<EtchRateLibraryModalProps> = ({
                           onChange={(e) =>
                             setEditingRecipe({ ...editingRecipe, name: e.target.value })
                           }
-                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white focus:outline-none focus:border-amber-500"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-50 focus:outline-none focus:border-amber-500"
                         />
                       </div>
                       <div>
@@ -659,7 +659,7 @@ export const EtchRateLibraryModal: React.FC<EtchRateLibraryModalProps> = ({
                           onChange={(e) =>
                             setCalcTimeSec(Math.max(1, parseFloat(e.target.value) || 1))
                           }
-                          className="w-20 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono text-xs focus:outline-none focus:border-amber-500"
+                          className="w-20 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-slate-50 font-mono text-xs focus:outline-none focus:border-amber-500"
                         />
                         <span className="text-[11px] text-slate-400 font-mono">
                           ({formatDurationCompact(calcTimeSec)})

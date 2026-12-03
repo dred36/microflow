@@ -11,7 +11,11 @@ export type AppThemeId =
   | 'graphite-cobalt'
   | 'nordic-emerald'
   | 'carbon-amber'
-  | 'amethyst-night';
+  | 'amethyst-night'
+  | 'cleanroom-daylight'
+  | 'alabaster-studio'
+  | 'arctic-metrology'
+  | 'blueprint-paper';
 
 export type AccentColorId =
   | 'theme'
@@ -43,26 +47,28 @@ export interface AppSettings {
   caliperAngleSnap: boolean;
 }
 
+export type ShadeScale = {
+  950: string;
+  900: string;
+  800: string;
+  700: string;
+  600: string;
+  500: string;
+  400: string;
+  300: string;
+  200: string;
+  100: string;
+};
+
 export interface AppThemeDefinition {
   id: AppThemeId;
   name: string;
   subtitle: string;
+  isLight?: boolean;
   defaultAccent: Exclude<AccentColorId, 'theme'>;
   defaultAppBg: string;
   defaultCanvasBg: string;
-  slate: {
-    950: string;
-    900: string;
-    800: string;
-    700: string;
-    600: string;
-    500: string;
-    400: string;
-    300: string;
-    200: string;
-    100: string;
-    50: string;
-  };
+  slate: ShadeScale & { 50: string };
 }
 
 export const APP_THEMES: AppThemeDefinition[] = [
@@ -192,24 +198,102 @@ export const APP_THEMES: AppThemeDefinition[] = [
       50: '#f8f7fc',
     },
   },
+  {
+    id: 'cleanroom-daylight',
+    name: 'Cleanroom Daylight',
+    subtitle: 'Crisp Paper & Lab Slate',
+    isLight: true,
+    defaultAccent: 'sky',
+    defaultAppBg: '#eef2f7',
+    defaultCanvasBg: '#ffffff',
+    slate: {
+      950: '#f1f5f9',
+      900: '#ffffff',
+      800: '#e2e8f0',
+      700: '#cbd5e1',
+      600: '#94a3b8',
+      500: '#5b6b7f',
+      400: '#475569',
+      300: '#334155',
+      200: '#1e293b',
+      100: '#0f172a',
+      50: '#020617',
+    },
+  },
+  {
+    id: 'alabaster-studio',
+    name: 'Alabaster Studio',
+    subtitle: 'Warm Quartz & Stone',
+    isLight: true,
+    defaultAccent: 'amber',
+    defaultAppBg: '#f0ece5',
+    defaultCanvasBg: '#fcfbf8',
+    slate: {
+      950: '#f5f2eb',
+      900: '#fcfbf8',
+      800: '#e6e0d6',
+      700: '#d4ccc0',
+      600: '#9c9284',
+      500: '#665e53',
+      400: '#50493f',
+      300: '#3b352d',
+      200: '#26211c',
+      100: '#171411',
+      50: '#0c0a08',
+    },
+  },
+  {
+    id: 'arctic-metrology',
+    name: 'Arctic Metrology',
+    subtitle: 'Cool Mint & Teal Lab',
+    isLight: true,
+    defaultAccent: 'emerald',
+    defaultAppBg: '#e8f1ee',
+    defaultCanvasBg: '#f9fcfb',
+    slate: {
+      950: '#eef5f3',
+      900: '#ffffff',
+      800: '#d7e6e1',
+      700: '#bdd2cb',
+      600: '#82a097',
+      500: '#4f6d64',
+      400: '#3c564f',
+      300: '#283e38',
+      200: '#192924',
+      100: '#0d1a16',
+      50: '#06110e',
+    },
+  },
+  {
+    id: 'blueprint-paper',
+    name: 'Blueprint Paper',
+    subtitle: 'Drafting White & Cobalt',
+    isLight: true,
+    defaultAccent: 'indigo',
+    defaultAppBg: '#e8edf7',
+    defaultCanvasBg: '#ffffff',
+    slate: {
+      950: '#eef2fa',
+      900: '#ffffff',
+      800: '#dbe2f0',
+      700: '#c3cde3',
+      600: '#8998b5',
+      500: '#556380',
+      400: '#404d68',
+      300: '#2d3850',
+      200: '#1c2437',
+      100: '#0f1626',
+      50: '#080d1a',
+    },
+  },
 ];
 
 export interface AccentPalette {
   id: Exclude<AccentColorId, 'theme'>;
   name: string;
   swatch: string;
-  shades: {
-    950: string;
-    900: string;
-    800: string;
-    700: string;
-    600: string;
-    500: string;
-    400: string;
-    300: string;
-    200: string;
-    100: string;
-  };
+  shades: ShadeScale;
+  lightShades: ShadeScale;
 }
 
 export const ACCENT_PALETTES: AccentPalette[] = [
@@ -229,6 +313,18 @@ export const ACCENT_PALETTES: AccentPalette[] = [
       200: '#bae6fd',
       100: '#e0f2fe',
     },
+    lightShades: {
+      950: '#e0f2fe',
+      900: '#bae6fd',
+      800: '#7dd3fc',
+      700: '#38bdf8',
+      600: '#0284c7',
+      500: '#0284c7',
+      400: '#0284c7',
+      300: '#0369a1',
+      200: '#075985',
+      100: '#0c4a6e',
+    },
   },
   {
     id: 'cyan',
@@ -245,6 +341,18 @@ export const ACCENT_PALETTES: AccentPalette[] = [
       300: '#67e8f9',
       200: '#a5f3fc',
       100: '#cffafe',
+    },
+    lightShades: {
+      950: '#cffafe',
+      900: '#a5f3fc',
+      800: '#67e8f9',
+      700: '#22d3ee',
+      600: '#0e7490',
+      500: '#0891b2',
+      400: '#0891b2',
+      300: '#0e7490',
+      200: '#155e75',
+      100: '#164e63',
     },
   },
   {
@@ -263,6 +371,18 @@ export const ACCENT_PALETTES: AccentPalette[] = [
       200: '#c7d2fe',
       100: '#e0e7ff',
     },
+    lightShades: {
+      950: '#e0e7ff',
+      900: '#c7d2fe',
+      800: '#a5b4fc',
+      700: '#818cf8',
+      600: '#4f46e5',
+      500: '#4f46e5',
+      400: '#4f46e5',
+      300: '#4338ca',
+      200: '#3730a3',
+      100: '#312e81',
+    },
   },
   {
     id: 'emerald',
@@ -279,6 +399,18 @@ export const ACCENT_PALETTES: AccentPalette[] = [
       300: '#6ee7b7',
       200: '#a7f3d0',
       100: '#d1fae5',
+    },
+    lightShades: {
+      950: '#d1fae5',
+      900: '#a7f3d0',
+      800: '#6ee7b7',
+      700: '#34d399',
+      600: '#059669',
+      500: '#059669',
+      400: '#059669',
+      300: '#047857',
+      200: '#065f46',
+      100: '#064e3b',
     },
   },
   {
@@ -297,6 +429,18 @@ export const ACCENT_PALETTES: AccentPalette[] = [
       200: '#fde68a',
       100: '#fef3c7',
     },
+    lightShades: {
+      950: '#fef3c7',
+      900: '#fde68a',
+      800: '#fcd34d',
+      700: '#fbbf24',
+      600: '#b45309',
+      500: '#d97706',
+      400: '#b45309',
+      300: '#92400e',
+      200: '#78350f',
+      100: '#451a03',
+    },
   },
   {
     id: 'violet',
@@ -313,6 +457,18 @@ export const ACCENT_PALETTES: AccentPalette[] = [
       300: '#c4b5fd',
       200: '#ddd6fe',
       100: '#ede9fe',
+    },
+    lightShades: {
+      950: '#ede9fe',
+      900: '#ddd6fe',
+      800: '#c4b5fd',
+      700: '#a78bfa',
+      600: '#7c3aed',
+      500: '#7c3aed',
+      400: '#7c3aed',
+      300: '#6d28d9',
+      200: '#5b21b6',
+      100: '#4c1d95',
     },
   },
   {
@@ -331,16 +487,193 @@ export const ACCENT_PALETTES: AccentPalette[] = [
       200: '#fecdd3',
       100: '#ffe4e6',
     },
+    lightShades: {
+      950: '#ffe4e6',
+      900: '#fecdd3',
+      800: '#fda4af',
+      700: '#fb7185',
+      600: '#e11d48',
+      500: '#e11d48',
+      400: '#e11d48',
+      300: '#be123c',
+      200: '#9f1239',
+      100: '#881337',
+    },
   },
 ];
 
-export const APP_BG_PRESETS: { label: string; color: string }[] = [
+// Semantic hue remapping when a light UI theme is active so status text (-200/-300/-400)
+// has WCAG AA contrast on light cards and -950/-900 callouts render as subtle pastel tints.
+const LIGHT_SEMANTIC_RAMPS: Record<string, ShadeScale> = {
+  amber: {
+    950: '#fef3c7',
+    900: '#fde68a',
+    800: '#fcd34d',
+    700: '#fbbf24',
+    600: '#b45309',
+    500: '#d97706',
+    400: '#b45309',
+    300: '#92400e',
+    200: '#78350f',
+    100: '#451a03',
+  },
+  violet: {
+    950: '#ede9fe',
+    900: '#ddd6fe',
+    800: '#c4b5fd',
+    700: '#a78bfa',
+    600: '#7c3aed',
+    500: '#7c3aed',
+    400: '#7c3aed',
+    300: '#6d28d9',
+    200: '#5b21b6',
+    100: '#4c1d95',
+  },
+  cyan: {
+    950: '#cffafe',
+    900: '#a5f3fc',
+    800: '#67e8f9',
+    700: '#22d3ee',
+    600: '#0e7490',
+    500: '#0891b2',
+    400: '#0891b2',
+    300: '#0e7490',
+    200: '#155e75',
+    100: '#164e63',
+  },
+  emerald: {
+    950: '#d1fae5',
+    900: '#a7f3d0',
+    800: '#6ee7b7',
+    700: '#34d399',
+    600: '#059669',
+    500: '#059669',
+    400: '#059669',
+    300: '#047857',
+    200: '#065f46',
+    100: '#064e3b',
+  },
+  rose: {
+    950: '#ffe4e6',
+    900: '#fecdd3',
+    800: '#fda4af',
+    700: '#fb7185',
+    600: '#e11d48',
+    500: '#e11d48',
+    400: '#e11d48',
+    300: '#be123c',
+    200: '#9f1239',
+    100: '#881337',
+  },
+  indigo: {
+    950: '#e0e7ff',
+    900: '#c7d2fe',
+    800: '#a5b4fc',
+    700: '#818cf8',
+    600: '#4f46e5',
+    500: '#4f46e5',
+    400: '#4f46e5',
+    300: '#4338ca',
+    200: '#3730a3',
+    100: '#312e81',
+  },
+  teal: {
+    950: '#ccfbf1',
+    900: '#99f6e4',
+    800: '#5eead4',
+    700: '#2dd4bf',
+    600: '#0f766e',
+    500: '#0d9488',
+    400: '#0d9488',
+    300: '#0f766e',
+    200: '#115e59',
+    100: '#134e4a',
+  },
+  orange: {
+    950: '#ffedd5',
+    900: '#fed7aa',
+    800: '#fdba74',
+    700: '#fb923c',
+    600: '#c2410c',
+    500: '#ea580c',
+    400: '#c2410c',
+    300: '#9a3412',
+    200: '#7c2d12',
+    100: '#431407',
+  },
+  purple: {
+    950: '#f3e8ff',
+    900: '#e9d5ff',
+    800: '#d8b4fe',
+    700: '#c084fc',
+    600: '#9333ea',
+    500: '#9333ea',
+    400: '#9333ea',
+    300: '#7e22ce',
+    200: '#6b21a8',
+    100: '#581c87',
+  },
+  blue: {
+    950: '#dbeafe',
+    900: '#bfdbfe',
+    800: '#93c5fd',
+    700: '#60a5fa',
+    600: '#2563eb',
+    500: '#2563eb',
+    400: '#2563eb',
+    300: '#1d4ed8',
+    200: '#1e40af',
+    100: '#1e3a8a',
+  },
+  yellow: {
+    950: '#fef9c3',
+    900: '#fef08a',
+    800: '#fde047',
+    700: '#facc15',
+    600: '#a16207',
+    500: '#ca8a04',
+    400: '#a16207',
+    300: '#854d0e',
+    200: '#713f12',
+    100: '#422006',
+  },
+  pink: {
+    950: '#fce7f3',
+    900: '#fbcfe8',
+    800: '#f9a8d4',
+    700: '#f472b6',
+    600: '#db2777',
+    500: '#db2777',
+    400: '#db2777',
+    300: '#be185d',
+    200: '#9d174d',
+    100: '#831843',
+  },
+  fuchsia: {
+    950: '#fae8ff',
+    900: '#f5d0fe',
+    800: '#f0abfc',
+    700: '#e879f9',
+    600: '#c026d3',
+    500: '#c026d3',
+    400: '#c026d3',
+    300: '#a21caf',
+    200: '#86198f',
+    100: '#701a75',
+  },
+};
+
+export const APP_BG_PRESETS: { label: string; color: string; isLight?: boolean }[] = [
   { label: 'Deep Space', color: '#030712' },
   { label: 'Pure Black', color: '#000000' },
   { label: 'Blueprint Dark', color: '#081020' },
   { label: 'Graphite', color: '#14161b' },
   { label: 'Dark Pine', color: '#04100d' },
   { label: 'Warm Darkroom', color: '#120f0c' },
+  { label: 'Cleanroom Mist', color: '#eef2f7', isLight: true },
+  { label: 'Paper White', color: '#f8fafc', isLight: true },
+  { label: 'Warm Alabaster', color: '#f0ece5', isLight: true },
+  { label: 'Arctic Mint', color: '#e8f1ee', isLight: true },
 ];
 
 export const CANVAS_BG_PRESETS: { label: string; color: string; isLight?: boolean }[] = [
@@ -440,10 +773,15 @@ export function applyAppThemeCssVars(settings: AppSettings): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
   const theme = getThemeDefinition(settings.themeId);
+  const isLight = Boolean(theme.isLight);
   const accentId =
     settings.accentColor === 'theme' ? theme.defaultAccent : settings.accentColor;
   const accent =
     ACCENT_PALETTES.find((a) => a.id === accentId) || ACCENT_PALETTES[0];
+
+  root.classList.toggle('dark', !isLight);
+  root.setAttribute('data-theme-mode', isLight ? 'light' : 'dark');
+  root.style.colorScheme = isLight ? 'light' : 'dark';
 
   (Object.keys(theme.slate) as unknown as (keyof typeof theme.slate)[]).forEach(
     (shade) => {
@@ -451,10 +789,22 @@ export function applyAppThemeCssVars(settings: AppSettings): void {
     }
   );
 
+  const activeAccentShades = isLight ? accent.lightShades : accent.shades;
   (
-    Object.keys(accent.shades) as unknown as (keyof typeof accent.shades)[]
+    Object.keys(activeAccentShades) as unknown as (keyof ShadeScale)[]
   ).forEach((shade) => {
-    root.style.setProperty(`--color-sky-${shade}`, accent.shades[shade]);
+    root.style.setProperty(`--color-sky-${shade}`, activeAccentShades[shade]);
+  });
+
+  Object.entries(LIGHT_SEMANTIC_RAMPS).forEach(([hue, ramp]) => {
+    (Object.keys(ramp) as unknown as (keyof ShadeScale)[]).forEach((shade) => {
+      const varName = `--color-${hue}-${shade}`;
+      if (isLight) {
+        root.style.setProperty(varName, ramp[shade]);
+      } else {
+        root.style.removeProperty(varName);
+      }
+    });
   });
 
   const appBg = resolveEffectiveAppBg(settings);

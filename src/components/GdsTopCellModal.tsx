@@ -131,7 +131,7 @@ export const GdsTopCellModal: React.FC<GdsTopCellModalProps> = ({
         onClick={() => handleSelectCell(cell.name)}
         className={`w-full text-left px-2.5 py-2 rounded-lg border transition-colors space-y-1 ${
           isSel
-            ? 'bg-sky-950/50 border-sky-500 text-white shadow-sm'
+            ? 'bg-sky-950/50 border-sky-500 text-slate-50 shadow-sm'
             : 'bg-slate-950/70 border-slate-800 hover:border-slate-700 text-slate-300'
         }`}
       >
@@ -172,7 +172,7 @@ export const GdsTopCellModal: React.FC<GdsTopCellModalProps> = ({
               <GitBranch className="w-4 h-4" />
             </span>
             <div className="min-w-0">
-              <h3 className="text-sm sm:text-base font-bold text-white truncate">
+              <h3 className="text-sm sm:text-base font-bold text-slate-50 truncate">
                 Select Top Cell &amp; Preview GDSII Import
               </h3>
               <p className="text-[11px] text-slate-400 font-mono truncate">
@@ -185,7 +185,7 @@ export const GdsTopCellModal: React.FC<GdsTopCellModalProps> = ({
           <button
             type="button"
             onClick={onCancel}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors shrink-0"
             aria-label="Cancel GDS import"
           >
             <X className="w-5 h-5" />
@@ -242,7 +242,7 @@ export const GdsTopCellModal: React.FC<GdsTopCellModalProps> = ({
             <div className="px-3 py-2 border-b border-slate-800 bg-slate-900/60 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 <Box className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                <span className="font-mono font-bold text-white truncate">
+                <span className="font-mono font-bold text-slate-50 truncate">
                   {selectedCell}
                 </span>
                 {selectedSummary?.isTopCell && (

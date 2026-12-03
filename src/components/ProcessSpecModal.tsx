@@ -931,7 +931,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
             value={spec.name}
             onChange={(e) => handleUpdateSpec(spec.id, { name: e.target.value })}
             placeholder="Specification name (e.g. Gate Oxide Thickness)"
-            className="w-full px-2 py-1 rounded-md bg-slate-950 border border-slate-700/80 text-xs font-semibold text-white placeholder-slate-500 focus:outline-none focus:border-teal-400"
+            className="w-full px-2 py-1 rounded-md bg-slate-950 border border-slate-700/80 text-xs font-semibold text-slate-50 placeholder-slate-500 focus:outline-none focus:border-teal-400"
           />
           <div className="mt-1.5 flex items-center gap-1.5">
             <input
@@ -1168,7 +1168,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
                     handleUpdateSpec(spec.id, { unit: 'nm' });
                   }
                 }}
-                className="p-1 rounded bg-slate-800 text-slate-400 hover:text-white text-[10px] shrink-0"
+                className="p-1 rounded bg-slate-800 text-slate-400 hover:text-slate-50 text-[10px] shrink-0"
                 title="Switch back to unit presets"
               >
                 ×
@@ -1258,7 +1258,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
               type="button"
               onClick={() => handleMoveSpec(spec.id, -1)}
               disabled={globalIdx === 0}
-              className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none"
+              className="p-1 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none"
               title="Move up"
             >
               <ArrowUp className="w-3.5 h-3.5" />
@@ -1267,7 +1267,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
               type="button"
               onClick={() => handleMoveSpec(spec.id, 1)}
               disabled={globalIdx === specs.length - 1}
-              className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none"
+              className="p-1 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none"
               title="Move down"
             >
               <ArrowDown className="w-3.5 h-3.5" />
@@ -1295,7 +1295,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-100">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/45 dark:bg-black/75 backdrop-blur-sm animate-in fade-in duration-100">
       <div className="w-full max-w-[90rem] h-[90vh] flex flex-col rounded-2xl bg-slate-900 border border-slate-700/90 shadow-2xl overflow-hidden text-slate-200">
         {/* Top Modal Header */}
         <div className="px-4 sm:px-5 py-3 bg-slate-950/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
@@ -1305,7 +1305,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
             </span>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-sm sm:text-base font-bold text-white tracking-tight">
+                <h2 className="text-sm sm:text-base font-bold text-slate-50 tracking-tight">
                   Process Specification Manager
                 </h2>
                 <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 font-mono text-[10.5px] text-teal-300">
@@ -1392,7 +1392,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition-colors ml-1"
+              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-slate-50 transition-colors ml-1"
               aria-label="Close Process Specification Manager"
             >
               <X className="w-4 h-4" />
@@ -1527,7 +1527,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
                 <Target className="w-6 h-6" />
               </div>
               <div className="space-y-1 max-w-md">
-                <h3 className="text-sm font-bold text-white">
+                <h3 className="text-sm font-bold text-slate-50">
                   No Process Specifications Defined Yet
                 </h3>
                 <p className="text-xs text-slate-400 leading-relaxed">

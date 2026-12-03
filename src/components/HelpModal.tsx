@@ -463,7 +463,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({
               <HelpCircle className="w-4 h-4" />
             </span>
             <div className="min-w-0">
-              <h2 className="text-sm font-bold text-white tracking-tight truncate">
+              <h2 className="text-sm font-bold text-slate-50 tracking-tight truncate">
                 MicroFlow CAD User Guide
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
@@ -497,7 +497,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors shrink-0"
               aria-label="Close help guide"
             >
               <X className="w-4 h-4" />
@@ -543,7 +543,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({
                   className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-xs transition-colors ${
                     isActive
                       ? 'bg-sky-600/20 text-sky-200 border border-sky-500/40 font-semibold'
-                      : 'text-slate-300 hover:bg-slate-800/70 hover:text-white border border-transparent'
+                      : 'text-slate-300 hover:bg-slate-800/70 hover:text-slate-50 border border-transparent'
                   }`}
                 >
                   <span className="font-mono text-[10px] text-slate-500 tabular-nums">
@@ -581,7 +581,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({
             {searchResults ? (
               <div className="space-y-5">
                 <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
-                  <h3 className="text-sm font-bold text-white">
+                  <h3 className="text-sm font-bold text-slate-50">
                     Search results for &ldquo;{searchQuery.trim()}&rdquo;
                   </h3>
                   <span className="text-xs font-mono tabular-nums text-slate-400">
@@ -626,7 +626,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({
                             className="p-3 rounded-xl bg-slate-900/60 border border-slate-800 space-y-1"
                           >
                             <div className="flex flex-wrap items-baseline justify-between gap-2">
-                              <span className="text-xs font-semibold text-white">
+                              <span className="text-xs font-semibold text-slate-50">
                                 {entry.title}
                               </span>
                               {entry.where && (
@@ -660,7 +660,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({
                   <div className="text-[11px] font-mono text-sky-400 tabular-nums">
                     Topic {activeTopic.order} of {String(HELP_TOPICS.length).padStart(2, '0')}
                   </div>
-                  <h3 className="text-base sm:text-lg font-bold text-white tracking-tight">
+                  <h3 className="text-base sm:text-lg font-bold text-slate-50 tracking-tight">
                     {activeTopic.label}
                   </h3>
                   <p className="text-xs sm:text-[13px] text-slate-300 leading-relaxed max-w-3xl">
@@ -749,7 +749,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({
                   onClose();
                   onOpenAbout();
                 }}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white text-xs font-medium transition-colors"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-slate-50 text-xs font-medium transition-colors"
               >
                 <Info className="w-3.5 h-3.5 text-sky-400" />
                 <span>About &amp; Privacy</span>

@@ -49,6 +49,8 @@ interface WaferEdgeModalProps {
   activeStepIndex: number;
   thicknessUnit: ThicknessUnit;
   canvasBgColor?: string;
+  renderMode?: 'hatch' | 'solid';
+  showOutlines?: boolean;
   onUpdateFlow: (updated: ProcessFlow) => void;
   onUpdateStepAtIndex: (stepIndex: number, updatedStep: ProcessStep) => void;
   onSelectStepIndex: (stepIndex: number) => void;
@@ -231,6 +233,8 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
   activeStepIndex,
   thicknessUnit,
   canvasBgColor = '#050b18',
+  renderMode = 'hatch',
+  showOutlines = true,
   onUpdateFlow,
   onUpdateStepAtIndex,
   onSelectStepIndex,
@@ -609,7 +613,7 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 dark:bg-black/75 backdrop-blur-sm sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -623,7 +627,7 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-xs sm:text-sm font-semibold text-white tracking-tight truncate">
+                <h2 className="text-xs sm:text-sm font-semibold text-slate-50 tracking-tight truncate">
                   Wafer Edge Condition Simulator
                 </h2>
                 <span className="hidden sm:inline text-slate-600">·</span>
@@ -673,7 +677,7 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                   setSnapIndex((i) => Math.max(0, i - 1));
                 }}
                 disabled={clampedSnapIndex <= 0}
-                className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 transition-colors"
+                className="p-1.5 rounded text-slate-300 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-35 transition-colors"
                 title="Previous Step"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
@@ -686,7 +690,7 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                   }
                   setIsPlaying((p) => !p);
                 }}
-                className="px-2 py-1 rounded text-sky-300 hover:text-white hover:bg-slate-800 flex items-center gap-1 text-[11px] font-medium whitespace-nowrap shrink-0"
+                className="px-2 py-1 rounded text-sky-300 hover:text-slate-50 hover:bg-slate-800 flex items-center gap-1 text-[11px] font-medium whitespace-nowrap shrink-0"
                 title={isPlaying ? 'Pause Progression' : 'Play Edge Progression'}
               >
                 {isPlaying ? (
@@ -710,7 +714,7 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                   );
                 }}
                 disabled={clampedSnapIndex >= simResult.snapshots.length - 1}
-                className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 transition-colors"
+                className="p-1.5 rounded text-slate-300 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-35 transition-colors"
                 title="Next Step"
               >
                 <ChevronRight className="w-3.5 h-3.5" />
@@ -720,7 +724,7 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[36px] min-w-[36px] flex items-center justify-center p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition-colors"
+              className="min-h-[36px] min-w-[36px] flex items-center justify-center p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-slate-50 transition-colors"
               title="Close (Esc)"
               aria-label="Close Wafer Edge Simulator"
             >
@@ -1695,7 +1699,7 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
           <div
             className={`${
               mobileTab === 'view' ? 'flex' : 'hidden lg:flex'
-            } flex-1 flex-col min-w-0 min-h-0 bg-[#020617]`}
+            } flex-1 flex-col min-w-0 min-h-0 overflow-y-auto lg:overflow-hidden bg-[#020617]`}
           >
             {/* Canvas Control Bar */}
             <div className="shrink-0 px-2.5 sm:px-3 py-1.5 sm:py-2 border-b border-slate-800/90 bg-slate-950/70 flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 text-[11px]">
@@ -1824,7 +1828,9 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
             {/* SVG Radial Cross-Section Viewport */}
             <div
               style={{ backgroundColor: canvasBgColor }}
-              className="flex-1 relative min-h-[210px] flex items-center justify-center p-1 sm:p-2 overflow-hidden touch-none"
+              className={`flex-1 relative ${
+                mobileMetricsOpen ? 'min-h-[140px] lg:min-h-[210px]' : 'min-h-[210px]'
+              } flex items-center justify-center p-1 sm:p-2 overflow-hidden touch-none`}
             >
               <svg
                 ref={svgRef}
@@ -1889,9 +1895,8 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                         x={gx}
                         y={PAD_T + plotH + 16}
                         textAnchor="middle"
-                        className={`${
-                          isLightCanvas ? 'fill-slate-700' : 'fill-slate-400'
-                        } font-mono text-[10px]`}
+                        fill={isLightCanvas ? '#334155' : '#94a3b8'}
+                        className="font-mono text-[10px]"
                       >
                         {dMm.toFixed(0)} mm
                       </text>
@@ -1903,9 +1908,8 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                   x={PAD_L + plotW / 2}
                   y={SVG_H - 8}
                   textAnchor="middle"
-                  className={`${
-                    isLightCanvas ? 'fill-slate-600' : 'fill-slate-500'
-                  } font-mono text-[10px]`}
+                  fill={isLightCanvas ? '#475569' : '#64748b'}
+                  className="font-mono text-[10px]"
                 >
                   Radial Distance Inward from Wafer Apex (mm) · Interior Die Field ← → Wafer Bevel Apex
                 </text>
@@ -1928,9 +1932,8 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                         x={bevelX - 4}
                         y={PAD_T + 14}
                         textAnchor="end"
-                        className={`${
-                          isLightCanvas ? 'fill-slate-600' : 'fill-slate-500'
-                        } font-mono text-[9px]`}
+                        fill={isLightCanvas ? '#475569' : '#64748b'}
+                        className="font-mono text-[9px]"
                       >
                         Bevel ({simResult.config.bevelWidthMm.toFixed(2)} mm) →
                       </text>
@@ -2101,9 +2104,13 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                   {/* Base Wafer Substrate + Bevel */}
                   <path
                     d={substratePath}
-                    fill={`url(#edge_mat-fill-${baseSubMat.id})`}
-                    stroke={baseSubMat.strokeColor || '#475569'}
-                    strokeWidth="1.4"
+                    fill={
+                      renderMode === 'hatch'
+                        ? `url(#edge_mat-fill-${baseSubMat.id})`
+                        : baseSubMat.color
+                    }
+                    stroke={showOutlines ? baseSubMat.strokeColor || '#475569' : 'none'}
+                    strokeWidth={showOutlines ? '1.4' : '0'}
                   />
 
                   {/* Wafer Mid-Thickness Break Indicator (when full bevel compressed) */}
@@ -2121,9 +2128,8 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                       <text
                         x={PAD_L + 22}
                         y={mapZ(0) - 5}
-                        className={`${
-                          isLightCanvas ? 'fill-slate-700' : 'fill-slate-300'
-                        } font-mono text-[9.5px]`}
+                        fill={isLightCanvas ? '#334155' : '#cbd5e1'}
+                        className="font-mono text-[9.5px]"
                       >
                         Wafer Core · {baseSubMat.formula} ({+simResult.nominalWaferThicknessUm.toFixed(1)} µm total, vertical scale compressed)
                       </text>
@@ -2137,9 +2143,13 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                       <path
                         key={band.key}
                         d={bandToPath(band)}
-                        fill={`url(#edge_mat-fill-${mat.id})`}
-                        stroke={mat.strokeColor || '#334155'}
-                        strokeWidth="0.9"
+                        fill={
+                          renderMode === 'hatch'
+                            ? `url(#edge_mat-fill-${mat.id})`
+                            : mat.color
+                        }
+                        stroke={showOutlines ? mat.strokeColor || '#334155' : 'none'}
+                        strokeWidth={showOutlines ? '0.9' : '0'}
                       />
                     );
                   })}
@@ -2151,13 +2161,19 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                       <path
                         key={band.key}
                         d={bandToPath(band)}
-                        fill={`url(#edge_mat-fill-${mat.id})`}
+                        fill={
+                          renderMode === 'hatch'
+                            ? `url(#edge_mat-fill-${mat.id})`
+                            : mat.color
+                        }
                         stroke={
                           band.isDamaged
                             ? '#f43f5e'
-                            : mat.strokeColor || '#334155'
+                            : showOutlines
+                            ? mat.strokeColor || '#334155'
+                            : 'none'
                         }
-                        strokeWidth={band.isDamaged ? '1.6' : '0.9'}
+                        strokeWidth={band.isDamaged ? '1.6' : showOutlines ? '0.9' : '0'}
                         strokeDasharray={band.isDamaged ? '4 2' : undefined}
                       />
                     );
@@ -2170,13 +2186,19 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                       <path
                         key={band.key}
                         d={bandToPath(band)}
-                        fill={`url(#edge_mat-fill-${mat.id})`}
+                        fill={
+                          renderMode === 'hatch'
+                            ? `url(#edge_mat-fill-${mat.id})`
+                            : mat.color
+                        }
                         stroke={
                           band.isDamaged
                             ? '#f43f5e'
-                            : mat.strokeColor || '#334155'
+                            : showOutlines
+                            ? mat.strokeColor || '#334155'
+                            : 'none'
                         }
-                        strokeWidth={band.isDamaged ? '1.6' : '1.0'}
+                        strokeWidth={band.isDamaged ? '1.6' : showOutlines ? '1.0' : '0'}
                         strokeDasharray={band.isDamaged ? '4 2' : undefined}
                       />
                     );
@@ -2318,7 +2340,8 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                     <text
                       x={Math.min(SVG_W - 140, Math.max(PAD_L + 8, mapX(hoveredCol.xMm) + 6))}
                       y={PAD_T + 26}
-                      className="fill-sky-300 font-mono text-[10px]"
+                      fill={isLightCanvas ? '#0369a1' : '#7dd3fc'}
+                      className="font-mono text-[10px]"
                     >
                       r = {hoveredCol.distFromEdgeMm.toFixed(2)} mm
                     </text>
@@ -2328,9 +2351,8 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                 {/* Legend (top-left inside plot) */}
                 <g transform={`translate(${PAD_L + 10}, ${PAD_T + 14})`}>
                   <text
-                    className={`${
-                      isLightCanvas ? 'fill-slate-700' : 'fill-slate-300'
-                    } font-mono text-[10px] font-semibold`}
+                    fill={isLightCanvas ? '#334155' : '#cbd5e1'}
+                    className="font-mono text-[10px] font-semibold"
                   >
                     Film Scale: {effectiveFilmScale.toFixed(1)}× · Apex = 0.00 mm ·{' '}
                     {focusView === 'bottom-shoulder'
@@ -2358,7 +2380,7 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setHoverColIdx(null)}
-                        className="lg:hidden p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800"
+                        className="lg:hidden p-0.5 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800"
                         title="Clear probe"
                         aria-label="Clear radial probe"
                       >
@@ -2523,12 +2545,18 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
             </div>
 
             {/* Bottom Metrics & Edge Diagnostics Tray (Collapsible on Mobile, Always Open on Desktop) */}
-            <div className="shrink-0 border-t border-slate-800 bg-slate-950/90">
+            <div
+              className={`${
+                mobileMetricsOpen
+                  ? 'shrink min-h-[200px] max-h-[45dvh] lg:min-h-0 lg:max-h-none flex flex-col'
+                  : 'shrink-0'
+              } lg:shrink-0 border-t border-slate-800 bg-slate-950/90`}
+            >
               {/* Compact Mobile Accordion Toggle (< lg) */}
               <button
                 type="button"
                 onClick={() => setMobileMetricsOpen((v) => !v)}
-                className="lg:hidden w-full min-h-[40px] px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] hover:bg-slate-900/70 transition-colors"
+                className="lg:hidden shrink-0 w-full min-h-[40px] px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] hover:bg-slate-900/70 transition-colors"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <span className={`font-mono font-semibold shrink-0 ${activeMeta.textClass}`}>
@@ -2553,8 +2581,10 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
 
               <div
                 className={`${
-                  mobileMetricsOpen ? 'block max-h-[36vh] overflow-y-auto' : 'hidden lg:block'
-                } p-3 space-y-2.5`}
+                  mobileMetricsOpen
+                    ? 'flex-1 min-h-0 overflow-y-auto overscroll-contain'
+                    : 'hidden lg:block'
+                } p-3 pb-4 lg:pb-3 space-y-2.5`}
               >
               {/* Tabular Metrics Strip */}
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-[11px] font-mono tabular-nums">
@@ -2654,7 +2684,7 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
               </div>
 
               {/* Active Step Edge Diagnostics */}
-              <div className="space-y-1.5 max-h-[120px] overflow-y-auto">
+              <div className="space-y-1.5 lg:max-h-[120px] lg:overflow-y-auto">
                 {activeSnapshot.diagnostics.map((diag) => {
                   const dm = statusMeta(diag.severity);
                   const isPvdStep =

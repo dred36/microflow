@@ -61,9 +61,59 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const effectiveCanvasBg = resolveEffectiveCanvasBg(settings);
   const isLightCanvas = isLightHexColor(effectiveCanvasBg);
 
+  const lightThemes = APP_THEMES.filter((t) => t.isLight);
+  const darkThemes = APP_THEMES.filter((t) => !t.isLight);
+
+  const renderThemeCard = (theme: (typeof APP_THEMES)[number]) => {
+    const isSelected = settings.themeId === theme.id;
+    const themeAccent =
+      ACCENT_PALETTES.find((a) => a.id === theme.defaultAccent)?.swatch ||
+      '#0ea5e9';
+    return (
+      <button
+        key={theme.id}
+        type="button"
+        onClick={() => patch({ themeId: theme.id })}
+        className={`text-left p-2.5 rounded-lg border transition-colors flex items-start justify-between gap-2 min-h-[58px] ${
+          isSelected
+            ? 'bg-slate-800 border-sky-500 ring-1 ring-sky-500/40'
+            : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+        }`}
+      >
+        <div className="min-w-0">
+          <div className="text-xs font-semibold text-slate-100 flex items-center gap-1.5">
+            <span className="truncate">{theme.name}</span>
+            {isSelected && (
+              <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            )}
+          </div>
+          <div className="text-[10.5px] text-slate-400 truncate mt-0.5">
+            {theme.subtitle}
+          </div>
+        </div>
+
+        {/* Theme palette swatch preview */}
+        <div className="flex items-center gap-1 shrink-0 pt-0.5">
+          <span
+            className="w-3.5 h-3.5 rounded-sm border border-slate-500/35"
+            style={{ backgroundColor: theme.slate[900] }}
+          />
+          <span
+            className="w-3.5 h-3.5 rounded-sm border border-slate-500/35"
+            style={{ backgroundColor: theme.defaultAppBg }}
+          />
+          <span
+            className="w-3.5 h-3.5 rounded-sm border border-slate-500/35"
+            style={{ backgroundColor: themeAccent }}
+          />
+        </div>
+      </button>
+    );
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 dark:bg-black/75 backdrop-blur-sm sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -76,11 +126,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <Palette className="w-4 h-4 text-sky-400" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-white tracking-tight">
+              <h2 className="text-sm font-semibold text-slate-50 tracking-tight">
                 App Preferences &amp; Theme Settings
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
-                Customize interface color theme, workspace &amp; canvas backgrounds, display overlays, and defaults
+                Customize light or dark interface themes, workspace &amp; canvas backgrounds, display overlays, and defaults
               </p>
             </div>
           </div>
@@ -88,7 +138,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[36px] min-w-[36px] flex items-center justify-center p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition-colors shrink-0"
+            className="min-h-[36px] min-w-[36px] flex items-center justify-center p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-slate-50 transition-colors shrink-0"
             title="Close (Esc)"
             aria-label="Close Settings"
           >
@@ -141,76 +191,60 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {activeTab === 'appearance' && (
             <>
               {/* Interface Color Theme */}
-              <section className="space-y-2.5">
+              <section className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-xs font-semibold text-white uppercase tracking-wider">
+                    <h3 className="text-xs font-semibold text-slate-50 uppercase tracking-wider">
                       Interface Color Theme
                     </h3>
                     <p className="text-[11px] text-slate-400">
-                      Re-tints toolbars, sidebars, borders, and modal surfaces cleanly across the workspace
+                      Choose a light or dark palette to re-tint toolbars, sidebars, borders, and modals across the workspace
                     </p>
                   </div>
-                  <span className="text-[11px] font-mono text-sky-300 whitespace-nowrap shrink-0">
-                    {activeTheme.name}
+                  <span className="text-[11px] font-mono text-sky-300 whitespace-nowrap shrink-0 flex items-center gap-1">
+                    {activeTheme.isLight ? (
+                      <Sun className="w-3.5 h-3.5 text-amber-400" />
+                    ) : (
+                      <Moon className="w-3.5 h-3.5 text-sky-400" />
+                    )}
+                    <span>{activeTheme.name}</span>
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                  {APP_THEMES.map((theme) => {
-                    const isSelected = settings.themeId === theme.id;
-                    const themeAccent =
-                      ACCENT_PALETTES.find((a) => a.id === theme.defaultAccent)
-                        ?.swatch || '#0ea5e9';
-                    return (
-                      <button
-                        key={theme.id}
-                        type="button"
-                        onClick={() => patch({ themeId: theme.id })}
-                        className={`text-left p-2.5 rounded-lg border transition-colors flex items-start justify-between gap-2 min-h-[58px] ${
-                          isSelected
-                            ? 'bg-slate-800 border-sky-500 ring-1 ring-sky-500/40'
-                            : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-slate-100 flex items-center gap-1.5">
-                            <span className="truncate">{theme.name}</span>
-                            {isSelected && (
-                              <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                            )}
-                          </div>
-                          <div className="text-[10.5px] text-slate-400 truncate mt-0.5">
-                            {theme.subtitle}
-                          </div>
-                        </div>
+                {/* Light Themes */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
+                    <Sun className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Light Themes</span>
+                    <span className="text-slate-500 font-normal">
+                      · {lightThemes.length} presets
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-2 gap-2">
+                    {lightThemes.map(renderThemeCard)}
+                  </div>
+                </div>
 
-                        {/* Theme palette swatch preview */}
-                        <div className="flex items-center gap-1 shrink-0 pt-0.5">
-                          <span
-                            className="w-3.5 h-3.5 rounded-sm border border-white/15"
-                            style={{ backgroundColor: theme.slate[900] }}
-                          />
-                          <span
-                            className="w-3.5 h-3.5 rounded-sm border border-white/15"
-                            style={{ backgroundColor: theme.defaultCanvasBg }}
-                          />
-                          <span
-                            className="w-3.5 h-3.5 rounded-sm border border-white/15"
-                            style={{ backgroundColor: themeAccent }}
-                          />
-                        </div>
-                      </button>
-                    );
-                  })}
+                {/* Dark Themes */}
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
+                    <Moon className="w-3.5 h-3.5 text-sky-400" />
+                    <span>Dark Themes</span>
+                    <span className="text-slate-500 font-normal">
+                      · {darkThemes.length} presets
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {darkThemes.map(renderThemeCard)}
+                  </div>
                 </div>
               </section>
 
               {/* Accent Highlight Hue */}
-              <section className="space-y-2.5 pt-1 border-t border-slate-800/80">
+              <section className="space-y-2.5 pt-2 border-t border-slate-800/80">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-xs font-semibold text-white uppercase tracking-wider">
+                    <h3 className="text-xs font-semibold text-slate-50 uppercase tracking-wider">
                       Accent Highlight Color
                     </h3>
                     <p className="text-[11px] text-slate-400">
@@ -240,12 +274,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() => patch({ accentColor: acc.id })}
                         className={`min-h-[36px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                           isSelected
-                            ? 'bg-slate-800 border-sky-500 text-white'
+                            ? 'bg-slate-800 border-sky-500 text-slate-50'
                             : 'bg-slate-950/60 border-slate-800 text-slate-300 hover:border-slate-700'
                         }`}
                       >
                         <span
-                          className="w-3 h-3 rounded-full border border-white/25 shrink-0"
+                          className="w-3 h-3 rounded-full border border-slate-500/35 shrink-0"
                           style={{ backgroundColor: acc.swatch }}
                         />
                         <span>{acc.name}</span>
@@ -256,11 +290,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </section>
 
               {/* Background Colors: Workspace Shell & Cross-Section Canvas */}
-              <section className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1 border-t border-slate-800/80">
+              <section className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-800/80">
                 {/* Workspace App Background */}
                 <div className="space-y-2 bg-slate-950/50 border border-slate-800 rounded-lg p-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-white">
+                    <span className="text-xs font-semibold text-slate-50">
                       App Workspace Background
                     </span>
                     {settings.appBgColor ? (
@@ -290,13 +324,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           onClick={() => patch({ appBgColor: preset.color })}
                           className={`min-h-[34px] flex items-center gap-1.5 px-2 py-1 rounded border text-[10.5px] transition-colors ${
                             active
-                              ? 'border-sky-500 bg-slate-800 text-white'
+                              ? 'border-sky-500 bg-slate-800 text-slate-50'
                               : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700'
                           }`}
                           title={preset.color}
                         >
                           <span
-                            className="w-3 h-3 rounded-sm border border-white/20 shrink-0"
+                            className="w-3 h-3 rounded-sm border border-slate-500/35 shrink-0"
                             style={{ backgroundColor: preset.color }}
                           />
                           <span>{preset.label}</span>
@@ -327,7 +361,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {/* Cross-Section & Bevel Canvas Background */}
                 <div className="space-y-2 bg-slate-950/50 border border-slate-800 rounded-lg p-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-white">
+                    <span className="text-xs font-semibold text-slate-50">
                       Canvas Viewport Background
                     </span>
                     {settings.canvasBgColor ? (
@@ -357,7 +391,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           onClick={() => patch({ canvasBgColor: preset.color })}
                           className={`min-h-[34px] flex items-center gap-1.5 px-2 py-1 rounded border text-[10.5px] transition-colors ${
                             active
-                              ? 'border-sky-500 bg-slate-800 text-white'
+                              ? 'border-sky-500 bg-slate-800 text-slate-50'
                               : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700'
                           }`}
                           title={`${preset.label} (${preset.color})`}
@@ -375,9 +409,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="flex items-center justify-between gap-2 pt-1">
                     <label className="text-[11px] text-slate-400 flex items-center gap-1">
                       {isLightCanvas ? (
-                        <Sun className="w-3.5 h-3.5 text-amber-300" />
+                        <Sun className="w-3.5 h-3.5 text-amber-400" />
                       ) : (
-                        <Moon className="w-3.5 h-3.5 text-sky-300" />
+                        <Moon className="w-3.5 h-3.5 text-sky-400" />
                       )}
                       <span>
                         Custom ({isLightCanvas ? 'Dark SVG labels' : 'Light SVG labels'})
@@ -408,7 +442,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {/* Default Z-Scale & Render Style */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="p-3 rounded-lg bg-slate-950/50 border border-slate-800 space-y-2">
-                  <label className="block text-xs font-semibold text-white">
+                  <label className="block text-xs font-semibold text-slate-50">
                     Material Fill Rendering
                   </label>
                   <div className="grid grid-cols-2 gap-1.5">
@@ -418,7 +452,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className={`min-h-[38px] px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors ${
                         settings.defaultRenderMode === 'hatch'
                           ? 'bg-sky-600 border-sky-500 text-white'
-                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-slate-50'
                       }`}
                     >
                       Cleanroom Hatching
@@ -429,7 +463,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className={`min-h-[38px] px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors ${
                         settings.defaultRenderMode === 'solid'
                           ? 'bg-sky-600 border-sky-500 text-white'
-                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-slate-50'
                       }`}
                     >
                       Solid Material Fills
@@ -438,7 +472,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <div className="p-3 rounded-lg bg-slate-950/50 border border-slate-800 space-y-2">
-                  <label className="block text-xs font-semibold text-white">
+                  <label className="block text-xs font-semibold text-slate-50">
                     Vertical Z-Exaggeration Scale
                   </label>
                   <select
@@ -471,7 +505,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               {/* Display Overlays Checkboxes */}
               <div className="p-3 rounded-lg bg-slate-950/50 border border-slate-800 space-y-2.5">
-                <h3 className="text-xs font-semibold text-white uppercase tracking-wider">
+                <h3 className="text-xs font-semibold text-slate-50 uppercase tracking-wider">
                   Cross-Section Viewport Overlays &amp; Snaps
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
@@ -535,7 +569,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="p-3 rounded-lg bg-slate-950/50 border border-slate-800 space-y-2">
-                  <label className="block text-xs font-semibold text-white">
+                  <label className="block text-xs font-semibold text-slate-50">
                     Thickness Display Unit
                   </label>
                   <p className="text-[11px] text-slate-400">
@@ -548,7 +582,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className={`min-h-[38px] px-3 py-1.5 rounded-md border font-mono text-xs font-semibold transition-colors ${
                         settings.defaultThicknessUnit === 'nm'
                           ? 'bg-sky-600 border-sky-500 text-white'
-                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-slate-50'
                       }`}
                     >
                       Nanometers (nm)
@@ -559,7 +593,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className={`min-h-[38px] px-3 py-1.5 rounded-md border font-mono text-xs font-semibold transition-colors ${
                         settings.defaultThicknessUnit === 'um'
                           ? 'bg-sky-600 border-sky-500 text-white'
-                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-slate-50'
                       }`}
                     >
                       Micrometers (µm)
@@ -568,7 +602,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <div className="p-3 rounded-lg bg-slate-950/50 border border-slate-800 space-y-2">
-                  <label className="block text-xs font-semibold text-white">
+                  <label className="block text-xs font-semibold text-slate-50">
                     Timeline Playback Speed
                   </label>
                   <p className="text-[11px] text-slate-400">
@@ -583,7 +617,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className={`min-h-[38px] px-2 py-1.5 rounded-md border font-mono text-xs font-semibold transition-colors tabular-nums ${
                           settings.defaultPlaySpeed === spd
                             ? 'bg-sky-600 border-sky-500 text-white'
-                            : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                            : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-slate-50'
                         }`}
                       >
                         {spd}×
@@ -611,7 +645,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             disabled={
               JSON.stringify(settings) === JSON.stringify(DEFAULT_APP_SETTINGS)
             }
-            className="min-h-[36px] flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 text-slate-300 hover:text-white text-xs font-medium transition-colors"
+            className="min-h-[36px] flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 text-slate-300 hover:text-slate-50 text-xs font-medium transition-colors"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span>Reset to Defaults</span>

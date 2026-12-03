@@ -186,6 +186,8 @@ interface CrossSectionCanvasProps {
     caliperSnap: boolean;
     caliperAngleSnap: boolean;
   };
+  onChangeRenderMode?: (mode: 'hatch' | 'solid') => void;
+  onChangeShowOutlines?: (show: boolean) => void;
 }
 
 export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
@@ -246,6 +248,8 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   onOpenHelp,
   canvasBgColor = '#060a12',
   displayPreferences,
+  onChangeRenderMode,
+  onChangeShowOutlines,
 }) => {
   const isLightCanvas = isLightHexColor(canvasBgColor);
   const canvasGridStroke = isLightCanvas ? '#475569' : '#94a3b8';
@@ -2448,7 +2452,11 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       {/* Top CAD Control Bar - Pinned top-left stepper, wrapping title & compact controls */}
       <div className="relative z-30 flex items-start gap-1.5 px-2 py-1 bg-slate-900 border-b border-slate-800 text-xs min-w-0">
         {/* Pinned Top-Left: Status & Fixed-Width Step Stepper (never shifts position) */}
-        <div className="flex items-center gap-1.5 h-6 shrink-0">
+        <div
+          className={`${
+            isCssFullscreen ? 'flex' : 'hidden lg:flex'
+          } items-center gap-1.5 h-6 shrink-0`}
+        >
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0 animate-pulse" />
           {stepNumber !== undefined && (
             <div className="flex items-center h-6 bg-slate-800 rounded border border-slate-700/80 shrink-0 overflow-hidden">
@@ -2457,7 +2465,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                   type="button"
                   onClick={onPrevStep}
                   disabled={!canPrevStep}
-                  className="px-0.5 h-full text-slate-300 hover:text-white hover:bg-slate-700 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                  className="px-0.5 h-full text-slate-300 hover:text-slate-50 hover:bg-slate-700 disabled:opacity-30 disabled:pointer-events-none transition-colors"
                   title="Previous Step"
                   aria-label="Previous Step"
                 >
@@ -2472,7 +2480,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                   type="button"
                   onClick={onNextStep}
                   disabled={!canNextStep}
-                  className="px-0.5 h-full text-slate-300 hover:text-white hover:bg-slate-700 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                  className="px-0.5 h-full text-slate-300 hover:text-slate-50 hover:bg-slate-700 disabled:opacity-30 disabled:pointer-events-none transition-colors"
                   title="Next Step"
                   aria-label="Next Step"
                 >
@@ -2485,7 +2493,11 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
 
         {/* Right Region: Step Title (truncates smoothly) + Compact Grouped Viewport Controls */}
         <div className="flex flex-wrap items-center justify-end gap-1 flex-1 min-w-0">
-          <div className="flex items-center gap-1.5 min-w-0 flex-1 h-6 overflow-hidden">
+          <div
+            className={`${
+              isCssFullscreen ? 'flex' : 'hidden lg:flex'
+            } items-center gap-1.5 min-w-0 flex-1 h-6 overflow-hidden`}
+          >
             {activeStepTitle && (
               <span className="text-sky-400 font-medium truncate text-[11px]">
                 {activeStepTitle}
@@ -2552,7 +2564,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                   setZScale(nextZ);
                 }}
                 aria-label="Vertical Exaggeration Factor"
-                className="bg-transparent text-white font-mono text-[10px] focus:outline-none cursor-pointer"
+                className="bg-transparent text-slate-50 font-mono text-[10px] focus:outline-none cursor-pointer"
               >
                 <option value="1.0" className="bg-slate-900">1.0x</option>
                 <option value="1.5" className="bg-slate-900">1.5x</option>
@@ -2577,7 +2589,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
               className={`flex items-center gap-0.5 px-1.5 h-full text-[10px] font-medium transition-colors ${
                 lockSharedYScale
                   ? 'bg-amber-500/20 text-amber-200'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-700/60'
+                  : 'text-slate-300 hover:text-slate-50 hover:bg-slate-700/60'
               }`}
               title={
                 lockSharedYScale
@@ -2605,7 +2617,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                     ? zTransform.isActive
                       ? 'bg-cyan-500/20 text-cyan-200'
                       : 'bg-sky-600/20 text-sky-300'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-700/60'
+                    : 'text-slate-300 hover:text-slate-50 hover:bg-slate-700/60'
                 }`}
                 title="Piecewise Z-Axis Scaling for multi-order-of-magnitude layers"
               >
@@ -2658,7 +2670,11 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
             {/* Hatch vs Solid toggle */}
             <button
               type="button"
-              onClick={() => setRenderMode(renderMode === 'hatch' ? 'solid' : 'hatch')}
+              onClick={() => {
+                const next = renderMode === 'hatch' ? 'solid' : 'hatch';
+                setRenderMode(next);
+                onChangeRenderMode?.(next);
+              }}
               aria-pressed={renderMode === 'hatch'}
               className={`flex items-center justify-center px-1.5 h-full transition-colors ${
                 renderMode === 'hatch'
@@ -2683,7 +2699,11 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
             {/* Shape Outline Toggle */}
             <button
               type="button"
-              onClick={() => setShowOutlines((v) => !v)}
+              onClick={() => {
+                const next = !showOutlines;
+                setShowOutlines(next);
+                onChangeShowOutlines?.(next);
+              }}
               aria-pressed={showOutlines}
               className={`flex items-center justify-center px-1.5 h-full transition-colors ${
                 showOutlines
@@ -2914,7 +2934,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                   ? 'bg-cyan-500/25 text-cyan-200'
                   : stackProbes.length > 0
                   ? 'text-cyan-300 hover:bg-slate-700/60'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-700/60'
+                  : 'text-slate-300 hover:text-slate-50 hover:bg-slate-700/60'
               }`}
               title="Stack Thickness Probe: Click across the cross-section to inspect layer-by-layer stack thickness at multiple locations"
               aria-label="Stack Thickness Probe"
@@ -2941,7 +2961,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
               className={`flex items-center justify-center px-1.5 h-full transition-colors ${
                 canvasCopied
                   ? 'bg-emerald-500/20 text-emerald-300'
-                  : 'hover:bg-slate-700/60 text-slate-300 hover:text-white'
+                  : 'hover:bg-slate-700/60 text-slate-300 hover:text-slate-50'
               }`}
               title={
                 canvasCopied === 'png'
@@ -2962,7 +2982,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
             <button
               type="button"
               onClick={handleExportSingleSvg}
-              className="flex items-center gap-0.5 px-1.5 h-full hover:bg-slate-700/60 text-slate-300 hover:text-white text-[10px] transition-colors"
+              className="flex items-center gap-0.5 px-1.5 h-full hover:bg-slate-700/60 text-slate-300 hover:text-slate-50 text-[10px] transition-colors"
               title="Download Current Step SVG Vector"
               aria-label="Download Current Step SVG Vector"
             >
@@ -2989,7 +3009,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
               className={`flex items-center justify-center px-1.5 h-full transition-colors ${
                 isAnyFullscreen
                   ? 'bg-sky-600/25 text-sky-200'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-700/60'
+                  : 'text-slate-300 hover:text-slate-50 hover:bg-slate-700/60'
               }`}
               title={isAnyFullscreen ? 'Exit Full Screen Display (Esc)' : 'Full Screen Cross-Section Display'}
               aria-label={isAnyFullscreen ? 'Exit Full Screen Display' : 'Full Screen Cross-Section Display'}
@@ -5071,7 +5091,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                   setRegionZoomMode(false);
                   setZoomSelection(null);
                 }}
-                className="ml-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px]"
+                className="ml-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 text-[10px]"
               >
                 Done
               </button>
@@ -5118,7 +5138,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                       className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium transition-colors ${
                         customZTool === 'select-zone'
                           ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200'
-                          : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                          : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-slate-50'
                       }`}
                       title="Click or hover directly on the cross-section canvas to select a Z zone"
                     >
@@ -5134,7 +5154,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                       className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium transition-colors ${
                         customZTool === 'insert-break'
                           ? 'bg-sky-500/25 border-sky-400 text-sky-200'
-                          : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                          : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-slate-50'
                       }`}
                       title="Click directly on the cross-section canvas to insert a horizontal Z break line (hold Shift to ignore layer snap)"
                     >
@@ -5154,7 +5174,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                       <button
                         type="button"
                         onClick={() => setCustomZTool('none')}
-                        className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px]"
+                        className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 text-[10px]"
                       >
                         Done
                       </button>
@@ -5196,7 +5216,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                             className={`px-1.5 py-0.5 rounded font-mono border transition-colors ${
                               Math.abs(selectedUserGain - preset) < 1e-4
                                 ? 'bg-sky-600/35 border-sky-400 text-sky-200'
-                                : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-white'
+                                : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-50'
                             }`}
                           >
                             {preset}×
@@ -5210,7 +5230,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                             decimals={3}
                             ariaLabel={`Zone ${selectedBand.index + 1} gain factor`}
                             onCommit={(v) => handleUpdateCustomZoneGain(selectedBand.index, v)}
-                            className="w-14 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-white font-mono text-[10px] text-right focus:outline-none focus:border-cyan-400"
+                            className="w-14 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-slate-50 font-mono text-[10px] text-right focus:outline-none focus:border-cyan-400"
                           />
                           <span className="font-mono text-slate-400 text-[10px]">×</span>
                         </div>
@@ -5233,7 +5253,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                       <button
                         type="button"
                         onClick={() => setSelectedCustomZoneIdx(null)}
-                        className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800"
+                        className="p-0.5 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800"
                         title="Clear zone selection"
                       >
                         <X className="w-3 h-3" />
@@ -5341,7 +5361,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                       setMeasurePoints([]);
                       setActiveMeasureLabelOffsetPx(DEFAULT_MEASURE_LABEL_OFFSET_PX);
                     }}
-                    className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px]"
+                    className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 text-[10px]"
                   >
                     Clear
                   </button>
@@ -5362,7 +5382,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                     setMeasureMode(false);
                     setMeasurePoints([]);
                   }}
-                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px]"
+                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 text-[10px]"
                 >
                   Done
                 </button>
@@ -5563,7 +5583,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                     <button
                       type="button"
                       onClick={() => setNotesMinimized(true)}
-                      className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                      className="p-0.5 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors"
                       title="Collapse note label"
                       aria-label="Collapse step note"
                     >
@@ -5772,7 +5792,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                     <button
                       type="button"
                       onClick={() => setInsetExpanded((v) => !v)}
-                      className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                      className="p-1 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors"
                       title={insetExpanded ? 'Compact inset' : 'Expand inset'}
                     >
                       {insetExpanded ? (
@@ -5805,7 +5825,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                           onChangeInsetStep(options[currentOptionIdx - 1].stepIndex);
                         }
                       }}
-                      className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors shrink-0"
+                      className="p-0.5 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors shrink-0"
                       title="Previous later step"
                     >
                       <ChevronLeft className="w-3 h-3" />
@@ -5839,7 +5859,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                           onChangeInsetStep(options[currentOptionIdx + 1].stepIndex);
                         }
                       }}
-                      className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors shrink-0"
+                      className="p-0.5 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors shrink-0"
                       title="Next later step"
                     >
                       <ChevronRight className="w-3 h-3" />
@@ -5955,7 +5975,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
         <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1 bg-slate-900/90 backdrop-blur-md border border-slate-700/80 shadow-2xl rounded-xl p-1 text-xs">
           <button
             onClick={() => zoomAroundPoint(zoom * 0.85, svgWidth / 2, svgHeight / 2)}
-            className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
+            className="p-1.5 rounded-lg text-slate-300 hover:text-slate-50 hover:bg-slate-800 transition-colors"
             title="Zoom Out (-)"
           >
             <ZoomOut className="w-3.5 h-3.5" />
@@ -5977,7 +5997,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
             className={`p-1.5 rounded-lg transition-colors ${
               regionZoomMode
                 ? 'bg-sky-500 text-white shadow-sm'
-                : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                : 'text-slate-300 hover:text-slate-50 hover:bg-slate-800'
             }`}
             title="Magnifying Glass: Drag or click to zoom in (hold Ctrl to zoom out)"
           >
@@ -5993,7 +6013,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
           </button>
           <button
             onClick={() => zoomAroundPoint(zoom * 1.18, svgWidth / 2, svgHeight / 2)}
-            className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
+            className="p-1.5 rounded-lg text-slate-300 hover:text-slate-50 hover:bg-slate-800 transition-colors"
             title="Zoom In (+)"
           >
             <ZoomIn className="w-3.5 h-3.5" />
@@ -6029,7 +6049,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
 
             return (
               <div
-                className={`absolute pointer-events-none z-20 px-3 py-2 rounded-xl bg-slate-900/95 border text-white shadow-2xl backdrop-blur-md max-w-[270px] ${
+                className={`absolute pointer-events-none z-20 px-3 py-2 rounded-xl bg-slate-900/95 border text-slate-50 shadow-2xl backdrop-blur-md max-w-[270px] ${
                   isGhostTarget ? 'border-emerald-500/60' : 'border-sky-500/50'
                 }`}
                 style={{
@@ -6124,7 +6144,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
 
             return (
               <div
-                className="absolute pointer-events-none z-30 w-[252px] rounded-xl bg-slate-900/96 border text-white shadow-2xl backdrop-blur-md overflow-hidden"
+                className="absolute pointer-events-none z-30 w-[252px] rounded-xl bg-slate-900/96 border text-slate-50 shadow-2xl backdrop-blur-md overflow-hidden"
                 style={{
                   left: `${leftPx}px`,
                   top: `${topPx}px`,
@@ -6158,7 +6178,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                 <div className="px-2.5 py-1.5 bg-slate-950/55 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-x-2.5 gap-y-0.5 text-[10px] font-mono">
                   <span className="text-slate-400">
                     Total:{' '}
-                    <strong className="text-white">
+                    <strong className="text-slate-50">
                       {formatThickness(sample.totalMaterialThicknessNm, thicknessUnit)}
                     </strong>
                   </span>
@@ -6286,7 +6306,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
               <button
                 type="button"
                 onClick={() => setStackProbeMode(false)}
-                className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                className="p-1 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors"
                 title="Close Stack Thickness Panel (Esc)"
               >
                 <X className="w-3.5 h-3.5" />
@@ -6324,7 +6344,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                   <span className="font-mono font-semibold text-cyan-300">
                     Cursor X = {(liveHoverStack.xNm / 1000).toFixed(2)} µm
                   </span>
-                  <span className="font-mono font-bold text-white">
+                  <span className="font-mono font-bold text-slate-50">
                     Total: {formatThickness(liveHoverStack.totalMaterialThicknessNm, thicknessUnit)}
                   </span>
                 </div>
@@ -6467,7 +6487,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                       <div className="flex items-center gap-2.5">
                         <span className="text-slate-400">
                           Total:{' '}
-                          <strong className="text-white text-[11px]">
+                          <strong className="text-slate-50 text-[11px]">
                             {formatThickness(sample.totalMaterialThicknessNm, thicknessUnit)}
                           </strong>
                         </span>
@@ -6643,7 +6663,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
           <button
             type="button"
             onClick={() => setShowLegend(false)}
-            className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+            className="p-1 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors shrink-0"
             title="Hide Material Legend"
           >
             <EyeOff className="w-3.5 h-3.5" />

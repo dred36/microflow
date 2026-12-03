@@ -77,7 +77,7 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between gap-2 px-4 py-3 sm:px-6 sm:py-4 border-b border-slate-800 bg-slate-900 shrink-0">
           <div className="min-w-0">
-            <h2 className="text-sm sm:text-base font-bold text-white truncate">
+            <h2 className="text-sm sm:text-base font-bold text-slate-50 truncate">
               Microfabrication Process Flow Templates
             </h2>
             <p className="hidden sm:block text-xs text-slate-400">
@@ -87,7 +87,7 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
 
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -110,7 +110,7 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
             <button
               type="button"
               onClick={() => setImportError(null)}
-              className="text-rose-300 hover:text-white shrink-0"
+              className="text-rose-300 hover:text-slate-50 shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -125,11 +125,11 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
             className="group p-4 rounded-xl border border-dashed border-slate-700 hover:border-sky-500/80 bg-slate-950/40 hover:bg-slate-900/60 cursor-pointer transition-all flex items-center justify-between gap-3"
           >
             <div className="flex items-center gap-3 min-w-0">
-              <span className="w-9 h-9 rounded-full bg-slate-800 flex items-center justify-center text-slate-300 shrink-0 group-hover:bg-sky-600 group-hover:text-white transition-colors">
+              <span className="w-9 h-9 rounded-full bg-slate-800 flex items-center justify-center text-slate-300 shrink-0 group-hover:bg-sky-600 group-hover:text-slate-50 transition-colors">
                 <Plus className="w-5 h-5" />
               </span>
               <div className="min-w-0">
-                <h3 className="font-semibold text-white text-sm group-hover:text-sky-300 transition-colors">
+                <h3 className="font-semibold text-slate-50 text-sm group-hover:text-sky-300 transition-colors">
                   Blank Process Flow
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5 line-clamp-2">
@@ -148,11 +148,11 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
             className="group p-4 rounded-xl border border-dashed border-slate-700 hover:border-indigo-500/80 bg-slate-950/40 hover:bg-slate-900/60 cursor-pointer transition-all flex items-center justify-between gap-3"
           >
             <div className="flex items-center gap-3 min-w-0">
-              <span className="w-9 h-9 rounded-full bg-slate-800 flex items-center justify-center text-slate-300 shrink-0 group-hover:bg-indigo-600 group-hover:text-white transition-colors">
+              <span className="w-9 h-9 rounded-full bg-slate-800 flex items-center justify-center text-slate-300 shrink-0 group-hover:bg-indigo-600 group-hover:text-slate-50 transition-colors">
                 <Upload className="w-4 h-4" />
               </span>
               <div className="min-w-0">
-                <h3 className="font-semibold text-white text-sm group-hover:text-indigo-300 transition-colors">
+                <h3 className="font-semibold text-slate-50 text-sm group-hover:text-indigo-300 transition-colors">
                   Import Process Flow
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5 line-clamp-2">
@@ -181,7 +181,7 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
                   </span>
                 </div>
 
-                <h3 className="font-semibold text-white text-sm group-hover:text-sky-300 transition-colors">
+                <h3 className="font-semibold text-slate-50 text-sm group-hover:text-sky-300 transition-colors">
                   {preset.title}
                 </h3>
                 <p className="text-xs text-slate-400 mt-1 line-clamp-2">

@@ -179,7 +179,7 @@ export const VariablesModal: React.FC<VariablesModalProps> = ({
             </span>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h2 className="text-sm font-bold text-white truncate">
+                <h2 className="text-sm font-bold text-slate-50 truncate">
                   Design Variables
                 </h2>
                 <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/30 font-mono text-[10px] font-semibold">
@@ -200,7 +200,7 @@ export const VariablesModal: React.FC<VariablesModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors shrink-0"
             title="Close Variables Panel"
           >
             <X className="w-4 h-4" />
@@ -225,7 +225,7 @@ export const VariablesModal: React.FC<VariablesModalProps> = ({
               className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] transition-colors ${
                 showSyntaxHelp
                   ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
-                  : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                  : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-slate-50'
               }`}
               title="Expression syntax & built-in functions"
             >
@@ -275,7 +275,7 @@ export const VariablesModal: React.FC<VariablesModalProps> = ({
                 <VariableIcon className="w-5 h-5" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-xs font-bold text-white">No Design Variables Yet</h3>
+                <h3 className="text-xs font-bold text-slate-50">No Design Variables Yet</h3>
                 <p className="text-[11px] text-slate-400 leading-relaxed">
                   Create variables here or click <span className="font-mono text-violet-300 italic font-bold">fx</span> next to any thickness, mask aperture, wafer width, or GDS shape property to parametrize your geometry.
                 </p>
@@ -380,7 +380,7 @@ export const VariablesModal: React.FC<VariablesModalProps> = ({
                     <button
                       type="button"
                       onClick={() => handleDuplicateVariable(v)}
-                      className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+                      className="p-1 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors shrink-0"
                       title="Duplicate variable"
                     >
                       <Copy className="w-3.5 h-3.5" />

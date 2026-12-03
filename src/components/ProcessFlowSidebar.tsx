@@ -1212,7 +1212,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
       <div className="relative h-0.5 my-0.5 bg-sky-400 rounded-full shadow-[0_0_8px_rgba(56,189,248,0.85)] pointer-events-none">
         <span className="absolute -left-0.5 -top-[3px] w-2 h-2 rounded-full bg-sky-400" />
         {bulkDragCount > 1 && (
-          <span className="absolute right-1 -top-2.5 px-1.5 py-0.2 rounded bg-sky-500 text-slate-950 font-mono text-[9px] font-bold shadow">
+          <span className="absolute right-1 -top-2.5 px-1.5 py-0.2 rounded bg-sky-600 text-white font-mono text-[9px] font-bold shadow">
             Move {bulkDragCount} steps
           </span>
         )}
@@ -1403,9 +1403,9 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
             isBeingDragged ? 'opacity-40 scale-[0.98]' : ''
           } ${
             isBulkSelected
-              ? 'bg-indigo-950/60 border-indigo-400/80 ring-1 ring-indigo-400/50 text-white shadow-md'
+              ? 'bg-indigo-950/60 border-indigo-400/80 ring-1 ring-indigo-400/50 text-slate-50 shadow-md'
               : isSelected
-              ? 'bg-sky-950/70 border-sky-500 text-white shadow-md'
+              ? 'bg-sky-950/70 border-sky-500 text-slate-50 shadow-md'
               : step.bookmarked
               ? step.enabled
                 ? 'bg-amber-950/20 border-amber-500/45 hover:bg-amber-950/35 hover:border-amber-400/70 text-slate-100'
@@ -1477,7 +1477,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                   onMouseLeave={clearStepPreview}
                   className={`text-[11.5px] font-semibold leading-tight truncate hover:underline decoration-sky-400/70 underline-offset-2 ${
                     isSelected
-                      ? 'text-white'
+                      ? 'text-slate-50'
                       : step.enabled
                       ? 'text-slate-100 hover:text-sky-200'
                       : 'text-slate-400 hover:text-slate-200'
@@ -1799,7 +1799,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
             type="button"
             disabled={flow.steps.length === 0 || activeStepIndex === 0}
             onClick={() => onSelectStepIndex(flow.steps.length > 0 ? 0 : -1)}
-            className="p-1 rounded-md bg-slate-900 border border-slate-800 text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors shrink-0"
+            className="p-1 rounded-md bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors shrink-0"
             title="First Process Step (Step 1)"
           >
             <SkipBack className="w-3 h-3" />
@@ -1809,7 +1809,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
             type="button"
             disabled={activeStepIndex <= -1}
             onClick={() => onSelectStepIndex(activeStepIndex - 1)}
-            className="p-1 rounded-md bg-slate-900 border border-slate-800 text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors shrink-0"
+            className="p-1 rounded-md bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors shrink-0"
             title="Previous Step"
           >
             <ChevronLeft className="w-3 h-3" />
@@ -1849,7 +1849,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
             type="button"
             disabled={activeStepIndex >= flow.steps.length - 1}
             onClick={() => onSelectStepIndex(activeStepIndex + 1)}
-            className="p-1 rounded-md bg-slate-900 border border-slate-800 text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors shrink-0"
+            className="p-1 rounded-md bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors shrink-0"
             title="Next Step"
           >
             <ChevronRight className="w-3 h-3" />
@@ -1859,7 +1859,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
             type="button"
             disabled={flow.steps.length === 0 || activeStepIndex >= flow.steps.length - 1}
             onClick={() => onSelectStepIndex(flow.steps.length - 1)}
-            className="p-1 rounded-md bg-slate-900 border border-slate-800 text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors shrink-0"
+            className="p-1 rounded-md bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors shrink-0"
             title={`Last Process Step (Step ${flow.steps.length})`}
           >
             <SkipForward className="w-3 h-3" />
@@ -1924,7 +1924,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
               <button
                 type="button"
                 onClick={() => setStepSearchQuery('')}
-                className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                className="p-0.5 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors"
                 title="Clear search"
               >
                 <X className="w-3 h-3" />
@@ -2059,7 +2059,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                     <span
                       className={`px-1 py-0 rounded font-mono text-[9px] font-bold shrink-0 ${
                         isCurrent
-                          ? 'bg-amber-400 text-slate-950'
+                          ? 'bg-amber-600 text-white'
                           : 'bg-slate-800 text-amber-300'
                       }`}
                     >
@@ -2083,7 +2083,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                             }
                           }}
                           placeholder={step.title}
-                          className="w-full min-w-0 px-1.5 py-0.5 rounded bg-slate-950 border border-amber-500/60 text-[10.5px] text-white focus:outline-none"
+                          className="w-full min-w-0 px-1.5 py-0.5 rounded bg-slate-950 border border-amber-500/60 text-[10.5px] text-slate-50 focus:outline-none"
                         />
                         <button
                           type="button"
@@ -2152,7 +2152,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
             }}
             className={`group px-2 py-1 rounded-lg cursor-pointer transition-all border ${
               isSubstrateSelected
-                ? 'bg-emerald-950/50 border-emerald-500 text-white shadow-sm'
+                ? 'bg-emerald-950/50 border-emerald-500 text-slate-50 shadow-sm'
                 : 'bg-slate-900/80 border-slate-800 hover:border-emerald-500/50 hover:bg-slate-850 text-slate-300'
             }`}
             title="Configure starting substrate layers"
@@ -2162,7 +2162,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                 <span
                   className={`w-4 h-4 rounded flex items-center justify-center font-mono text-[9.5px] font-bold shrink-0 ${
                     isSubstrateSelected
-                      ? 'bg-emerald-500 text-slate-950'
+                      ? 'bg-emerald-600 text-white'
                       : 'bg-slate-800 text-emerald-400'
                   }`}
                 >
@@ -2171,7 +2171,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                 <span
                   onMouseEnter={(e) => scheduleStepPreview(-1, e.currentTarget)}
                   onMouseLeave={clearStepPreview}
-                  className="font-semibold text-[11px] text-white truncate hover:text-emerald-300 hover:underline decoration-emerald-400/70 underline-offset-2"
+                  className="font-semibold text-[11px] text-slate-50 truncate hover:text-emerald-300 hover:underline decoration-emerald-400/70 underline-offset-2"
                 >
                   Substrate Stack
                 </span>
@@ -2408,7 +2408,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                   if (e.key === 'Escape') handleCancelCreateBlock();
                 }}
                 placeholder="e.g. Module 3: Interconnect Metallization"
-                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white font-medium text-xs focus:outline-none focus:border-sky-500"
+                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-50 font-medium text-xs focus:outline-none focus:border-sky-500"
               />
             </div>
 
@@ -2795,7 +2795,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                             e.stopPropagation();
                             handleToggleBlock(block.id);
                           }}
-                          className="p-0.5 text-slate-300 hover:text-white shrink-0"
+                          className="p-0.5 text-slate-300 hover:text-slate-50 shrink-0"
                           aria-label={isExpanded ? 'Collapse module' : 'Expand module'}
                         >
                           {isExpanded ? (
@@ -2837,7 +2837,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                               autoFocus={editingBlockFocus === 'name'}
                               placeholder="Module name..."
                               aria-label="Module name"
-                              className="bg-slate-950 border border-sky-500 rounded px-1.5 py-0.5 text-[11.5px] font-semibold text-white flex-1 min-w-0 focus:outline-none"
+                              className="bg-slate-950 border border-sky-500 rounded px-1.5 py-0.5 text-[11.5px] font-semibold text-slate-50 flex-1 min-w-0 focus:outline-none"
                             />
                             <button
                               type="button"
@@ -2862,7 +2862,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                               e.stopPropagation();
                               handleStartEditBlock(block, 'name');
                             }}
-                            className="font-bold text-[12px] text-white hover:text-sky-200 tracking-tight leading-tight truncate transition-colors"
+                            className="font-bold text-[12px] text-slate-50 hover:text-sky-200 tracking-tight leading-tight truncate transition-colors"
                             title={`${block.name} (double-click to rename)`}
                           >
                             {block.name}
@@ -2937,7 +2937,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                               Active ·
                             </span>
                           )}
-                          <span className="truncate hover:text-white transition-colors">
+                          <span className="truncate hover:text-slate-50 transition-colors">
                             {block.description ||
                               (allBlockSteps.length === 0
                                 ? 'Empty module'
@@ -2954,7 +2954,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                             type="button"
                             disabled={timelineIdx === 0}
                             onClick={(e) => handleMoveBlock(block.id, 'up', e)}
-                            className="p-0.5 rounded hover:bg-slate-700/80 text-slate-400 hover:text-white disabled:opacity-20 transition-colors"
+                            className="p-0.5 rounded hover:bg-slate-700/80 text-slate-400 hover:text-slate-50 disabled:opacity-20 transition-colors"
                             title="Move Module Up"
                           >
                             <ArrowUp className="w-3 h-3" />
@@ -2963,7 +2963,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                             type="button"
                             disabled={timelineIdx === timelineItems.length - 1}
                             onClick={(e) => handleMoveBlock(block.id, 'down', e)}
-                            className="p-0.5 rounded hover:bg-slate-700/80 text-slate-400 hover:text-white disabled:opacity-20 transition-colors"
+                            className="p-0.5 rounded hover:bg-slate-700/80 text-slate-400 hover:text-slate-50 disabled:opacity-20 transition-colors"
                             title="Move Module Down"
                           >
                             <ArrowDown className="w-3 h-3" />
@@ -2971,7 +2971,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                           <button
                             type="button"
                             onClick={() => handleStartEditBlock(block, 'name')}
-                            className="p-0.5 rounded hover:bg-slate-700/80 text-slate-400 hover:text-white transition-colors"
+                            className="p-0.5 rounded hover:bg-slate-700/80 text-slate-400 hover:text-slate-50 transition-colors"
                             title="Edit Module Name & Description"
                           >
                             <Edit2 className="w-3 h-3" />
@@ -3130,7 +3130,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
               </span>
               <button
                 onClick={() => setShowAddMenu(false)}
-                className="text-slate-500 hover:text-white text-xs"
+                className="text-slate-500 hover:text-slate-50 text-xs"
               >
                 ✕
               </button>
@@ -3232,7 +3232,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
 
       {/* In-app Block Deletion Confirmation Modal */}
       {deleteConfirmBlockId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-in fade-in duration-100">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/45 dark:bg-black/75 backdrop-blur-sm animate-in fade-in duration-100">
           <div className="w-full max-w-sm rounded-xl bg-slate-900 border border-slate-700 p-5 space-y-4 text-xs text-slate-200 shadow-2xl">
             <div className="flex items-center gap-2 text-rose-400 font-bold text-sm">
               <Trash2 className="w-4 h-4 shrink-0" />
@@ -3311,16 +3311,16 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                   <span
                     className={`w-4.5 h-4.5 px-1 rounded flex items-center justify-center font-mono text-[9.5px] font-bold shrink-0 mt-0.5 tabular-nums ${
                       isSubstrate
-                        ? 'bg-emerald-500 text-slate-950'
+                        ? 'bg-emerald-600 text-white'
                         : step?.enabled
-                        ? 'bg-sky-500 text-slate-950'
+                        ? 'bg-sky-600 text-white'
                         : 'bg-slate-700 text-slate-300'
                     }`}
                   >
                     {isSubstrate ? 0 : stepIndex + 1}
                   </span>
                   <div className="min-w-0">
-                    <div className="text-[11px] font-semibold text-white leading-snug line-clamp-2 break-words">
+                    <div className="text-[11px] font-semibold text-slate-50 leading-snug line-clamp-2 break-words">
                       {isSubstrate ? 'Initial Substrate Stack' : step?.title}
                     </div>
                     <div className="flex items-center flex-wrap gap-1 mt-0.5">

@@ -1382,7 +1382,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
         <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
           <Workflow className="w-5 h-5 text-sky-400 shrink-0" />
           <div className="min-w-0">
-            <h2 className="text-xs sm:text-sm font-bold text-white tracking-wide truncate">
+            <h2 className="text-xs sm:text-sm font-bold text-slate-50 tracking-wide truncate">
               Process Flowchart Figure
             </h2>
             <span className="hidden sm:block text-xs text-slate-400 font-mono">
@@ -1564,7 +1564,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
               onClick={() => setTheme('paper')}
               className={`px-2 h-full font-medium transition-colors ${
                 theme === 'paper'
-                  ? 'bg-white text-slate-900'
+                  ? 'bg-white text-[#0f172a]'
                   : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'
               }`}
               title="Light paper background for publications & slides"
@@ -1655,7 +1655,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                   setZScale(parseFloat(rawVal));
                 }}
                 aria-label="Process figure Z scale factor"
-                className="bg-transparent text-white font-mono text-[11px] focus:outline-none cursor-pointer"
+                className="bg-transparent text-slate-50 font-mono text-[11px] focus:outline-none cursor-pointer"
               >
                 <option value="1.0" className="bg-slate-900">1.0×</option>
                 <option value="1.5" className="bg-slate-900">1.5×</option>
@@ -1675,7 +1675,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
               className={`flex items-center gap-1 px-2 h-full font-medium transition-colors ${
                 sharedYScale
                   ? 'bg-amber-500/20 text-amber-200'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-700/50'
+                  : 'text-slate-300 hover:text-slate-50 hover:bg-slate-700/50'
               }`}
               title={
                 sharedYScale
@@ -1701,7 +1701,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                     ? sharedZTransform.isActive || !sharedYScale
                       ? 'bg-cyan-500/20 text-cyan-200'
                       : 'bg-sky-600/20 text-sky-300'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-700/50'
+                    : 'text-slate-300 hover:text-slate-50 hover:bg-slate-700/50'
                 }`}
                 title="Piecewise Z-Axis Scaling for multi-order-of-magnitude layers"
               >
@@ -1810,7 +1810,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="flex items-center gap-1 h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white text-[11px] font-medium transition-colors shrink-0"
+            className="flex items-center gap-1 h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-slate-50 text-[11px] font-medium transition-colors shrink-0"
           >
             <X className="w-3.5 h-3.5" />
             <span>Close</span>
@@ -1828,7 +1828,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
         <div
           className={`mx-auto p-4 sm:p-8 rounded-xl shadow-2xl transition-all shrink-0 ${
             theme === 'paper'
-              ? 'bg-white text-slate-900 border border-slate-300'
+              ? 'bg-white text-[#0f172a] border border-slate-300'
               : 'bg-[#060a12] text-slate-100 border border-slate-800'
           }`}
           style={{ width: `${masterSvgWidth + 64}px` }}

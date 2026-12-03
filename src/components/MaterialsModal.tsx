@@ -114,7 +114,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-6 sm:py-4 border-b border-slate-800 shrink-0">
           <div className="min-w-0">
-            <h2 className="text-sm sm:text-base font-bold text-white truncate">
+            <h2 className="text-sm sm:text-base font-bold text-slate-50 truncate">
               Semiconductor Materials & Thin Films Library
             </h2>
             <p className="hidden sm:block text-xs text-slate-400">
@@ -133,7 +133,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
             </button>
             <button
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors"
             >
               <X className="w-5 h-5" />
             </button>
@@ -166,7 +166,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setSearchQuery('')}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-white"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-slate-50"
                     aria-label="Clear material search"
                     title="Clear search"
                   >
@@ -238,7 +238,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
                       }}
                       className={`flex items-center justify-between p-2.5 rounded-xl text-xs cursor-pointer border transition-colors ${
                         isSelected
-                          ? 'bg-sky-950/60 border-sky-500 text-white shadow-md'
+                          ? 'bg-sky-950/60 border-sky-500 text-slate-50 shadow-md'
                           : 'bg-slate-950/40 border-slate-800 hover:bg-slate-800/40 text-slate-300'
                       }`}
                     >
@@ -292,7 +292,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     disabled={!editingMat.isCustom}
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white font-medium focus:outline-none focus:border-sky-500 disabled:opacity-60"
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-50 font-medium focus:outline-none focus:border-sky-500 disabled:opacity-60"
                   />
                 </div>
 

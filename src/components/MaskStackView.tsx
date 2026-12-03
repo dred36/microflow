@@ -315,7 +315,7 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
                 type="button"
                 onClick={onUndo}
                 disabled={!canUndo}
-                className="p-1 rounded text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
+                className="p-1 rounded text-slate-300 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
                 title="Undo edit (Ctrl+Z)"
               >
                 <Undo2 className="w-3 h-3" />
@@ -324,7 +324,7 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
                 type="button"
                 onClick={onRedo}
                 disabled={!canRedo}
-                className="p-1 rounded text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
+                className="p-1 rounded text-slate-300 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
                 title="Redo edit (Ctrl+Y)"
               >
                 <Redo2 className="w-3 h-3" />
@@ -396,7 +396,7 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
                     {/* Hover X Readout floating on ruler */}
                     {hoverNm !== null && (
                       <div
-                        className="absolute top-0 -translate-x-1/2 px-1.5 py-0 rounded bg-cyan-500/95 text-slate-950 font-mono text-[9.5px] font-bold tabular-nums pointer-events-none shadow-sm whitespace-nowrap"
+                        className="absolute top-0 -translate-x-1/2 px-1.5 py-0 rounded bg-cyan-600/95 text-white font-mono text-[9.5px] font-bold tabular-nums pointer-events-none shadow-sm whitespace-nowrap"
                         style={{
                           left: `${Math.max(4, Math.min(96, (hoverNm / waferWidth) * 100))}%`,
                         }}
@@ -515,7 +515,7 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
                             </span>
                             <span
                               className={`text-xs font-semibold truncate ${
-                                isSelected ? 'text-white' : 'text-slate-200 group-hover:text-sky-200'
+                                isSelected ? 'text-slate-50' : 'text-slate-200 group-hover:text-sky-200'
                               }`}
                               title={mask.name}
                             >
@@ -566,11 +566,11 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
                           className={`relative w-full h-8 rounded-md overflow-hidden select-none touch-none border focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-400/70 ${
                             isLF
                               ? isSelected
-                                ? 'bg-sky-200/30 border-sky-400/60'
-                                : 'bg-sky-200/20 border-sky-400/35'
+                                ? 'bg-[#bae6fd]/30 border-[#38bdf8]/60'
+                                : 'bg-[#bae6fd]/20 border-[#38bdf8]/40'
                               : isSelected
-                              ? 'bg-slate-950 border-sky-500/60'
-                              : 'bg-slate-950 border-slate-800/90'
+                              ? 'bg-[#020617] border-sky-500/60'
+                              : 'bg-[#020617] border-slate-700'
                           }`}
                         >
                           {/* Quarter Gridlines matching top ruler */}

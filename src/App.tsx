@@ -77,7 +77,7 @@ import {
 } from './lib/waferEdgeSimulator';
 import { downloadProcessFlowCsv } from './lib/csvExportUtils';
 import { ThicknessUnit } from './lib/units';
-import { ListOrdered, Layers as LayersIcon, Sliders as SlidersIcon, X, Minimize, Scan } from 'lucide-react';
+import { ListOrdered, Layers as LayersIcon, Sliders as SlidersIcon, X, Minimize, Scan, ChevronLeft, ChevronRight, Play, Pause, FileText } from 'lucide-react';
 
 export default function App() {
   // Load initial process from localStorage if present, or fallback to CMOS preset
@@ -165,10 +165,17 @@ export default function App() {
     [appSettings]
   );
 
+  const [canvasRenderMode, setCanvasRenderMode] = useState<'hatch' | 'solid'>(
+    () => appSettings.defaultRenderMode
+  );
+  const [canvasShowOutlines, setCanvasShowOutlines] = useState<boolean>(
+    () => appSettings.showOutlines
+  );
+
   const canvasDisplayPreferences = useMemo(
     () => ({
-      renderMode: appSettings.defaultRenderMode,
-      showOutlines: appSettings.showOutlines,
+      renderMode: canvasRenderMode,
+      showOutlines: canvasShowOutlines,
       showAxesAndLabels: appSettings.showAxesAndLabels,
       showMaskOverlay: appSettings.showMaskOverlay,
       showAlignmentOverlay: appSettings.showAlignmentOverlay,
@@ -177,8 +184,8 @@ export default function App() {
       caliperAngleSnap: appSettings.caliperAngleSnap,
     }),
     [
-      appSettings.defaultRenderMode,
-      appSettings.showOutlines,
+      canvasRenderMode,
+      canvasShowOutlines,
       appSettings.showAxesAndLabels,
       appSettings.showMaskOverlay,
       appSettings.showAlignmentOverlay,
@@ -212,6 +219,12 @@ export default function App() {
 
   const handleUpdateAppSettings = (next: AppSettings) => {
     setAppSettings((prev) => {
+      if (prev.defaultRenderMode !== next.defaultRenderMode) {
+        setCanvasRenderMode(next.defaultRenderMode);
+      }
+      if (prev.showOutlines !== next.showOutlines) {
+        setCanvasShowOutlines(next.showOutlines);
+      }
       if (prev.defaultThicknessUnit !== next.defaultThicknessUnit) {
         setThicknessUnit(next.defaultThicknessUnit);
       }
@@ -286,6 +299,31 @@ export default function App() {
   const [isBrowserFullscreen, setIsBrowserFullscreen] = useState<boolean>(false);
   const [isFocusFullscreen, setIsFocusFullscreen] = useState<boolean>(false);
   const isFullScreenDisplay = isBrowserFullscreen || isFocusFullscreen;
+
+  const [isEditingMobileTitle, setIsEditingMobileTitle] = useState<boolean>(false);
+  const [mobileTitleInput, setMobileTitleInput] = useState<string>(flow.title);
+  const [mobileDescOpen, setMobileDescOpen] = useState<boolean>(false);
+  const [mobileDescDraft, setMobileDescDraft] = useState<string>(flow.description || '');
+
+  useEffect(() => {
+    setMobileTitleInput(flow.title);
+  }, [flow.title]);
+
+  useEffect(() => {
+    setMobileDescDraft(flow.description || '');
+  }, [flow.description]);
+
+  const handleMobileTitleSubmit = () => {
+    setIsEditingMobileTitle(false);
+    if (mobileTitleInput.trim()) {
+      handleUpdateTitle(mobileTitleInput.trim());
+    }
+  };
+
+  const handleMobileDescriptionSave = () => {
+    handleUpdateDescription(mobileDescDraft.trim());
+    setMobileDescOpen(false);
+  };
 
   useEffect(() => {
     const handleFsChange = () => {
@@ -1152,7 +1190,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setLeftSidebarOpen(false)}
-                className="flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 text-slate-300 hover:text-white text-[11px]"
+                className="flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 text-slate-300 hover:text-slate-50 text-[11px]"
               >
                 <X className="w-3.5 h-3.5" />
                 <span>Close</span>
@@ -1209,7 +1247,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setRightSidebarOpen(false)}
-                className="flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 text-slate-300 hover:text-white text-[11px]"
+                className="flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 text-slate-300 hover:text-slate-50 text-[11px]"
               >
                 <X className="w-3.5 h-3.5" />
                 <span>Done</span>
@@ -1476,14 +1514,206 @@ export default function App() {
               onOpenHelp={() => openHelp('viewport')}
               canvasBgColor={effectiveCanvasBg}
               displayPreferences={canvasDisplayPreferences}
+              onChangeRenderMode={setCanvasRenderMode}
+              onChangeShowOutlines={setCanvasShowOutlines}
             />
           </div>
         </main>
       </div>
 
+      {/* Mobile-Only Process Flow Name & Description Info Bar (< md) — Directly Over Process Step Buttons */}
+      {!isFocusFullscreen && (
+        <div className="md:hidden relative z-[42] shrink-0 px-2.5 py-1 border-t border-slate-800 bg-slate-900/95 flex items-center justify-between gap-2 select-none">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            {isEditingMobileTitle ? (
+              <input
+                type="text"
+                value={mobileTitleInput}
+                onChange={(e) => setMobileTitleInput(e.target.value)}
+                onBlur={handleMobileTitleSubmit}
+                onKeyDown={(e) => e.key === 'Enter' && handleMobileTitleSubmit()}
+                autoFocus
+                className="w-full px-2 py-0.5 rounded bg-slate-950 border border-sky-500 text-xs font-semibold text-slate-50 focus:outline-none min-w-0"
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileTitleInput(flow.title);
+                  setIsEditingMobileTitle(true);
+                }}
+                className="group flex items-center gap-1.5 min-w-0 text-left py-0.5 px-1 rounded hover:bg-slate-800/80 transition-colors"
+                title="Tap to rename process flow"
+              >
+                <span className="text-xs font-semibold text-slate-100 truncate">
+                  {flow.title}
+                </span>
+                <span className="text-[10px] text-slate-400 shrink-0">✎</span>
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMobileDescDraft(flow.description || '');
+              setMobileDescOpen((v) => !v);
+            }}
+            className={`flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium shrink-0 transition-colors ${
+              mobileDescOpen || (flow.description && flow.description.trim().length > 0)
+                ? 'bg-sky-950/40 border-sky-500/40 text-sky-300 hover:bg-sky-950/60'
+                : 'bg-slate-800/80 border-slate-700/80 text-slate-300 hover:text-slate-100 hover:bg-slate-800'
+            }`}
+            title={
+              flow.description?.trim()
+                ? `Process Description: ${flow.description}`
+                : 'Add custom process description (shown when importing and in Run Sheet SOP)'
+            }
+          >
+            <FileText className="w-3 h-3 shrink-0" />
+            <span>{flow.description?.trim() ? 'Notes' : 'Add Desc'}</span>
+          </button>
+        </div>
+      )}
+
+      {mobileDescOpen && !isFocusFullscreen && (
+        <>
+          <div
+            className="md:hidden fixed inset-0 z-[54] bg-black/40 backdrop-blur-[1px]"
+            onClick={() => setMobileDescOpen(false)}
+          />
+          <div className="md:hidden fixed inset-x-3 bottom-32 z-[55] rounded-xl bg-slate-900 border border-slate-700 shadow-2xl p-3 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-slate-50">
+                Custom Process Description
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileDescOpen(false)}
+                className="p-0.5 rounded text-slate-400 hover:text-slate-50"
+                aria-label="Close description editor"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <textarea
+              rows={4}
+              autoFocus
+              value={mobileDescDraft}
+              onChange={(e) => setMobileDescDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  handleMobileDescriptionSave();
+                } else if (e.key === 'Escape') {
+                  setMobileDescOpen(false);
+                }
+              }}
+              placeholder="Describe what this process flow fabricates, key targets, or module notes..."
+              className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder-slate-500 text-xs leading-relaxed focus:outline-none focus:border-sky-500 resize-y"
+            />
+
+            <p className="text-[10.5px] text-slate-400 leading-snug">
+              Saved in recipe JSON and shown in the Import Flow preview and Run Sheet SOP.
+            </p>
+
+            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setMobileDescDraft('')}
+                disabled={!mobileDescDraft}
+                className="text-[11px] text-slate-400 hover:text-rose-300 disabled:opacity-35"
+              >
+                Clear
+              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setMobileDescOpen(false)}
+                  className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleMobileDescriptionSave}
+                  className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 text-white font-semibold text-[11px]"
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Mobile & Tablet Step Scrubber Bar (< lg) — Between Canvas and Lower Menu Buttons */}
+      {!isFocusFullscreen && (
+        <div className="lg:hidden relative z-[42] shrink-0 px-2.5 py-1.5 border-t border-slate-800 bg-slate-950/95 flex items-center justify-between gap-2 select-none">
+          <button
+            type="button"
+            onClick={() => {
+              setIsPlaying(false);
+              setActiveStepIndex((i) => Math.max(-1, i - 1));
+            }}
+            disabled={activeStepIndex <= -1}
+            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-700 text-slate-200 disabled:opacity-35 disabled:pointer-events-none active:bg-slate-800 transition-colors"
+            title="Previous Step"
+            aria-label="Previous Step"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleTogglePlay}
+            className="min-h-[38px] flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 flex items-center justify-center gap-2 text-xs active:bg-slate-800 transition-colors"
+            title={isPlaying ? 'Pause Playback' : 'Play Process Sequence'}
+          >
+            {isPlaying ? (
+              <Pause className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            ) : (
+              <Play className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            )}
+            <span className="font-mono text-sky-300 shrink-0 tabular-nums">
+              {isSubstrateActive ? 'Sub' : `${activeStepIndex + 1}/${flow.steps.length}`}
+            </span>
+            <span className="text-slate-200 font-medium truncate">
+              {isSubstrateActive
+                ? 'Multi-Layer Starting Substrate Stack'
+                : activeStep?.title || 'Substrate'}
+            </span>
+            {!isSubstrateActive && activeStep?.side === 'back' && (
+              <span className="px-1 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono text-[9px] font-semibold shrink-0">
+                -Z
+              </span>
+            )}
+            {!isSubstrateActive && activeStep?.side === 'both' && (
+              <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono text-[9px] font-semibold shrink-0">
+                ±Z
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsPlaying(false);
+              setActiveStepIndex((i) => Math.min(flow.steps.length - 1, i + 1));
+            }}
+            disabled={activeStepIndex >= flow.steps.length - 1}
+            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg bg-slate-900 border border-slate-700 text-slate-200 disabled:opacity-35 disabled:pointer-events-none active:bg-slate-800 transition-colors"
+            title="Next Step"
+            aria-label="Next Step"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Mobile & Tablet Bottom Panel Switcher (< lg) */}
       {!isFocusFullscreen && (
-        <nav className="lg:hidden relative z-50 shrink-0 grid grid-cols-3 bg-slate-900 border-t border-slate-800 text-[11px] font-medium select-none">
+        <nav className="lg:hidden relative z-[42] shrink-0 grid grid-cols-3 bg-slate-900 border-t border-slate-800 text-[11px] font-medium select-none">
         <button
           type="button"
           onClick={handleToggleLeftSidebar}
@@ -1692,6 +1922,8 @@ export default function App() {
           activeStepIndex={activeStepIndex}
           thicknessUnit={thicknessUnit}
           canvasBgColor={effectiveCanvasBg}
+          renderMode={canvasRenderMode}
+          showOutlines={canvasShowOutlines}
           onUpdateFlow={handleUpdateFlow}
           onUpdateStepAtIndex={(stepIdx, updatedStep) => {
             setFlow((prev) => {

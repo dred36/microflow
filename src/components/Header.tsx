@@ -180,9 +180,9 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   return (
-    <header className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-4 py-2 bg-slate-900 border-b border-slate-800 text-slate-200 shadow-md select-none shrink-0 relative z-40">
+    <header className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-4 py-2 bg-slate-900 border-b border-slate-800 text-slate-200 shadow-md select-none shrink-0 relative z-[45]">
       {/* Brand & Process Title */}
-      <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 xl:flex-initial">
+      <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1 xl:flex-initial">
         {(onToggleLeftSidebar || onToggleRightSidebar) && (
           <div className="flex items-center gap-1 shrink-0">
             {onToggleLeftSidebar && (
@@ -214,13 +214,13 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         )}
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-gradient-to-tr from-sky-600 to-indigo-500 flex items-center justify-center text-white shadow-md shadow-sky-950/50">
             <Layers className="w-4 h-4" />
           </span>
           <div className="hidden sm:block">
             <div className="flex items-center gap-1.5">
-              <span className="font-extrabold text-sm text-white tracking-wide">
+              <span className="font-extrabold text-sm text-slate-50 tracking-wide">
                 MicroFlow
               </span>
               <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-400 border border-sky-500/20">
@@ -244,7 +244,7 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={onOpenHelp}
-              className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700/80 text-xs font-medium transition-colors shrink-0"
+              className="flex items-center gap-1 p-1.5 sm:px-2 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-200 hover:text-slate-50 border border-slate-700/80 text-xs font-medium transition-colors shrink-0"
               title="Open MicroFlow CAD Help Guide & Shortcuts"
               aria-label="Help Guide"
             >
@@ -254,10 +254,10 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </div>
 
-        <span className="text-slate-700 hidden sm:inline">|</span>
+        <span className="text-slate-700 hidden md:inline">|</span>
 
-        {/* Process Title & Custom Description */}
-        <div className="flex items-center gap-1 min-w-0">
+        {/* Process Title & Custom Description (Tablet/Desktop md+; shown over step buttons on mobile) */}
+        <div className="hidden md:flex items-center gap-1 min-w-0">
           {isEditingTitle ? (
             <input
               type="text"
@@ -266,7 +266,7 @@ export const Header: React.FC<HeaderProps> = ({
               onBlur={handleTitleSubmit}
               onKeyDown={(e) => e.key === 'Enter' && handleTitleSubmit()}
               autoFocus
-              className="px-2 py-1 rounded bg-slate-950 border border-sky-500 text-xs sm:text-sm font-semibold text-white focus:outline-none min-w-0 max-w-[160px] sm:max-w-[220px]"
+              className="px-2 py-1 rounded bg-slate-950 border border-sky-500 text-xs sm:text-sm font-semibold text-slate-50 focus:outline-none min-w-0 max-w-[160px] sm:max-w-[220px]"
             />
           ) : (
             <div
@@ -311,13 +311,13 @@ export const Header: React.FC<HeaderProps> = ({
               {descOpen && (
                 <div className="fixed left-3 right-3 top-14 sm:absolute sm:left-0 sm:right-auto sm:top-auto sm:mt-1.5 sm:w-96 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl p-3 z-50 space-y-2.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-white">
+                    <span className="font-semibold text-slate-50">
                       Custom Process Description
                     </span>
                     <button
                       type="button"
                       onClick={() => setDescOpen(false)}
-                      className="p-0.5 rounded text-slate-400 hover:text-white"
+                      className="p-0.5 rounded text-slate-400 hover:text-slate-50"
                       aria-label="Close description editor"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -411,7 +411,7 @@ export const Header: React.FC<HeaderProps> = ({
         {/* Tablet quick shortcut for Masks (hidden on phone and desktop xl+) */}
         <button
           onClick={onOpenMaskLevels}
-          className="hidden sm:flex xl:hidden items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium transition-colors"
+          className="hidden sm:flex xl:hidden items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 border border-slate-700 text-[11px] font-medium transition-colors"
           title="Photolithography Mask Levels & 2D GDS"
         >
           <Scan className="w-3 h-3 text-sky-400" />
@@ -422,7 +422,7 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="hidden xl:flex flex-wrap items-center justify-end gap-1">
           <button
             onClick={onOpenPresets}
-            className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
+            className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
             title="Load Process Flow Presets"
           >
             <FolderOpen className="w-3 h-3 text-sky-400 shrink-0" />
@@ -433,7 +433,7 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={() => onOpenImportFlow('steps-and-masks')}
-              className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
+              className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
               title="Preview & import selected steps or masks from another flow"
             >
               <FileInput className="w-3 h-3 text-emerald-400 shrink-0" />
@@ -443,7 +443,7 @@ export const Header: React.FC<HeaderProps> = ({
 
           <button
             onClick={onOpenMaterials}
-            className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
+            className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
             title="Materials Library"
           >
             <Sliders className="w-3 h-3 text-emerald-400 shrink-0" />
@@ -453,7 +453,7 @@ export const Header: React.FC<HeaderProps> = ({
 
           <button
             onClick={onOpenEtchLibrary}
-            className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
+            className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
             title="Etch Rate & Chemistry Library"
           >
             <FlaskConical className="w-3 h-3 text-amber-400 shrink-0" />
@@ -465,7 +465,7 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={onOpenToolLibrary}
-              className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
+              className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
               title="Cleanroom Tool & Equipment Library (linked to mechanisms & sub-mechanisms)"
             >
               <Wrench className="w-3 h-3 text-sky-400 shrink-0" />
@@ -475,7 +475,7 @@ export const Header: React.FC<HeaderProps> = ({
 
           <button
             onClick={onOpenMaskLevels}
-            className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
+            className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
             title="Photolithography Mask Levels & Apertures"
           >
             <Scan className="w-3 h-3 text-sky-400 shrink-0" />
@@ -485,7 +485,7 @@ export const Header: React.FC<HeaderProps> = ({
           {onOpenVariables && (
             <button
               onClick={onOpenVariables}
-              className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
+              className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
               title="Design Variables & Parametric Geometries"
             >
               <Variable className="w-3 h-3 text-violet-400 shrink-0" />
@@ -502,7 +502,7 @@ export const Header: React.FC<HeaderProps> = ({
           {onOpenVariantManager && (
             <button
               onClick={onOpenVariantManager}
-              className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
+              className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
               title="Centralized Variant Manager: switch, clone, rename, or delete process variants"
             >
               <GitBranch className="w-3 h-3 text-violet-400 shrink-0" />
@@ -560,7 +560,7 @@ export const Header: React.FC<HeaderProps> = ({
 
           <button
             onClick={onOpenRunSheet}
-            className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
+            className="flex items-center gap-1 px-1.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 border border-slate-700 text-[11px] font-medium whitespace-nowrap transition-colors"
             title="Run Sheet SOP"
           >
             <FileText className="w-3 h-3 text-amber-400 shrink-0" />
@@ -593,7 +593,7 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Process Import / Export */}
           <div className="flex items-center gap-0.5 bg-slate-800 p-0.5 rounded-md border border-slate-700">
             <label
-              className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-700 cursor-pointer transition-colors"
+              className="p-1 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-700 cursor-pointer transition-colors"
               title="Import Process"
             >
               <Upload className="w-3 h-3" />
@@ -606,7 +606,7 @@ export const Header: React.FC<HeaderProps> = ({
             </label>
             <button
               onClick={onExportJson}
-              className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-700 transition-colors"
+              className="p-1 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-700 transition-colors"
               title="Export Process"
             >
               <Download className="w-3 h-3" />
@@ -627,7 +627,7 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={onOpenSettings}
-              className="flex items-center gap-1 p-1 2xl:px-1.5 2xl:py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white text-[11px] font-medium whitespace-nowrap transition-colors"
+              className="flex items-center gap-1 p-1 2xl:px-1.5 2xl:py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-slate-50 text-[11px] font-medium whitespace-nowrap transition-colors"
               title="App Preferences, Color Theme & Background Settings"
               aria-label="App Settings"
             >
@@ -644,7 +644,7 @@ export const Header: React.FC<HeaderProps> = ({
               className={`flex items-center gap-1 p-1 rounded-md border text-[11px] font-medium transition-colors ${
                 isFullScreen
                   ? 'bg-sky-600/25 border-sky-500/60 text-sky-200 shadow-sm'
-                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-white'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-slate-50'
               }`}
               title={isFullScreen ? 'Exit Full Screen Display Mode' : 'Full Screen Display Mode'}
             >
@@ -678,7 +678,7 @@ export const Header: React.FC<HeaderProps> = ({
             className={`xl:hidden p-1.5 rounded-md border text-xs transition-colors ${
               isFullScreen
                 ? 'bg-sky-600/25 border-sky-500/60 text-sky-200'
-                : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-white'
+                : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-slate-50'
             }`}
             title={isFullScreen ? 'Exit Full Screen Display Mode' : 'Full Screen Display Mode'}
           >

@@ -1944,7 +1944,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
             <div className="flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shrink-0">
               <button
                 onClick={(e) => handleDuplicateMask(mask, e)}
-                className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800"
+                className="p-0.5 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800"
                 title="Duplicate Mask Level"
               >
                 <Copy className="w-3 h-3" />
@@ -1981,8 +1981,8 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
               <div
                 className={`h-1.5 w-full rounded overflow-hidden border relative mb-1 ${
                   isLF
-                    ? 'bg-sky-200/35 border-sky-400/40'
-                    : 'bg-slate-900 border-slate-800'
+                    ? 'bg-[#bae6fd]/35 border-[#38bdf8]/45'
+                    : 'bg-[#0f172a] border-slate-700'
                 }`}
               >
                 {mask.windows.map((w, wIdx) => {
@@ -2176,7 +2176,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                 <Scan className="w-3.5 h-3.5" />
               </span>
               <div className="flex items-center gap-2 min-w-0">
-                <h2 className="text-xs sm:text-sm font-bold text-white tracking-tight truncate">
+                <h2 className="text-xs sm:text-sm font-bold text-slate-50 tracking-tight truncate">
                   Photolithography Mask Levels
                 </h2>
                 <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
@@ -2209,7 +2209,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
               )}
               <button
                 onClick={onClose}
-                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors"
                 title="Close Mask Levels Panel"
               >
                 <X className="w-4.5 h-4.5" />
@@ -2346,7 +2346,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                 className={`flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
                   desktopMasksSidebarOpen
                     ? 'bg-slate-800 border-slate-700 text-sky-300 hover:bg-slate-700'
-                    : 'bg-slate-950 border-slate-700 text-slate-300 hover:text-white hover:bg-slate-800'
+                    : 'bg-slate-950 border-slate-700 text-slate-300 hover:text-slate-50 hover:bg-slate-800'
                 }`}
                 title={desktopMasksSidebarOpen ? 'Hide Masks List' : 'Show Masks List'}
               >
@@ -2376,7 +2376,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
 
               <button
                 onClick={onClose}
-                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors"
                 title="Close Mask Levels Panel"
               >
                 <X className="w-4 h-4" />
@@ -2413,7 +2413,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setMobileReticleDrawerOpen(false)}
-                    className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                    className="p-1 rounded-lg text-slate-400 hover:text-slate-50 hover:bg-slate-800"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -2481,7 +2481,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                           name: e.target.value,
                         })
                       }
-                      className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 font-bold text-xs sm:text-sm text-white focus:outline-none focus:border-sky-500 min-w-0 flex-1 max-w-md"
+                      className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 font-bold text-xs sm:text-sm text-slate-50 focus:outline-none focus:border-sky-500 min-w-0 flex-1 max-w-md"
                       placeholder="Mask Level Name"
                     />
                     <input
@@ -2515,7 +2515,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                         }
                         className={`px-2 py-0.5 rounded font-medium whitespace-nowrap transition-colors ${
                           (selectedMask.maskField || 'dark-field') === 'dark-field'
-                            ? 'bg-slate-700 text-white'
+                            ? 'bg-slate-700 text-slate-50'
                             : 'text-slate-400 hover:text-slate-200'
                         }`}
                         title="Dark-Field Mask: Opaque chrome background; movable blocks are clear UV apertures"
@@ -2839,7 +2839,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                         <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 rounded bg-amber-500/10 border border-amber-500/30 text-[10.5px] text-amber-200">
                           <span>
                             Editing inactive variant{' '}
-                            <strong className="text-white">{inactiveOwnerLink.variant.name}</strong>{' '}
+                            <strong className="text-slate-50">{inactiveOwnerLink.variant.name}</strong>{' '}
                             (active: <strong className="text-violet-200">{activeVar?.name}</strong>)
                           </span>
                           <button
@@ -2962,7 +2962,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                     <span className="block text-[9.5px] text-slate-400 uppercase tracking-wider truncate">
                       {metrics.isLightField ? 'Blockers' : 'Apertures'}
                     </span>
-                    <span className="text-xs sm:text-sm font-bold font-mono tabular-nums text-white">{metrics.apertureCount}</span>
+                    <span className="text-xs sm:text-sm font-bold font-mono tabular-nums text-slate-50">{metrics.apertureCount}</span>
                   </div>
                   <div className="px-2 py-1.5 rounded-lg bg-slate-900/60 border border-slate-800 text-center">
                     <span className="block text-[9.5px] text-slate-400 uppercase tracking-wider truncate">Clear Area</span>
@@ -3030,7 +3030,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                             type="button"
                             onClick={handleUndoTrack}
                             disabled={!historyState.canUndo}
-                            className="p-1 rounded text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
+                            className="p-1 rounded text-slate-300 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
                             title="Undo track edit (Ctrl+Z)"
                           >
                             <Undo2 className="w-3.5 h-3.5" />
@@ -3039,7 +3039,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                             type="button"
                             onClick={handleRedoTrack}
                             disabled={!historyState.canRedo}
-                            className="p-1 rounded text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
+                            className="p-1 rounded text-slate-300 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
                             title="Redo track edit (Ctrl+Y)"
                           >
                             <Redo2 className="w-3.5 h-3.5" />
@@ -4178,7 +4178,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setInsetExpanded((v) => !v)}
-                      className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                      className="p-1 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors"
                       title={insetExpanded ? 'Narrow cross-section panel' : 'Widen cross-section panel'}
                     >
                       {insetExpanded ? (
@@ -4608,11 +4608,11 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                 <ArrowLeftRight className="w-5 h-5 text-amber-400" />
               </div>
               <div className="space-y-1 flex-1">
-                <h3 className="text-base font-bold text-white tracking-wide">
+                <h3 className="text-base font-bold text-slate-50 tracking-wide">
                   Swap Photomask Assignment?
                 </h3>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  <span className="font-semibold text-white">
+                  <span className="font-semibold text-slate-50">
                     Step {conflictPrompt.targetStepIndex}
                     {conflictPrompt.targetVariantName ? ` · ${conflictPrompt.targetVariantName}` : ''}:{' '}
                     {conflictPrompt.targetStepTitle}

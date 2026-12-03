@@ -711,7 +711,7 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
             </span>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-sm sm:text-base font-bold text-white tracking-tight">
+                <h2 className="text-sm sm:text-base font-bold text-slate-50 tracking-tight">
                   Process Variant Manager
                 </h2>
                 <span className="px-2 py-0.5 rounded-md bg-violet-500/15 border border-violet-500/35 text-violet-300 font-mono text-[10px] font-semibold">
@@ -732,7 +732,7 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
                 showPreviewPane
                   ? 'bg-sky-500/15 border-sky-500/45 text-sky-300 hover:bg-sky-500/25'
-                  : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white hover:bg-slate-700'
+                  : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-slate-50 hover:bg-slate-700'
               }`}
               title={
                 showPreviewPane
@@ -746,7 +746,7 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors"
               title="Close Variant Manager"
             >
               <X className="w-5 h-5" />
@@ -890,7 +890,7 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
                         <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] font-bold text-sky-400 shrink-0">
                           Step {idx + 1}
                         </span>
-                        <span className="font-semibold text-xs sm:text-sm text-white truncate">
+                        <span className="font-semibold text-xs sm:text-sm text-slate-50 truncate">
                           {step.title}
                         </span>
                         {isPreviewSelected && showPreviewPane && (
@@ -932,7 +932,7 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
                           className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] transition-colors ${
                             isPreviewSelected && showPreviewPane
                               ? 'bg-sky-500/20 border-sky-500/50 text-sky-200'
-                              : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-white'
+                              : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-slate-50'
                           }`}
                           title={`Preview Step ${idx + 1} cross-section`}
                         >
@@ -946,7 +946,7 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
                             onSelectStepIndex(idx);
                             onClose();
                           }}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300 hover:text-white transition-colors"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300 hover:text-slate-50 transition-colors"
                           title={`Inspect Step ${idx + 1} in editor`}
                         >
                           <span>Open</span>
@@ -1059,7 +1059,7 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
                                             if (e.key === 'Escape') setEditingVar(null);
                                           }}
                                           onBlur={handleCommitRename}
-                                          className="px-2 py-0.5 rounded bg-slate-900 border border-violet-400 text-xs font-semibold text-white focus:outline-none w-40"
+                                          className="px-2 py-0.5 rounded bg-slate-900 border border-violet-400 text-xs font-semibold text-slate-50 focus:outline-none w-40"
                                         />
                                         <button
                                           type="button"
@@ -1077,7 +1077,7 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
                                       <>
                                         <span
                                           className={`text-xs font-bold ${
-                                            isActive ? 'text-white' : 'text-slate-200'
+                                            isActive ? 'text-slate-50' : 'text-slate-200'
                                           }`}
                                         >
                                           {variant.name}
@@ -1138,7 +1138,7 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => handleSelectVariant(idx, variant.id)}
-                                      className="px-2 py-1 rounded-lg bg-violet-600/25 hover:bg-violet-600 border border-violet-500/40 text-[11px] font-medium text-violet-200 hover:text-white transition-colors"
+                                      className="px-2 py-1 rounded-lg bg-violet-600/25 hover:bg-violet-600 border border-violet-500/40 text-[11px] font-medium text-violet-200 hover:text-slate-50 transition-colors"
                                     >
                                       Activate
                                     </button>
@@ -1153,7 +1153,7 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
                                       draft: variant.name,
                                     })
                                   }
-                                  className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-400 hover:text-white transition-colors"
+                                  className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-400 hover:text-slate-50 transition-colors"
                                   title="Rename variant"
                                 >
                                   <Edit2 className="w-3.5 h-3.5" />
@@ -1208,7 +1208,7 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
                         <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 font-mono text-[10px] font-bold text-sky-300 shrink-0">
                           Step {resolvedPreviewEntry.idx + 1}
                         </span>
-                        <h3 className="text-xs sm:text-sm font-bold text-white truncate">
+                        <h3 className="text-xs sm:text-sm font-bold text-slate-50 truncate">
                           {resolvedPreviewEntry.step.title}
                         </h3>
                       </div>

@@ -540,7 +540,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
           value={step.title}
           onChange={(e) => handleUpdate({ title: e.target.value })}
           placeholder="Step title..."
-          className="w-full px-2 py-1 rounded-md bg-slate-950 border border-slate-700 text-white font-semibold text-xs focus:outline-none focus:border-sky-500 transition-colors"
+          className="w-full px-2 py-1 rounded-md bg-slate-950 border border-slate-700 text-slate-50 font-semibold text-xs focus:outline-none focus:border-sky-500 transition-colors"
         />
 
         {/* Milestone Bookmark Label (when bookmarked) */}
@@ -614,7 +614,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                 }
               }}
               placeholder="e.g. Module 3: Interconnect"
-              className="flex-1 px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[11px] text-white focus:outline-none focus:border-sky-500 font-medium"
+              className="flex-1 px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[11px] text-slate-50 focus:outline-none focus:border-sky-500 font-medium"
             />
             <button
               type="button"
@@ -635,7 +635,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                 setIsAddingBlockInline(false);
                 setInlineBlockName('');
               }}
-              className="p-0.5 rounded text-slate-400 hover:text-white text-xs"
+              className="p-0.5 rounded text-slate-400 hover:text-slate-50 text-xs"
             >
               ✕
             </button>
@@ -741,7 +741,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                             }
                             setEditingVariantId(null);
                           }}
-                          className="w-24 bg-transparent text-[10.5px] font-medium text-white focus:outline-none"
+                          className="w-24 bg-transparent text-[10.5px] font-medium text-slate-50 focus:outline-none"
                         />
                         <button
                           type="button"
@@ -767,7 +767,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                       className={`group inline-flex items-center gap-0.5 rounded border text-[10.5px] transition-all ${
                         isActive
                           ? 'bg-violet-600/25 border-violet-400/80 text-white shadow-sm'
-                          : 'bg-slate-900/90 border-slate-700/80 text-slate-300 hover:border-slate-500 hover:text-white'
+                          : 'bg-slate-900/90 border-slate-700/80 text-slate-300 hover:border-slate-500 hover:text-slate-50'
                       }`}
                     >
                       <button
@@ -794,7 +794,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         }}
                         className={`p-0.5 rounded transition-colors ${
                           isActive
-                            ? 'text-violet-300 hover:text-white'
+                            ? 'text-violet-300 hover:text-slate-50'
                             : 'text-slate-500 opacity-0 group-hover:opacity-100 hover:text-slate-200'
                         }`}
                         title="Rename variant"
@@ -2089,7 +2089,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                               setIsEditingMaskName(false);
                             }
                           }}
-                          className="flex-1 min-w-0 px-2 py-0.5 rounded bg-slate-950 border border-sky-500 text-xs text-white font-mono focus:outline-none"
+                          className="flex-1 min-w-0 px-2 py-0.5 rounded bg-slate-950 border border-sky-500 text-xs text-slate-50 font-mono focus:outline-none"
                         />
                         <button
                           type="button"
@@ -2119,7 +2119,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           setEditingMaskName(step.lithography?.maskName || 'Photomask Layer');
                           setIsEditingMaskName(true);
                         }}
-                        className="group/editmask flex items-center gap-1.5 text-xs font-mono text-slate-200 hover:text-white px-2 py-0.5 rounded bg-slate-950/60 hover:bg-slate-800 border border-slate-800 hover:border-slate-700 transition-colors truncate min-w-0 max-w-full"
+                        className="group/editmask flex items-center gap-1.5 text-xs font-mono text-slate-200 hover:text-slate-50 px-2 py-0.5 rounded bg-slate-950/60 hover:bg-slate-800 border border-slate-800 hover:border-slate-700 transition-colors truncate min-w-0 max-w-full"
                         title="Click to rename assigned mask"
                       >
                         <span className="truncate">
@@ -4132,7 +4132,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                   onClick={onTogglePickReleaseMode}
                                   className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-medium border transition-colors ${
                                     pickReleaseMode
-                                      ? 'bg-emerald-500 text-slate-950 border-emerald-400 shadow-sm'
+                                      ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm'
                                       : 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/40'
                                   }`}
                                   title="Click sacrificial pockets or drag an X range on the cross-section canvas to keep them unetched"
@@ -4785,7 +4785,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                 })),
                               })
                             }
-                            className="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[9.5px] text-slate-300 hover:text-white transition-colors"
+                            className="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[9.5px] text-slate-300 hover:text-slate-50 transition-colors"
                           >
                             {preset.label}
                           </button>
@@ -4812,7 +4812,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                     updateBonding({ customLayers: next });
                                   }}
                                   placeholder="Layer name..."
-                                  className="flex-1 px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-[11px] text-white focus:outline-none focus:border-sky-500"
+                                  className="flex-1 px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-[11px] text-slate-50 focus:outline-none focus:border-sky-500"
                                 />
                                 <button
                                   type="button"
@@ -4859,7 +4859,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                     unit={thicknessUnit}
                                     minNm={5}
                                     stepNm={50}
-                                    className="w-full px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-[11px] font-mono tabular-nums text-white focus:outline-none focus:border-sky-500"
+                                    className="w-full px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-[11px] font-mono tabular-nums text-slate-50 focus:outline-none focus:border-sky-500"
                                   />
                                   <span className="text-[9.5px] text-slate-500">
                                     {getUnitLabel(thicknessUnit)}
@@ -5098,7 +5098,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                             unit={thicknessUnit}
                             minNm={5}
                             stepNm={25}
-                            className="w-full px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-[11px] font-mono tabular-nums text-white focus:outline-none focus:border-sky-500"
+                            className="w-full px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-[11px] font-mono tabular-nums text-slate-50 focus:outline-none focus:border-sky-500"
                             expression={step.paramBindings?.['bonding.interfaceLayer.thickness']}
                             variables={variables}
                             waferWidth={waferWidth}
@@ -5835,7 +5835,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                 <button
                   type="button"
                   onClick={() => handleUpdate({ notes: undefined })}
-                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[9.5px] text-slate-300 hover:text-white transition-colors"
+                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[9.5px] text-slate-300 hover:text-slate-50 transition-colors"
                 >
                   Clear
                 </button>
@@ -5876,7 +5876,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                 <button
                   type="button"
                   onClick={() => handleUpdate({ notes: undefined })}
-                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[9.5px] text-slate-300 hover:text-white transition-colors"
+                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[9.5px] text-slate-300 hover:text-slate-50 transition-colors"
                 >
                   Clear
                 </button>
@@ -5916,14 +5916,14 @@ export const StepEditor: React.FC<StepEditorProps> = ({
               <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800 bg-slate-950/60 shrink-0">
                 <div className="flex items-center gap-2">
                   <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-                  <h3 className="text-sm font-semibold text-white">
+                  <h3 className="text-sm font-semibold text-slate-50">
                     Imported Wafer Width Mismatch
                   </h3>
                 </div>
                 <button
                   type="button"
                   onClick={() => setPendingBondImport(null)}
-                  className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                  className="p-1 rounded-md text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors"
                   aria-label="Cancel import"
                 >
                   <X className="w-4 h-4" />
@@ -5957,7 +5957,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
 
                     <p className="text-xs text-slate-300 leading-relaxed">
                       The imported wafer ({(pendingBondImport.importedWidth / 1000).toFixed(2)} µm) is{' '}
-                      <span className="font-semibold text-white">
+                      <span className="font-semibold text-slate-50">
                         {pendingBondImport.importedWidth > waferWidth ? 'wider' : 'narrower'}
                       </span>{' '}
                       than the current wafer ({(waferWidth / 1000).toFixed(2)} µm). Choose how to adapt its lateral width during bonding:
@@ -5979,7 +5979,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-white flex items-center gap-1.5">
+                          <span className="text-xs font-semibold text-slate-50 flex items-center gap-1.5">
                             <Maximize2 className="w-3.5 h-3.5 text-indigo-400" />
                             <span>Rescale to Current Wafer</span>
                           </span>
@@ -6018,7 +6018,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-white flex items-center gap-1.5">
+                          <span className="text-xs font-semibold text-slate-50 flex items-center gap-1.5">
                             <Scissors className="w-3.5 h-3.5 text-sky-400" />
                             <span>
                               {pendingBondImport.importedWidth > waferWidth

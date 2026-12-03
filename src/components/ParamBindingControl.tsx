@@ -117,7 +117,7 @@ export const ParamBindingPanel: React.FC<ParamBindingPopoverProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800"
+            className="p-0.5 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800"
             title="Close formula editor"
           >
             <X className="w-3 h-3" />

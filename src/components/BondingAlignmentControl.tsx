@@ -163,7 +163,7 @@ export const BondingAlignmentControl: React.FC<BondingAlignmentControlProps> = (
                     : 'bg-sky-600 border-sky-500 text-white'
                   : compact
                   ? 'text-slate-400 hover:text-slate-200'
-                  : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                  : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-slate-50'
               }`}
             >
               <Icon className={compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} />
@@ -217,7 +217,7 @@ export const BondingAlignmentControl: React.FC<BondingAlignmentControlProps> = (
                   (e.target as HTMLInputElement).blur();
                 }
               }}
-              className="w-20 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-right text-[11px] font-mono text-white focus:outline-none focus:border-sky-500"
+              className="w-20 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-right text-[11px] font-mono text-slate-50 focus:outline-none focus:border-sky-500"
             />
             <span className="text-[10px] text-slate-400 font-mono">µm</span>
           </div>
@@ -266,7 +266,7 @@ export const BondingAlignmentControl: React.FC<BondingAlignmentControlProps> = (
               onClick={() => onChangePaddingMode('empty')}
               className={`py-1 px-1.5 rounded font-medium flex items-center justify-center gap-1 transition-colors ${
                 paddingMode === 'empty'
-                  ? 'bg-slate-700 text-white'
+                  ? 'bg-slate-700 text-slate-50'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
               title="Leave sides outside the imported wafer unbonded/empty"

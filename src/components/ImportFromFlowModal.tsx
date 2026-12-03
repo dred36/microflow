@@ -514,7 +514,7 @@ export const ImportFromFlowModal: React.FC<ImportFromFlowModalProps> = ({
               <FileJson className="w-4 h-4" />
             </span>
             <div className="min-w-0">
-              <h2 className="text-xs sm:text-sm font-bold text-white tracking-tight truncate">
+              <h2 className="text-xs sm:text-sm font-bold text-slate-50 tracking-tight truncate">
                 Import Steps &amp; Masks from Another Flow
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
@@ -567,7 +567,7 @@ export const ImportFromFlowModal: React.FC<ImportFromFlowModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+              className="p-1 rounded-lg text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors"
               title="Close"
             >
               <X className="w-4 h-4" />
@@ -585,7 +585,7 @@ export const ImportFromFlowModal: React.FC<ImportFromFlowModalProps> = ({
             <button
               type="button"
               onClick={() => setLoadError(null)}
-              className="text-rose-300 hover:text-white text-[11px] font-medium"
+              className="text-rose-300 hover:text-slate-50 text-[11px] font-medium"
             >
               Dismiss
             </button>
@@ -620,7 +620,7 @@ export const ImportFromFlowModal: React.FC<ImportFromFlowModalProps> = ({
               <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center mx-auto mb-2.5">
                 <Upload className="w-5 h-5" />
               </div>
-              <p className="text-sm font-semibold text-white">
+              <p className="text-sm font-semibold text-slate-50">
                 Drop a MicroFlow <span className="font-mono text-sky-300">.json</span> file here, or click to browse
               </p>
               <p className="text-xs text-slate-400 mt-1 max-w-lg mx-auto">
@@ -683,7 +683,7 @@ export const ImportFromFlowModal: React.FC<ImportFromFlowModalProps> = ({
                     <div className="text-[10px] font-mono uppercase tracking-wider text-sky-400">
                       Source: {sourceOriginLabel}
                     </div>
-                    <div className="text-xs font-bold text-white truncate">
+                    <div className="text-xs font-bold text-slate-50 truncate">
                       {sourceFlow.title}
                     </div>
                   </div>
@@ -1268,7 +1268,7 @@ export const ImportFromFlowModal: React.FC<ImportFromFlowModalProps> = ({
                       onClick={() =>
                         setInspectedStepIndex((i) => Math.max(-1, i - 1))
                       }
-                      className="p-1 rounded bg-slate-900 border border-slate-800 text-slate-300 hover:text-white disabled:opacity-35"
+                      className="p-1 rounded bg-slate-900 border border-slate-800 text-slate-300 hover:text-slate-50 disabled:opacity-35"
                       title="Previous step"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
@@ -1310,7 +1310,7 @@ export const ImportFromFlowModal: React.FC<ImportFromFlowModalProps> = ({
                           Math.min(sourceFlow.steps.length - 1, i + 1)
                         )
                       }
-                      className="p-1 rounded bg-slate-900 border border-slate-800 text-slate-300 hover:text-white disabled:opacity-35"
+                      className="p-1 rounded bg-slate-900 border border-slate-800 text-slate-300 hover:text-slate-50 disabled:opacity-35"
                       title="Next step"
                     >
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -1496,19 +1496,19 @@ export const ImportFromFlowModal: React.FC<ImportFromFlowModalProps> = ({
               <span className="text-amber-300">Select at least one step or mask to import.</span>
             ) : importMode === 'masks-only' ? (
               <span>
-                Importing <strong className="text-white">{effectiveMaskCount}</strong> unassigned mask
+                Importing <strong className="text-slate-50">{effectiveMaskCount}</strong> unassigned mask
                 {effectiveMaskCount === 1 ? '' : 's'} only (no steps added)
               </span>
             ) : importMode === 'steps-only' ? (
               <span>
-                Importing <strong className="text-white">{effectiveStepCount}</strong> step
+                Importing <strong className="text-slate-50">{effectiveStepCount}</strong> step
                 {effectiveStepCount === 1 ? '' : 's'} only (no masks imported)
               </span>
             ) : (
               <span>
-                Importing <strong className="text-white">{effectiveStepCount}</strong> step
+                Importing <strong className="text-slate-50">{effectiveStepCount}</strong> step
                 {effectiveStepCount === 1 ? '' : 's'} &amp;{' '}
-                <strong className="text-white">{effectiveMaskCount}</strong>{' '}
+                <strong className="text-slate-50">{effectiveMaskCount}</strong>{' '}
                 {maskAssignmentMode === 'keep-unassigned' ? 'unassigned ' : 'linked '}mask
                 {effectiveMaskCount === 1 ? '' : 's'}
               </span>
@@ -1519,7 +1519,7 @@ export const ImportFromFlowModal: React.FC<ImportFromFlowModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-medium border border-slate-700 transition-colors"
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 text-xs font-medium border border-slate-700 transition-colors"
             >
               Cancel
             </button>

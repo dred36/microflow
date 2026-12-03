@@ -257,7 +257,7 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
         <button
           type="button"
           onClick={onClose}
-          className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+          className="p-1 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors"
           title="Close"
         >
           <X className="w-3.5 h-3.5" />
@@ -546,7 +546,7 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
                             className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono border transition-colors ${
                               Math.abs(userGain - preset) < 1e-4
                                 ? 'bg-sky-600/30 border-sky-500 text-sky-200'
-                                : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                                : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-50'
                             }`}
                           >
                             {preset}×
@@ -559,7 +559,7 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
                           decimals={3}
                           ariaLabel={`Zone ${zoneIdx + 1} weight`}
                           onCommit={(v) => handleUpdateZoneGain(zoneIdx, v)}
-                          className="w-14 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-white font-mono text-[10.5px] text-right focus:outline-none focus:border-sky-500"
+                          className="w-14 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-50 font-mono text-[10.5px] text-right focus:outline-none focus:border-sky-500"
                         />
                       </div>
                     </div>
@@ -578,7 +578,7 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
                           decimals={3}
                           ariaLabel={`Breakpoint ${lowerBpIdx + 1} in microns`}
                           onCommit={(v) => handleUpdateBreakpointUm(lowerBpIdx, v)}
-                          className="w-20 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-white font-mono text-[10.5px] text-right focus:outline-none focus:border-sky-500"
+                          className="w-20 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-slate-50 font-mono text-[10.5px] text-right focus:outline-none focus:border-sky-500"
                         />
                         <button
                           type="button"
@@ -608,7 +608,7 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
             <button
               type="button"
               onClick={onSeedCustomFromAuto}
-              className="flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white text-[11px] font-medium transition-colors"
+              className="flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-slate-50 text-[11px] font-medium transition-colors"
               title="Reset breakpoints from Auto decade detection"
             >
               <Sparkles className="w-3 h-3" />

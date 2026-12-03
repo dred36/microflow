@@ -780,8 +780,7 @@ export function simulateWaferEdge(
         dep.depositionType === 'dry-film' || dep.method === 'Dry Film Lamination';
       const isPlatingMethod =
         dep.method === 'Electroplating' || dep.method === 'Electroless Plating';
-      const isPlating =
-        dep.depositionType === 'bottom-up' || isPlatingMethod;
+      const isBottomUp = dep.depositionType === 'bottom-up';
       const isConformal =
         !isPlatingMethod &&
         (dep.depositionType === 'conformal' ||
@@ -843,50 +842,53 @@ export function simulateWaferEdge(
 
         if (isThermalOx) {
           // Deal-Grove oxidation of exposed silicon (46% Si consumed / 54% added oxide)
-          const existingOxNm = getEffectiveOxideNmAboveSi(col, materials);
-          const dgFactor = existingOxNm > 0 ? 1 / (1 + existingOxNm / Math.max(40, thicknessNm)) : 1;
-          const growthNm = thicknessNm * dgFactor;
-          const topSeg = col.frontLayers[col.frontLayers.length - 1];
-          const topUpper = col.upperSubstrateLayers[col.upperSubstrateLayers.length - 1];
-          const topMat = topSeg
-            ? getMaterialById(materials, topSeg.materialId)
-            : topUpper
-            ? getMaterialById(materials, topUpper.materialId)
-            : getMaterialById(materials, baseSubLayer.materialId);
+          if (side === 'front' || side === 'both' || onBevel || d <= 2.0) {
+            const existingOxNm = getEffectiveOxideNmAboveSi(col, materials);
+            const dgFactor = existingOxNm > 0 ? 1 / (1 + existingOxNm / Math.max(40, thicknessNm)) : 1;
+            const frontGrowthNm =
+              (side === 'front' || side === 'both' ? thicknessNm * dgFactor : thicknessNm * dgFactor * 0.85);
+            const topSeg = col.frontLayers[col.frontLayers.length - 1];
+            const topUpper = col.upperSubstrateLayers[col.upperSubstrateLayers.length - 1];
+            const topMat = topSeg
+              ? getMaterialById(materials, topSeg.materialId)
+              : topUpper
+              ? getMaterialById(materials, topUpper.materialId)
+              : getMaterialById(materials, baseSubLayer.materialId);
 
-          // Check if barrier (e.g. Si3N4 or metal, or non-oxidizable upper/core substrate) blocks oxidation
-          const topIsBarrier = topSeg
-            ? !isSiliconOxideMaterial(topMat) &&
-              !isThermalOxidizableSiliconMaterial(topMat)
-            : topUpper
-            ? !isSiliconOxideMaterial(topMat) &&
-              !isThermalOxidizableSiliconMaterial(topMat)
-            : !isThermalOxidizableSiliconMaterial(topMat);
+            // Check if barrier (e.g. Si3N4 or metal, or non-oxidizable upper/core substrate) blocks oxidation
+            const topIsBarrier = topSeg
+              ? !isSiliconOxideMaterial(topMat) &&
+                !isThermalOxidizableSiliconMaterial(topMat)
+              : topUpper
+              ? !isSiliconOxideMaterial(topMat) &&
+                !isThermalOxidizableSiliconMaterial(topMat)
+              : !isThermalOxidizableSiliconMaterial(topMat);
 
-          if (!topIsBarrier) {
-            const consumedSi = growthNm * 0.46;
-            if (topSeg && isThermalOxidizableSiliconMaterial(topMat)) {
-              const actualConsumed = Math.min(topSeg.thicknessNm, consumedSi);
-              topSeg.thicknessNm -= actualConsumed;
-              const actualOx = actualConsumed / 0.46;
-              col.frontLayers = col.frontLayers.filter((l) => l.thicknessNm > 0.2);
-              col.frontLayers = mergeTopLayer(col.frontLayers, {
-                materialId: matId,
-                thicknessNm: actualOx,
-                stepId: step.id,
-              });
-            } else {
-              col.subTopUm = Math.max(col.subBotUm, col.subTopUm - consumedSi / 1000);
-              col.frontLayers = mergeTopLayer(col.frontLayers, {
-                materialId: matId,
-                thicknessNm: growthNm,
-                stepId: step.id,
-              });
+            if (!topIsBarrier) {
+              const consumedSi = frontGrowthNm * 0.46;
+              if (topSeg && isThermalOxidizableSiliconMaterial(topMat)) {
+                const actualConsumed = Math.min(topSeg.thicknessNm, consumedSi);
+                topSeg.thicknessNm -= actualConsumed;
+                const actualOx = actualConsumed / 0.46;
+                col.frontLayers = col.frontLayers.filter((l) => l.thicknessNm > 0.2);
+                col.frontLayers = mergeTopLayer(col.frontLayers, {
+                  materialId: matId,
+                  thicknessNm: actualOx,
+                  stepId: step.id,
+                });
+              } else {
+                col.subTopUm = Math.max(col.subBotUm, col.subTopUm - consumedSi / 1000);
+                col.frontLayers = mergeTopLayer(col.frontLayers, {
+                  materialId: matId,
+                  thicknessNm: frontGrowthNm,
+                  stepId: step.id,
+                });
+              }
             }
           }
 
           // Thermal oxidation also grows on backside/bevel in furnace unless blocked by backside barrier
-          if (side === 'both' || onBevel || d <= 2.0) {
+          if (side === 'back' || side === 'both' || onBevel || d <= 2.0) {
             const backTopSeg = col.backLayers[col.backLayers.length - 1];
             const backTopMat = backTopSeg
               ? getMaterialById(materials, backTopSeg.materialId)
@@ -902,16 +904,29 @@ export function simulateWaferEdge(
                   ? 1 / (1 + existingBackOxNm / Math.max(40, thicknessNm))
                   : 1;
               const backGrowth =
-                (side === 'both' ? thicknessNm * backDg : thicknessNm * backDg * 0.85);
-              col.subBotUm = Math.min(
-                col.subTopUm,
-                col.subBotUm + (backGrowth * 0.46) / 1000
-              );
-              col.backLayers = mergeTopLayer(col.backLayers, {
-                materialId: matId,
-                thicknessNm: backGrowth,
-                stepId: step.id,
-              });
+                (side === 'back' || side === 'both' ? thicknessNm * backDg : thicknessNm * backDg * 0.85);
+              const consumedBackSi = backGrowth * 0.46;
+              if (backTopSeg && isThermalOxidizableSiliconMaterial(backTopMat)) {
+                const actualConsumed = Math.min(backTopSeg.thicknessNm, consumedBackSi);
+                backTopSeg.thicknessNm -= actualConsumed;
+                const actualOx = actualConsumed / 0.46;
+                col.backLayers = col.backLayers.filter((l) => l.thicknessNm > 0.2);
+                col.backLayers = mergeTopLayer(col.backLayers, {
+                  materialId: matId,
+                  thicknessNm: actualOx,
+                  stepId: step.id,
+                });
+              } else {
+                col.subBotUm = Math.min(
+                  col.subTopUm,
+                  col.subBotUm + consumedBackSi / 1000
+                );
+                col.backLayers = mergeTopLayer(col.backLayers, {
+                  materialId: matId,
+                  thicknessNm: backGrowth,
+                  stepId: step.id,
+                });
+              }
             }
           }
         } else if (isSpin) {
@@ -962,6 +977,16 @@ export function simulateWaferEdge(
               thicknessNm,
               stepId: step.id,
             });
+          } else if (d <= 1.4) {
+            // Frontside bevel wraparound when conformal deposition is run on backside
+            const wrapFactor = Math.max(0, 1 - d / 1.4) * 0.72;
+            if (wrapFactor > 0.05) {
+              col.frontLayers = mergeTopLayer(col.frontLayers, {
+                materialId: matId,
+                thicknessNm: thicknessNm * wrapFactor,
+                stepId: step.id,
+              });
+            }
           }
           if (side === 'back' || side === 'both') {
             col.backLayers = mergeTopLayer(col.backLayers, {
@@ -981,15 +1006,13 @@ export function simulateWaferEdge(
             }
           }
         } else {
-          // Directional (Sputter / E-Beam / PECVD) or Electroplating
-          const crowdBoost = isPlating
-            ? 1 + 0.18 * Math.exp(-Math.pow((d - 0.9) / 0.5, 2))
-            : 1;
-          // Electroplating grows electrochemically on exposed seed surfaces; Sputter/E-Beam scale with bevel angle
-          const dirFactor = isPlating
-            ? onBevel
-              ? 0.88 + 0.12 * col.slopeCos
-              : 1.0
+          // Bottom-up vertical growth, plating, or directional/semi-conformal deposition
+          const dirFactor = isBottomUp
+            ? !onBevel || (col.slopeCos >= 0.995 && col.bevelNormZ >= 0.995)
+              ? 1.0
+              : Math.pow(col.slopeCos, 2) * Math.pow(col.bevelNormZ, 2.5)
+            : isPlatingMethod && dep.depositionType === 'conformal'
+            ? 1.0
             : dep.method === 'Sputter'
             ? Math.max(0.22, Math.pow(col.slopeCos, 0.72))
             : dep.depositionType === 'directional'
@@ -1009,7 +1032,7 @@ export function simulateWaferEdge(
             }
           }
 
-          const localNm = thicknessNm * dirFactor * crowdBoost * shieldMask;
+          const localNm = thicknessNm * dirFactor * shieldMask;
           if (localNm > 0.5) {
             if (side === 'front' || side === 'both') {
               const frontSeeded =
@@ -1054,7 +1077,12 @@ export function simulateWaferEdge(
           id: `dep_tox_${step.id}`,
           severity: 'nominal',
           title: 'Thermal Oxidation Bevel Passivation',
-          detail: `Grew ${depMat.formula} across top shoulder and wafer bevel (0.46 Si consumed / 0.54 added thickness), forming continuous bevel oxide protection.`,
+          detail:
+            side === 'both'
+              ? `Grew ${depMat.formula} across both wafer faces and bevel (0.46 Si consumed / 0.54 added thickness), forming continuous bevel oxide protection.`
+              : side === 'back'
+              ? `Grew ${depMat.formula} across backside shoulder, bevel, and ~2.0 mm front wrap lip (0.46 Si consumed / 0.54 added thickness).`
+              : `Grew ${depMat.formula} across top shoulder, bevel, and ~2.0 mm backside wrap lip (0.46 Si consumed / 0.54 added thickness).`,
           stepIndex: idx,
         });
       } else if (isConformal) {
@@ -1062,7 +1090,12 @@ export function simulateWaferEdge(
           id: `dep_conf_${step.id}`,
           severity: 'nominal',
           title: `${dep.method} Conformal Bevel Wrap`,
-          detail: `${depMat.name} wraps uniformly over the bevel nose and ~1.4 mm backside lip.`,
+          detail:
+            side === 'both'
+              ? `${depMat.name} coats front, back, and bevel uniformly.`
+              : side === 'back'
+              ? `${depMat.name} coats the backside & bevel uniformly and wraps ~1.4 mm onto the frontside lip.`
+              : `${depMat.name} coats the front & bevel uniformly and wraps ~1.4 mm onto the backside lip.`,
           stepIndex: idx,
         });
       } else if (isSpin) {
@@ -1124,6 +1157,14 @@ export function simulateWaferEdge(
             stepIndex: idx,
           });
         }
+      } else if (isBottomUp) {
+        stepDiags.push({
+          id: `dep_bottom_up_${step.id}`,
+          severity: 'nominal',
+          title: `${dep.method} Bottom-Up Vertical Growth`,
+          detail: `${depMat.name} grows uniformly upward on flat horizontal terraces and tapers cleanly to zero along steep bevel slopes.`,
+          stepIndex: idx,
+        });
       } else {
         stepDiags.push({
           id: `dep_dir_${step.id}`,
@@ -1239,6 +1280,19 @@ export function simulateWaferEdge(
               isEdgeBead: isBeadHere,
             });
           }
+          // Frontside wrap-around resist droplet lip if EBR or backside rinse is OFF (and frontside wasn't already coated)
+          if (!coatFront && (!ebrEnabled || !ebrBacksideRinse) && d <= 0.75) {
+            const frontWrapNm = prThickNm * 0.28 * Math.max(0, 1 - d / 0.75);
+            if (frontWrapNm > 5) {
+              col.frontLayers = mergeTopLayer(col.frontLayers, {
+                materialId: prMatId,
+                thicknessNm: frontWrapNm,
+                stepId: step.id,
+                isResist: true,
+                isEdgeBead: true,
+              });
+            }
+          }
         }
         if (coatFront) {
           if (localLorNm > 2) {
@@ -1296,6 +1350,8 @@ export function simulateWaferEdge(
           title: `EBR Active (${ebrWidthMm.toFixed(2)} mm Edge Cut)`,
           detail: ebrBacksideRinse
             ? `Top solvent nozzle & backside rinse cleanly strip photoresist and edge bead from 0.00–${ebrWidthMm.toFixed(2)} mm.`
+            : side === 'back'
+            ? `Backside EBR clears 0.00–${ebrWidthMm.toFixed(2)} mm, but opposite-side Rinse is OFF leaving resist lip wrap on the frontside bevel.`
             : `Top EBR clears 0.00–${ebrWidthMm.toFixed(2)} mm, but Backside Rinse is OFF leaving resist lip wrap on the underside bevel.`,
           zoneMm: [0, ebrWidthMm],
           stepIndex: idx,

@@ -33,7 +33,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose, onOpenHelp }) =
               <Layers className="w-4 h-4" />
             </span>
             <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-bold text-white truncate">
+              <h2 className="text-sm sm:text-base font-bold text-slate-50 truncate">
                 About MicroFlow CAD
               </h2>
               <p className="text-xs text-slate-400 truncate">
@@ -45,7 +45,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose, onOpenHelp }) =
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors shrink-0"
             aria-label="Close About dialog"
           >
             <X className="w-5 h-5" />

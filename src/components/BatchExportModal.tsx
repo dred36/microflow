@@ -224,7 +224,7 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
           <div className="flex items-center gap-2.5 min-w-0">
             <Layers className="w-5 h-5 text-sky-400 shrink-0" />
             <div className="min-w-0">
-              <h2 className="text-sm font-bold text-white truncate">
+              <h2 className="text-sm font-bold text-slate-50 truncate">
                 Batch Export Step Cross-Sections
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
@@ -236,7 +236,7 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
             type="button"
             disabled={isExporting}
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-40 transition-colors"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-40 transition-colors"
             aria-label="Close batch export modal"
           >
             <X className="w-4 h-4" />
@@ -261,7 +261,7 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
                     className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg border text-xs font-semibold transition-colors ${
                       format === 'svg'
                         ? 'bg-sky-600 border-sky-500 text-white'
-                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-slate-50'
                     }`}
                   >
                     <FileCode2 className="w-3.5 h-3.5" />
@@ -273,7 +273,7 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
                     className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg border text-xs font-semibold transition-colors ${
                       format === 'png'
                         ? 'bg-sky-600 border-sky-500 text-white'
-                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-slate-50'
                     }`}
                   >
                     <ImageIcon className="w-3.5 h-3.5" />
@@ -293,7 +293,7 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
                           className={`px-2 py-0.5 rounded transition-colors ${
                             pngScale === sc
                               ? 'bg-sky-600 text-white'
-                              : 'text-slate-400 hover:text-white'
+                              : 'text-slate-400 hover:text-slate-50'
                           }`}
                         >
                           {sc}x ({960 * sc}px)
@@ -310,7 +310,7 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
                     className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg border text-[11px] font-medium transition-colors ${
                       delivery === 'zip'
                         ? 'bg-indigo-600/80 border-indigo-500 text-white'
-                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-slate-50'
                     }`}
                     title="Bundle all individual step files into a single ZIP download"
                   >
@@ -323,7 +323,7 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
                     className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg border text-[11px] font-medium transition-colors ${
                       delivery === 'individual'
                         ? 'bg-indigo-600/80 border-indigo-500 text-white'
-                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-slate-50'
                     }`}
                     title="Trigger separate browser downloads for each step file"
                   >
@@ -348,8 +348,8 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
                         onClick={() => setTheme('paper')}
                         className={`py-1 rounded font-medium transition-colors ${
                           theme === 'paper'
-                            ? 'bg-white text-slate-900 shadow-sm'
-                            : 'text-slate-400 hover:text-white'
+                            ? 'bg-white text-[#0f172a] shadow-sm'
+                            : 'text-slate-400 hover:text-slate-50'
                         }`}
                       >
                         Paper
@@ -360,7 +360,7 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
                         className={`py-1 rounded font-medium transition-colors ${
                           theme === 'dark'
                             ? 'bg-sky-600 text-white shadow-sm'
-                            : 'text-slate-400 hover:text-white'
+                            : 'text-slate-400 hover:text-slate-50'
                         }`}
                       >
                         Dark
@@ -377,7 +377,7 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
                         className={`py-1 rounded font-medium transition-colors ${
                           renderMode === 'hatch'
                             ? 'bg-sky-600 text-white shadow-sm'
-                            : 'text-slate-400 hover:text-white'
+                            : 'text-slate-400 hover:text-slate-50'
                         }`}
                       >
                         Hatch
@@ -388,7 +388,7 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
                         className={`py-1 rounded font-medium transition-colors ${
                           renderMode === 'solid'
                             ? 'bg-sky-600 text-white shadow-sm'
-                            : 'text-slate-400 hover:text-white'
+                            : 'text-slate-400 hover:text-slate-50'
                         }`}
                       >
                         Solid
@@ -406,7 +406,7 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
                       className={`py-1 rounded font-medium transition-colors ${
                         zScaleMode === 'linear'
                           ? 'bg-sky-600 text-white shadow-sm'
-                          : 'text-slate-400 hover:text-white'
+                          : 'text-slate-400 hover:text-slate-50'
                       }`}
                     >
                       Linear Scale
@@ -417,7 +417,7 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
                       className={`py-1 rounded font-medium transition-colors ${
                         zScaleMode === 'auto-piecewise'
                           ? 'bg-cyan-600 text-white shadow-sm'
-                          : 'text-slate-400 hover:text-white'
+                          : 'text-slate-400 hover:text-slate-50'
                       }`}
                     >
                       Piecewise Z (Auto)

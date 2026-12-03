@@ -112,7 +112,7 @@ export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 dark:bg-black/75 backdrop-blur-sm p-3 sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -125,7 +125,7 @@ export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
               <Download className="w-4 h-4 text-sky-400" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-white tracking-tight truncate">
+              <h2 className="text-sm font-semibold text-slate-50 tracking-tight truncate">
                 Export Process
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
@@ -137,7 +137,7 @@ export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition-colors shrink-0"
+            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-slate-50 transition-colors shrink-0"
             title="Close (Esc)"
           >
             <X className="w-4 h-4" />
@@ -172,7 +172,7 @@ export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Layers className="w-4 h-4 text-sky-400 shrink-0" />
-                    <span className="text-xs font-semibold text-white">
+                    <span className="text-xs font-semibold text-slate-50">
                       Full Process (Include 2D GDS Data)
                     </span>
                   </div>
@@ -197,7 +197,7 @@ export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <FileCode2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span className="text-xs font-semibold text-white">
+                    <span className="text-xs font-semibold text-slate-50">
                       Process Only (Exclude 2D GDS Data)
                     </span>
                   </div>
@@ -284,7 +284,7 @@ export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
+            className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
           >
             {feedback ? 'Done' : 'Cancel'}
           </button>

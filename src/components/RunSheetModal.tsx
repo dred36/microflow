@@ -289,7 +289,7 @@ export const RunSheetModal: React.FC<RunSheetModalProps> = ({
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <FileText className="w-5 h-5 text-sky-400 shrink-0" />
             <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-bold text-white truncate">
+              <h2 className="text-sm sm:text-base font-bold text-slate-50 truncate">
                 Cleanroom Traveller & SOP Run-Card
               </h2>
               <p className="hidden sm:block text-xs text-slate-400">
@@ -345,7 +345,7 @@ export const RunSheetModal: React.FC<RunSheetModalProps> = ({
 
             <button
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors"
             >
               <X className="w-5 h-5" />
             </button>
@@ -359,7 +359,7 @@ export const RunSheetModal: React.FC<RunSheetModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
               <div>
                 <span className="text-[11px] text-slate-400 block">Process Title</span>
-                <span className="font-semibold text-white text-sm">{flow.title}</span>
+                <span className="font-semibold text-slate-50 text-sm">{flow.title}</span>
               </div>
               <div>
                 <span className="text-[11px] text-slate-400 block">Starting Substrate Stack</span>
@@ -474,12 +474,12 @@ export const RunSheetModal: React.FC<RunSheetModalProps> = ({
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-2 min-w-0">
                                 <span
-                                  className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold uppercase tracking-wider text-slate-950 shrink-0"
+                                  className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold uppercase tracking-wider text-[#020617] shrink-0"
                                   style={{ backgroundColor: accentColor }}
                                 >
                                   M{modNum}
                                 </span>
-                                <span className="font-bold text-xs sm:text-[13px] text-white truncate">
+                                <span className="font-bold text-xs sm:text-[13px] text-slate-50 truncate">
                                   {item.block.name}
                                 </span>
                                 {item.block.description && (

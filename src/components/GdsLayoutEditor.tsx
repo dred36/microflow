@@ -2855,7 +2855,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                 <button
                   type="button"
                   onClick={() => setMobileToolsMenuOpen(false)}
-                  className="p-0.5 text-slate-400 hover:text-white"
+                  className="p-0.5 text-slate-400 hover:text-slate-50"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -3054,7 +3054,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                     ? isSection
                       ? 'bg-amber-500/20 border-amber-500 text-amber-300'
                       : 'bg-sky-600 border-sky-500 text-white shadow-sm'
-                    : 'bg-slate-950 border-slate-800 text-slate-300 hover:bg-slate-800 hover:text-white'
+                    : 'bg-slate-950 border-slate-800 text-slate-300 hover:bg-slate-800 hover:text-slate-50'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -3099,7 +3099,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
               type="button"
               onClick={() => handleBooleanSelectedShapes('union')}
               disabled={selectedShapes.length < 2}
-              className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium text-sky-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0"
+              className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium text-sky-300 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0"
               title={
                 selectedShapes.length >= 2
                   ? `Merge (Union) ${selectedShapes.length} selected shapes`
@@ -3113,7 +3113,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
               type="button"
               onClick={() => handleBooleanSelectedShapes('xor')}
               disabled={selectedShapes.length < 2}
-              className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium text-amber-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0"
+              className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium text-amber-300 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0"
               title={
                 selectedShapes.length >= 2
                   ? `XOR (Symmetric Difference) ${selectedShapes.length} selected shapes`
@@ -3129,7 +3129,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
               type="button"
               onClick={handleUndo}
               disabled={!historyState.canUndo}
-              className="p-1 rounded text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
+              className="p-1 rounded text-slate-300 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
               title="Undo GDS edit (Ctrl+Z)"
             >
               <Undo2 className="w-3.5 h-3.5" />
@@ -3138,7 +3138,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
               type="button"
               onClick={handleRedo}
               disabled={!historyState.canRedo}
-              className="p-1 rounded text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
+              className="p-1 rounded text-slate-300 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
               title="Redo GDS edit (Ctrl+Y)"
             >
               <Redo2 className="w-3.5 h-3.5" />
@@ -4359,7 +4359,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
             <button
               type="button"
               onClick={() => setCamera((c) => ({ ...c, spanX: Math.max(400, c.spanX * 0.75) }))}
-              className="p-0.5 hover:text-white"
+              className="p-0.5 hover:text-slate-50"
               title="Zoom In"
             >
               <ZoomIn className="w-3.5 h-3.5" />
@@ -4376,7 +4376,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
               className={`p-0.5 rounded transition-colors ${
                 tool === 'zoom'
                   ? 'bg-sky-600 text-white shadow-sm'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                  : 'text-slate-300 hover:text-slate-50 hover:bg-slate-800'
               }`}
               title="Magnifying Glass Zoom Tool (drag or click to zoom in, hold Ctrl to zoom out)"
             >
@@ -4385,7 +4385,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
             <button
               type="button"
               onClick={() => setCamera((c) => ({ ...c, spanX: Math.min(2000000, c.spanX * 1.33) }))}
-              className="p-0.5 hover:text-white"
+              className="p-0.5 hover:text-slate-50"
               title="Zoom Out"
             >
               <ZoomOut className="w-3.5 h-3.5" />
@@ -4393,7 +4393,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
             <button
               type="button"
               onClick={() => fitCameraToLayout(layout)}
-              className="p-0.5 hover:text-white"
+              className="p-0.5 hover:text-slate-50"
               title="Fit Layout to View (F)"
             >
               <Maximize2 className="w-3.5 h-3.5" />
@@ -4402,7 +4402,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
               type="button"
               onClick={() => fitCameraToShapes(selectedShapes)}
               disabled={selectedShapes.length === 0}
-              className="p-0.5 text-sky-300 hover:text-white disabled:text-slate-500 disabled:opacity-35 disabled:pointer-events-none transition-colors"
+              className="p-0.5 text-sky-300 hover:text-slate-50 disabled:text-slate-500 disabled:opacity-35 disabled:pointer-events-none transition-colors"
               title={
                 selectedShapes.length > 0
                   ? `Zoom Fit to Selection (${selectedShapes.length} shape${selectedShapes.length > 1 ? 's' : ''}) — F / Shift+F`
@@ -4523,7 +4523,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                 <button
                   type="button"
                   onClick={() => setRulerPoints([])}
-                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px]"
+                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 text-[10px]"
                 >
                   Clear
                 </button>
@@ -4534,7 +4534,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                   setTool('select');
                   setRulerPoints([]);
                 }}
-                className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px]"
+                className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 text-[10px]"
               >
                 Done
               </button>
@@ -4616,7 +4616,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                     setMobileLayersOpen(false);
                     setDesktopLayersOpen(false);
                   }}
-                  className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800"
+                  className="p-1 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800"
                   title="Hide Layers & Properties panel"
                 >
                   <X className="w-4 h-4" />
@@ -4756,7 +4756,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                         type="button"
                         disabled={layerIdx === 0}
                         onClick={() => handleMoveLayerOrder(layerIdx, -1)}
-                        className="p-0.5 text-slate-400 hover:text-white disabled:opacity-25 disabled:pointer-events-none"
+                        className="p-0.5 text-slate-400 hover:text-slate-50 disabled:opacity-25 disabled:pointer-events-none"
                         title="Move layer up (bring forward)"
                       >
                         <ChevronUp className="w-3 h-3" />
@@ -4765,7 +4765,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                         type="button"
                         disabled={layerIdx === layout.layers.length - 1}
                         onClick={() => handleMoveLayerOrder(layerIdx, 1)}
-                        className="p-0.5 text-slate-400 hover:text-white disabled:opacity-25 disabled:pointer-events-none"
+                        className="p-0.5 text-slate-400 hover:text-slate-50 disabled:opacity-25 disabled:pointer-events-none"
                         title="Move layer down (send backward)"
                       >
                         <ChevronDown className="w-3 h-3" />
@@ -4782,7 +4782,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                             ),
                           })
                         }
-                        className="p-0.5 text-slate-400 hover:text-white"
+                        className="p-0.5 text-slate-400 hover:text-slate-50"
                         title={layer.visible ? 'Hide layer' : 'Show layer'}
                       >
                         {layer.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 text-slate-600" />}
@@ -4986,7 +4986,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                                     : layerShapes
                                 )
                               }
-                              className="p-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 hover:text-white border border-slate-700 transition-colors"
+                              className="p-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 hover:text-slate-50 border border-slate-700 transition-colors"
                               title={
                                 selectedOnLayer.length > 0
                                   ? 'Zoom fit to selected objects on this layer'
@@ -5152,7 +5152,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
           {selectedShapes.length > 1 && multiSelectBounds ? (
             <div className="p-2.5 border-t border-slate-800 bg-slate-950/90 space-y-2.5 text-[11px] max-h-[48%] overflow-y-auto shrink-0">
               <div className="flex items-center justify-between gap-1">
-                <span className="font-semibold text-white flex items-center gap-1.5">
+                <span className="font-semibold text-slate-50 flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-full bg-sky-400" />
                   <span>{selectedShapes.length} Shapes Selected</span>
                 </span>
@@ -5160,7 +5160,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                   <button
                     type="button"
                     onClick={() => fitCameraToShapes(selectedShapes)}
-                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 hover:text-white"
+                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 hover:text-slate-50"
                     title="Zoom Fit to Selected Shapes (F / Shift+F)"
                   >
                     <Focus className="w-3 h-3" />
@@ -5184,7 +5184,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                   <button
                     type="button"
                     onClick={() => setSelectedShapeIds([])}
-                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white"
+                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-50"
                     title="Clear selection"
                   >
                     <X className="w-3 h-3" />
@@ -5330,7 +5330,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
           ) : selectedShape ? (
             <div className="p-2.5 border-t border-slate-800 bg-slate-950/90 space-y-2 text-[11px] max-h-[46%] overflow-y-auto shrink-0">
               <div className="flex items-center justify-between gap-1">
-                <span className="font-semibold text-white capitalize flex items-center gap-1.5">
+                <span className="font-semibold text-slate-50 capitalize flex items-center gap-1.5">
                   <span
                     className="w-2 h-2 rounded-full"
                     style={{
@@ -5356,7 +5356,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                   <button
                     type="button"
                     onClick={() => fitCameraToShapes([selectedShape])}
-                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 hover:text-white"
+                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 hover:text-slate-50"
                     title="Zoom Fit to Selected Shape (F / Shift+F)"
                   >
                     <Focus className="w-3 h-3" />
@@ -5408,7 +5408,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                         max={50}
                         step={1}
                         onChange={(v) => setArrayCols(Math.max(1, Math.min(50, v)))}
-                        className="w-full px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-[11px] text-white"
+                        className="w-full px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-[11px] text-slate-50"
                       />
                     </label>
                     <label className="space-y-0.5">
@@ -5419,7 +5419,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                         max={50}
                         step={1}
                         onChange={(v) => setArrayRows(Math.max(1, Math.min(50, v)))}
-                        className="w-full px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-[11px] text-white"
+                        className="w-full px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-[11px] text-slate-50"
                       />
                     </label>
                   </div>
@@ -6273,7 +6273,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                         onClick={() => updateSectionLines(sectionLines, cut.id)}
                         className={`flex items-center gap-1 px-2 py-0.5 rounded-md border font-mono cursor-pointer ${
                           active
-                            ? 'bg-slate-800 border-slate-500 text-white'
+                            ? 'bg-slate-800 border-slate-500 text-slate-50'
                             : 'bg-slate-900 border-slate-800 text-slate-400'
                         }`}
                       >
@@ -6342,7 +6342,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                             type="button"
                             disabled={idx === 0}
                             onClick={() => handleMoveConcatOrder(cut.id, -1)}
-                            className="text-slate-400 hover:text-white disabled:opacity-25"
+                            className="text-slate-400 hover:text-slate-50 disabled:opacity-25"
                           >
                             <ChevronLeft className="w-3 h-3" />
                           </button>
@@ -6350,7 +6350,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                             type="button"
                             disabled={idx === orderedConcatSections.length - 1}
                             onClick={() => handleMoveConcatOrder(cut.id, 1)}
-                            className="text-slate-400 hover:text-white disabled:opacity-25"
+                            className="text-slate-400 hover:text-slate-50 disabled:opacity-25"
                           >
                             <ChevronRight className="w-3 h-3" />
                           </button>
@@ -6511,7 +6511,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowCutPanel(false)}
-                  className="p-1 rounded-lg bg-slate-800 text-slate-400 hover:text-white"
+                  className="p-1 rounded-lg bg-slate-800 text-slate-400 hover:text-slate-50"
                   title="Hide Cut panel"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -6577,7 +6577,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                     onClick={() => updateSectionLines(sectionLines, cut.id)}
                     className={`flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-mono cursor-pointer transition-colors ${
                       active
-                        ? 'bg-slate-800 border-slate-500 text-white shadow-sm'
+                        ? 'bg-slate-800 border-slate-500 text-slate-50 shadow-sm'
                         : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
                     }`}
                   >
@@ -6630,7 +6630,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
               <button
                 type="button"
                 onClick={() => setShowCutPanel(false)}
-                className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition-colors"
+                className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-50 transition-colors"
                 title="Hide Section Cuts panel"
               >
                 <ChevronDown className="w-3.5 h-3.5" />
@@ -6673,7 +6673,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                           type="button"
                           disabled={idx === 0}
                           onClick={() => handleMoveConcatOrder(cut.id, -1)}
-                          className="p-0.5 text-slate-400 hover:text-white disabled:opacity-25"
+                          className="p-0.5 text-slate-400 hover:text-slate-50 disabled:opacity-25"
                           title="Move earlier"
                         >
                           <ChevronLeft className="w-3 h-3" />
@@ -6682,7 +6682,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                           type="button"
                           disabled={idx === orderedConcatSections.length - 1}
                           onClick={() => handleMoveConcatOrder(cut.id, 1)}
-                          className="p-0.5 text-slate-400 hover:text-white disabled:opacity-25"
+                          className="p-0.5 text-slate-400 hover:text-slate-50 disabled:opacity-25"
                           title="Move later"
                         >
                           <ChevronRight className="w-3 h-3" />
@@ -6902,7 +6902,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
               return (
                 <div
                   key={`prev_${idx}`}
-                  className="absolute top-1 bottom-0.5 rounded flex items-center justify-center text-[9px] font-mono font-bold text-white"
+                  className="absolute top-1 bottom-0.5 rounded flex items-center justify-center text-[9px] font-mono font-bold text-slate-50"
                   style={{
                     left: `${leftPct}%`,
                     width: `${Math.max(0.8, widthPct)}%`,
@@ -6920,7 +6920,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
       {/* GDS Layer -> Mask Level Assignment Help Modal */}
       {showMappingHelp && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/45 dark:bg-black/75 backdrop-blur-xs"
           onClick={() => setShowMappingHelp(false)}
         >
           <div
@@ -6930,14 +6930,14 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
             <div className="px-4 py-3 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <HelpCircle className="w-4 h-4 text-amber-400 shrink-0" />
-                <h3 className="text-sm font-bold text-white">
+                <h3 className="text-sm font-bold text-slate-50">
                   GDS Layer → Mask Level Assignment Guide
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setShowMappingHelp(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-50 hover:bg-slate-800"
                 title="Close Help"
               >
                 <X className="w-4 h-4" />
@@ -6946,7 +6946,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
 
             <div className="p-4 space-y-3 text-xs leading-relaxed max-h-[75dvh] overflow-y-auto">
               <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 space-y-1">
-                <div className="font-semibold text-white flex items-center gap-1.5">
+                <div className="font-semibold text-slate-50 flex items-center gap-1.5">
                   <Layers className="w-3.5 h-3.5 text-sky-400" />
                   <span>1. Linking GDS Layers to Reticles</span>
                 </div>
@@ -6973,7 +6973,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                 </div>
                 <p className="text-slate-300">
                   The <strong className="text-sky-200">{activeLayerLabel} Target</strong> dropdown applies{' '}
-                  <strong className="text-white">only</strong> to <strong className="text-sky-200">Generate Mask Apertures</strong>.
+                  <strong className="text-slate-50">only</strong> to <strong className="text-sky-200">Generate Mask Apertures</strong>.
                   It slices only the currently selected GDS layer along the active section cut (or concatenated cuts) and writes
                   the apertures to that chosen Target reticle — even if the layer is unmapped.
                 </p>
@@ -6987,7 +6987,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                 <p className="text-slate-300">
                   <strong className="text-amber-200">Apply All Mapped</strong> ignores the single-layer{' '}
                   <span className="font-mono text-slate-200">Target</span> dropdown. Instead, it slices{' '}
-                  <strong className="text-white">every GDS layer that has a → Reticle assignment</strong> in the GDS Layers
+                  <strong className="text-slate-50">every GDS layer that has a → Reticle assignment</strong> in the GDS Layers
                   panel and updates all linked masks simultaneously.
                 </p>
               </div>

@@ -1413,13 +1413,13 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
             <span
               className={`w-2.5 h-2.5 rounded-xs border shrink-0 flex items-center justify-center ${
                 isLightField
-                  ? 'bg-sky-200/85 border-sky-300'
-                  : 'bg-slate-950 border-slate-500'
+                  ? 'bg-[#bae6fd]/90 border-[#7dd3fc]'
+                  : 'bg-[#020617] border-[#64748b]'
               }`}
             >
               <span
                 className={`w-1 h-1 rounded-[1px] ${
-                  isLightField ? 'bg-slate-900' : 'bg-amber-300'
+                  isLightField ? 'bg-[#0f172a]' : 'bg-[#fcd34d]'
                 }`}
               />
             </span>
@@ -1515,7 +1515,7 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
                   }
                 }}
                 placeholder="Mask name..."
-                className="px-1.5 py-0.5 rounded bg-slate-950 border border-sky-500 text-[11px] text-white font-mono focus:outline-none w-32 sm:w-40"
+                className="px-1.5 py-0.5 rounded bg-slate-950 border border-sky-500 text-[11px] text-slate-50 font-mono focus:outline-none w-32 sm:w-40"
               />
               <button
                 type="button"
@@ -1536,7 +1536,7 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
                 setEditingMaskName(litho.maskName || 'Photomask Layer');
                 setIsEditingMaskName(true);
               }}
-              className="group/maskname flex items-center gap-1 text-[11px] text-slate-200 hover:text-white font-mono px-1 py-0.5 rounded hover:bg-slate-800/80 border border-transparent hover:border-slate-700 transition-colors"
+              className="group/maskname flex items-center gap-1 text-[11px] text-slate-200 hover:text-slate-50 font-mono px-1 py-0.5 rounded hover:bg-slate-800/80 border border-transparent hover:border-slate-700 transition-colors"
               title="Click to rename assigned mask"
             >
               <span className="truncate max-w-[130px] sm:max-w-[200px]">{litho.maskName || 'Photomask Layer'}</span>
@@ -1596,7 +1596,7 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
               type="button"
               onClick={handleUndo}
               disabled={!historyState.canUndo}
-              className="p-0.5 rounded text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
+              className="p-0.5 rounded text-slate-300 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
               title="Undo aperture track edit (Ctrl+Z)"
             >
               <Undo2 className="w-3 h-3" />
@@ -1605,7 +1605,7 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
               type="button"
               onClick={handleRedo}
               disabled={!historyState.canRedo}
-              className="p-0.5 rounded text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
+              className="p-0.5 rounded text-slate-300 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
               title="Redo aperture track edit (Ctrl+Y)"
             >
               <Redo2 className="w-3 h-3" />
@@ -1628,13 +1628,13 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
             <span
               className={`w-2.5 h-2.5 rounded-xs border shrink-0 flex items-center justify-center ${
                 isLightField
-                  ? 'bg-sky-200/85 border-sky-300'
-                  : 'bg-slate-950 border-slate-500'
+                  ? 'bg-[#bae6fd]/90 border-[#7dd3fc]'
+                  : 'bg-[#020617] border-[#64748b]'
               }`}
             >
               <span
                 className={`w-1 h-1 rounded-[1px] ${
-                  isLightField ? 'bg-slate-900' : 'bg-amber-300'
+                  isLightField ? 'bg-[#0f172a]' : 'bg-[#fcd34d]'
                 }`}
               />
             </span>
@@ -1741,7 +1741,7 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
         <button
           type="button"
           onClick={handleToggleMinimize}
-          className="p-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition-colors shrink-0"
+          className="p-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 border border-slate-700 transition-colors shrink-0"
           title="Collapse Photomask Track"
           aria-label="Collapse Photomask Track"
         >
@@ -1883,9 +1883,9 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
 
             const handleClasses = isLightField
               ? isActive || isDraggingThis
-                ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
-                : 'bg-slate-300/90 hover:bg-white text-slate-950'
-              : 'bg-amber-500/80 hover:bg-amber-400 text-slate-950';
+                ? 'bg-[#fbbf24] hover:bg-[#fcd34d] text-[#020617]'
+                : 'bg-[#cbd5e1]/90 hover:bg-white text-[#020617]'
+              : 'bg-[#f59e0b]/90 hover:bg-[#fbbf24] text-[#020617]';
 
             return (
               <div
@@ -1926,7 +1926,7 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
                       : `Click and drag to slide ${featureNoun}`
                   }
                 >
-                  <div className="flex items-center gap-1 text-[10.5px] font-mono font-bold text-white drop-shadow truncate select-none pointer-events-none">
+                  <div className="flex items-center gap-1 text-[10.5px] font-mono font-bold text-slate-50 drop-shadow truncate select-none pointer-events-none">
                     {win.isAlignKey && (
                       <Crosshair className="w-2.5 h-2.5 text-cyan-300 flex-shrink-0" />
                     )}
@@ -2190,7 +2190,7 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowCoordRows((prev) => !prev)}
-                  className="inline-flex items-center gap-1 text-slate-300 hover:text-white font-medium transition-colors"
+                  className="inline-flex items-center gap-1 text-slate-300 hover:text-slate-50 font-medium transition-colors"
                   title={showCoordRows ? 'Collapse aperture coordinates list' : 'Expand aperture coordinates list'}
                 >
                   {showCoordRows ? (

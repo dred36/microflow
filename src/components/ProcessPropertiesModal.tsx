@@ -2441,7 +2441,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
               <button
                 type="button"
                 onClick={() => handleDuplicateStep(idx)}
-                className="p-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition-colors"
+                className="p-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-slate-50 transition-colors"
                 title="Duplicate step"
               >
                 <Copy className="w-3.5 h-3.5" />
@@ -2787,7 +2787,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                 }}
                 aria-expanded={!isCollapsed}
                 aria-label={`${isCollapsed ? 'Expand' : 'Collapse'} ${item.block.name}`}
-                className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-700/70 transition-colors shrink-0"
+                className="p-0.5 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-700/70 transition-colors shrink-0"
               >
                 {isCollapsed ? (
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -2796,7 +2796,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                 )}
               </button>
               <span
-                className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold text-slate-950 shrink-0"
+                className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold text-[#020617] shrink-0"
                 style={{ backgroundColor: item.block.color }}
               >
                 M{modSeq}
@@ -3017,7 +3017,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
               <Table2 className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm sm:text-base font-bold text-white truncate">
+              <h3 className="text-sm sm:text-base font-bold text-slate-50 truncate">
                 Process Properties Manager
               </h3>
               <p className="text-[11px] text-slate-400 truncate">
@@ -3041,7 +3041,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                 className={`px-2 py-1 rounded-md font-mono font-semibold transition-colors ${
                   thicknessUnit === 'nm'
                     ? 'bg-sky-600 text-white'
-                    : 'text-slate-400 hover:text-white'
+                    : 'text-slate-400 hover:text-slate-50'
                 }`}
               >
                 nm
@@ -3052,7 +3052,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                 className={`px-2 py-1 rounded-md font-mono font-semibold transition-colors ${
                   thicknessUnit === 'um'
                     ? 'bg-sky-600 text-white'
-                    : 'text-slate-400 hover:text-white'
+                    : 'text-slate-400 hover:text-slate-50'
                 }`}
               >
                 µm
@@ -3097,7 +3097,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white border border-slate-700 transition-colors"
+              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-50 border border-slate-700 transition-colors"
               title="Close Properties Manager"
             >
               <X className="w-4 h-4" />

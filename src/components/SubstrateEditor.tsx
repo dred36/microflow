@@ -262,7 +262,7 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
           </div>
         </div>
 
-        <h2 className="text-xs font-bold text-white tracking-wide leading-tight truncate">
+        <h2 className="text-xs font-bold text-slate-50 tracking-wide leading-tight truncate">
           Multi-Layer Substrate Architecture
         </h2>
         <p className="text-[10px] text-slate-400 leading-tight mt-0.5 truncate" title="Define the base wafer stack (e.g. bulk handle, buried oxide, SOI device layer) prior to Step 1.">
@@ -458,20 +458,20 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
                     minHeight: '20px',
                     height: `${heightPct}px`,
                   }}
-                  className="relative w-full border-b border-black/20 flex items-center justify-between px-2 text-[10.5px] font-medium text-slate-900 select-none transition-all"
+                  className="relative w-full border-b border-black/20 flex items-center justify-between px-2 text-[10.5px] font-medium text-[#0f172a] select-none transition-all"
                 >
                   <div className="flex items-center gap-1.5 truncate">
                     <span className="w-3.5 h-3.5 rounded bg-black/25 flex items-center justify-center font-mono text-[9px] text-white font-bold shrink-0">
                       {idx + 1}
                     </span>
-                    <span className="truncate font-bold text-slate-950">
+                    <span className="truncate font-bold text-[#020617]">
                       {layer.name || mat.name}
                     </span>
-                    <span className="text-[9.5px] font-mono opacity-80 text-slate-900 shrink-0">
+                    <span className="text-[9.5px] font-mono opacity-80 text-[#0f172a] shrink-0">
                       ({mat.formula})
                     </span>
                   </div>
-                  <span className="font-mono text-[9.5px] font-bold text-slate-950 ml-1.5 whitespace-nowrap tabular-nums">
+                  <span className="font-mono text-[9.5px] font-bold text-[#020617] ml-1.5 whitespace-nowrap tabular-nums">
                     {formatThickness(layer.thickness, thicknessUnit)}
                   </span>
                 </div>
@@ -514,7 +514,7 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
                       className="w-2.5 h-2.5 rounded-xs border border-white/20 shrink-0"
                       style={{ backgroundColor: mat.color }}
                     />
-                    <span className="text-[11px] font-bold text-white shrink-0">
+                    <span className="text-[11px] font-bold text-slate-50 shrink-0">
                       #{actualIdx + 1}
                     </span>
                     <span className="text-[9.5px] font-mono text-slate-400 truncate">
@@ -527,7 +527,7 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
                     <button
                       disabled={isTop}
                       onClick={() => handleMoveLayer(actualIdx, 'up')}
-                      className="p-0.5 rounded text-slate-400 hover:text-white disabled:opacity-20 hover:bg-slate-800 transition-colors"
+                      className="p-0.5 rounded text-slate-400 hover:text-slate-50 disabled:opacity-20 hover:bg-slate-800 transition-colors"
                       title="Move toward top surface"
                     >
                       <ArrowUp className="w-3 h-3" />
@@ -535,14 +535,14 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
                     <button
                       disabled={isBottom}
                       onClick={() => handleMoveLayer(actualIdx, 'down')}
-                      className="p-0.5 rounded text-slate-400 hover:text-white disabled:opacity-20 hover:bg-slate-800 transition-colors"
+                      className="p-0.5 rounded text-slate-400 hover:text-slate-50 disabled:opacity-20 hover:bg-slate-800 transition-colors"
                       title="Move toward bulk substrate"
                     >
                       <ArrowDown className="w-3 h-3" />
                     </button>
                     <button
                       onClick={() => handleDuplicateLayer(actualIdx)}
-                      className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                      className="p-0.5 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors"
                       title="Duplicate layer"
                     >
                       <Copy className="w-3 h-3" />
