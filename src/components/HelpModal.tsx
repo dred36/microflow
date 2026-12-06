@@ -338,10 +338,10 @@ const HELP_TOPICS: HelpTopic[] = [
           'Compose multi-step publication figures with synced Z scaling (1.0×–5.0× or 1:1 aspect), Shared Y vs. Per-Step Fit, and Piecewise Z-Map (Linear / Auto / Custom Zones), or batch-export every step cross-section as individual SVG or PNG images.',
       },
       {
-        title: 'JSON Recipe Backup & Full Import',
-        where: 'Top Toolbar → Upload / Download Icons',
+        title: 'Save, Save As & Load Process (with Preview)',
+        where: 'Top Toolbar → Load · Save · Save As',
         description:
-          'Save your complete process flow—including substrates, variables, variants, masks, custom materials, and etch recipes—as a portable .json file.',
+          'Save your complete process flow directly as a .json file, use Save As to customize filename, destination, or 2D GDS inclusion, and preview any saved .json process before loading it into the workspace.',
       },
     ],
     tips: [

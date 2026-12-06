@@ -105,7 +105,13 @@ interface ProcessFlowSidebarProps {
   piecewiseMode?: PiecewiseZMode;
   autoCompression?: number;
   customZConfig?: CustomZZonesConfig;
-  sharedYBounds?: { minY: number; maxY: number };
+  sharedYBounds?: {
+    minY: number;
+    maxY: number;
+    minX?: number;
+    maxX?: number;
+    zLandmarks?: number[];
+  };
   lockSharedYScale?: boolean;
   renderMode?: 'hatch' | 'solid';
   showOutlines?: boolean;
@@ -325,7 +331,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
     const step = stepIndex >= 0 ? flow.steps[stepIndex] : null;
     let enabledCountUpTo = 0;
     for (let i = 0; i <= stepIndex && i < flow.steps.length; i++) {
-      if (flow.steps[i].enabled) enabledCountUpTo += 1;
+      if (flow.steps[i].enabled !== false) enabledCountUpTo += 1;
     }
     const simUpToIdx = stepIndex < 0 ? -1 : enabledCountUpTo - 1;
 
@@ -358,6 +364,14 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
     const rawMaxY = useSharedYScale
       ? Math.max(boundMaxY, sharedYBounds!.maxY, 2500)
       : boundMaxY;
+    const effectiveMinX =
+      useSharedYScale && sharedYBounds?.minX !== undefined
+        ? Math.min(boundMinX, sharedYBounds.minX)
+        : boundMinX;
+    const effectiveMaxX =
+      useSharedYScale && sharedYBounds?.maxX !== undefined
+        ? Math.max(boundMaxX, sharedYBounds.maxX)
+        : boundMaxX;
     const actualSpan = Math.max(300, rawMaxY - rawMinY);
 
     const zTransform = computePiecewiseZTransform({
@@ -368,6 +382,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
       waferWidth,
       autoCompression,
       customConfig: customZConfig,
+      sharedLandmarks: useSharedYScale ? sharedYBounds?.zLandmarks : undefined,
     });
 
     const thumbW = 248;
@@ -378,7 +393,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
     const availH = thumbH - padY * 2;
 
     // Match CrossSectionCanvas vertical Z-scale (1:1 aspect or zScale multiplier, fitted to thumbnail)
-    const spanX = Math.max(100, boundMaxX - boundMinX);
+    const spanX = Math.max(100, effectiveMaxX - effectiveMinX);
     const rawSx = availW / spanX;
     const rawSy = zAspect1to1
       ? rawSx
@@ -387,7 +402,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
     const fitFactor = rawWaferH > availH ? availH / rawWaferH : 1;
     const thumbSx = rawSx * fitFactor;
     const thumbSy = rawSy * fitFactor;
-    const offsetX = (thumbW - spanX * thumbSx) / 2 - boundMinX * thumbSx;
+    const offsetX = (thumbW - spanX * thumbSx) / 2 - effectiveMinX * thumbSx;
     const centerY = thumbH / 2 + (actualSpan * thumbSy) / 2;
 
     const toSvgX = (wx: number) => offsetX + wx * thumbSx;
@@ -484,11 +499,11 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
   const stepMatchesQuery = (step: ProcessStep, globalIdx: number, block?: ProcessBlock): boolean => {
     if (!normalizedSearch) return true;
     const mat = step.materialId
-      ? flow.materials.find((m) => m.id === step.materialId)
+      ? getMaterialById(flow.materials, step.materialId)
       : undefined;
     const targetEtchMat =
       step.etch?.targetMaterialId && step.etch.targetMaterialId !== 'all'
-        ? flow.materials.find((m) => m.id === step.etch?.targetMaterialId)
+        ? getMaterialById(flow.materials, step.etch.targetMaterialId)
         : undefined;
     const searchable = [
       String(globalIdx + 1),
@@ -500,8 +515,9 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
       step.bookmarkLabel || '',
       step.bookmarked ? 'bookmark milestone' : '',
       mat?.name || '',
-      mat?.formula || '',
+      mat?.formula && mat.formula !== '?' ? mat.formula : '',
       targetEtchMat?.name || '',
+      targetEtchMat?.formula && targetEtchMat.formula !== '?' ? targetEtchMat.formula : '',
       step.deposition?.method || '',
       step.lithography?.maskName || '',
       step.lithography?.polarity || '',
@@ -1526,11 +1542,19 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                 </div>
               </div>
               <div className="text-[10px] text-slate-400 truncate font-mono leading-tight mt-0.5">
-                {step.type === 'deposition' &&
-                  `${step.deposition?.method || 'CVD'} · ${formatThickness(
+                {step.type === 'deposition' && (() => {
+                  const rawFormula = step.materialId
+                    ? getMaterialById(flow.materials, step.materialId).formula?.trim()
+                    : undefined;
+                  const targetFormula =
+                    rawFormula && rawFormula !== '?' ? rawFormula : undefined;
+                  return `${step.deposition?.method || 'CVD'}${
+                    targetFormula ? ` · ${targetFormula}` : ''
+                  } · ${formatThickness(
                     step.deposition?.thickness || step.thickness || 200,
                     thicknessUnit
-                  )}`}
+                  )}`;
+                })()}
                 {step.type === 'lithography' &&
                   `${
                     step.lithography?.coatMethod === 'dry-film'
@@ -1550,6 +1574,15 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                   const rec = step.etch?.etchRecipeId
                     ? getEtchRecipeById(flow.etchLibrary, step.etch.etchRecipeId)
                     : undefined;
+                  const targetMatId = step.etch?.targetMaterialId;
+                  const rawTargetFormula =
+                    targetMatId && targetMatId !== 'all'
+                      ? getMaterialById(flow.materials, targetMatId).formula?.trim()
+                      : undefined;
+                  const targetFormula =
+                    rawTargetFormula && rawTargetFormula !== '?'
+                      ? rawTargetFormula
+                      : undefined;
                   const ardeTag =
                     step.etch?.ardeEnabled &&
                     ['rie', 'drie-bosch', 'ion-beam', 'ashing'].includes(step.etch?.etchType || 'rie')
@@ -1560,11 +1593,15 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                       ? ' · SiO₂ Notch'
                       : '';
                   if (rec && step.etch?.rateMode === 'time-rate') {
-                    return `${step.etch?.etchType?.toUpperCase() || 'RIE'} · ${formatDurationCompact(
+                    return `${step.etch?.etchType?.toUpperCase() || 'RIE'}${
+                      targetFormula ? ` · ${targetFormula}` : ''
+                    } · ${formatDurationCompact(
                       step.etch?.etchTimeSec ?? 60
                     )} · ${rec.chemistry}${ardeTag}${notchTag}`;
                   }
-                  return `${step.etch?.etchType?.toUpperCase() || 'RIE'} · ${formatThickness(
+                  return `${step.etch?.etchType?.toUpperCase() || 'RIE'}${
+                    targetFormula ? ` · ${targetFormula}` : ''
+                  } · ${formatThickness(
                     step.etch?.depth || step.thickness || 200,
                     thicknessUnit
                   )}${rec ? ` · ${rec.chemistry}` : ''}${ardeTag}${notchTag}`;

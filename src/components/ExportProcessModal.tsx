@@ -9,12 +9,13 @@ import {
   buildDefaultProcessFilename,
   estimateProcessJsonBytes,
   exportProcessWithDestination,
+  FileSystemFileHandleLike,
   formatByteSize,
   supportsSaveFilePicker,
 } from '../lib/processExportUtils';
 import {
   X,
-  Download,
+  SaveAll,
   FolderOutput,
   Layers,
   FileCode2,
@@ -24,11 +25,21 @@ import {
 
 interface ExportProcessModalProps {
   flow: ProcessFlow;
+  initialOmitGds?: boolean;
+  initialFilename?: string;
+  onSaveComplete?: (meta: {
+    filename: string;
+    omitGds: boolean;
+    fileHandle?: FileSystemFileHandleLike;
+  }) => void;
   onClose: () => void;
 }
 
 export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
   flow,
+  initialOmitGds = false,
+  initialFilename,
+  onSaveComplete,
   onClose,
 }) => {
   const hasGdsData = Boolean(
@@ -42,10 +53,14 @@ export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
 
   const pickerSupported = useMemo(() => supportsSaveFilePicker(), []);
 
-  const [omitGds, setOmitGds] = useState<boolean>(false);
-  const [customFilenameEdited, setCustomFilenameEdited] = useState<boolean>(false);
+  const [omitGds, setOmitGds] = useState<boolean>(initialOmitGds);
+  const [customFilenameEdited, setCustomFilenameEdited] = useState<boolean>(
+    Boolean(initialFilename && initialFilename.trim().length > 0)
+  );
   const [filename, setFilename] = useState<string>(() =>
-    buildDefaultProcessFilename(flow.title, false)
+    initialFilename && initialFilename.trim().length > 0
+      ? initialFilename
+      : buildDefaultProcessFilename(flow.title, initialOmitGds)
   );
   const [useDestinationPicker, setUseDestinationPicker] = useState<boolean>(
     pickerSupported
@@ -90,6 +105,11 @@ export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
         setIsExporting(false);
         return;
       }
+      onSaveComplete?.({
+        filename: result.filename,
+        omitGds,
+        fileHandle: result.fileHandle,
+      });
       if (result.fallbackNotice) {
         setFeedback({
           kind: 'warn',
@@ -102,7 +122,7 @@ export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
     } catch {
       setFeedback({
         kind: 'warn',
-        message: 'Failed to export process file. Please try again.',
+        message: 'Failed to save process file. Please try again.',
       });
       setIsExporting(false);
     }
@@ -122,11 +142,11 @@ export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
         <div className="px-4 py-3 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-sky-500/15 border border-sky-500/40 flex items-center justify-center shrink-0">
-              <Download className="w-4 h-4 text-sky-400" />
+              <SaveAll className="w-4 h-4 text-sky-400" />
             </div>
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-slate-50 tracking-tight truncate">
-                Export Process
+                Save Process As
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
                 {flow.title} · {flow.steps.length} steps
@@ -181,7 +201,7 @@ export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-400 mt-1 pl-6 leading-snug">
-                  Exports all process steps, materials, 1D mask levels, and 2D GDS shapes, layers, and section cuts.
+                  Saves all process steps, materials, 1D mask levels, and 2D GDS shapes, layers, and section cuts.
                 </p>
               </button>
 
@@ -294,13 +314,13 @@ export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
             onClick={handleExport}
             className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors shadow-sm"
           >
-            <Download className="w-3.5 h-3.5 shrink-0" />
+            <SaveAll className="w-3.5 h-3.5 shrink-0" />
             <span>
               {isExporting
-                ? 'Exporting...'
+                ? 'Saving...'
                 : useDestinationPicker && pickerSupported
-                ? 'Choose Destination & Export'
-                : 'Export Process'}
+                ? 'Choose Destination & Save As'
+                : 'Save Process As'}
             </span>
           </button>
         </div>

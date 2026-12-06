@@ -6,17 +6,19 @@
 import React, { useRef, useState } from 'react';
 import { ProcessFlow } from '../types/microfab';
 import { PRESET_PROCESS_FLOWS } from '../lib/presets';
-import { X, Cpu, Plus, Upload, AlertTriangle } from 'lucide-react';
+import { X, Cpu, Plus, FolderInput, AlertTriangle } from 'lucide-react';
 
 interface PresetPickerModalProps {
   onSelectPreset: (preset: ProcessFlow) => void;
   onImportFlow?: (imported: ProcessFlow) => void;
+  onLoadFilePreview?: (file: File) => void;
   onClose: () => void;
 }
 
 export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
   onSelectPreset,
   onImportFlow,
+  onLoadFilePreview,
   onClose,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -49,6 +51,11 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (onLoadFilePreview) {
+      onClose();
+      onLoadFilePreview(file);
+      return;
+    }
     setImportError(null);
     const reader = new FileReader();
     reader.onload = (event) => {
@@ -81,7 +88,7 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
               Microfabrication Process Flow Templates
             </h2>
             <p className="hidden sm:block text-xs text-slate-400">
-              Start blank, import a saved JSON recipe, or load a cleanroom template
+              Start blank, load a saved JSON process, or pick a cleanroom template
             </p>
           </div>
 
@@ -142,21 +149,21 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
             </span>
           </div>
 
-          {/* 2. Import Flow Option */}
+          {/* 2. Load Process File Option */}
           <div
             onClick={() => fileInputRef.current?.click()}
             className="group p-4 rounded-xl border border-dashed border-slate-700 hover:border-indigo-500/80 bg-slate-950/40 hover:bg-slate-900/60 cursor-pointer transition-all flex items-center justify-between gap-3"
           >
             <div className="flex items-center gap-3 min-w-0">
               <span className="w-9 h-9 rounded-full bg-slate-800 flex items-center justify-center text-slate-300 shrink-0 group-hover:bg-indigo-600 group-hover:text-slate-50 transition-colors">
-                <Upload className="w-4 h-4" />
+                <FolderInput className="w-4 h-4" />
               </span>
               <div className="min-w-0">
                 <h3 className="font-semibold text-slate-50 text-sm group-hover:text-indigo-300 transition-colors">
-                  Import Process Flow
+                  Load Process Flow
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5 line-clamp-2">
-                  Load a saved MicroFlow recipe file (.json) from disk
+                  Preview &amp; load a saved MicroFlow file (.json) from disk
                 </p>
               </div>
             </div>

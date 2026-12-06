@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ProcessFlow } from '../types/microfab';
+import { ProcessFlow, ProcessZScalingSettings } from '../types/microfab';
+import { normalizeIncomingFlow } from './flowImportUtils';
 
 interface SaveFilePickerAcceptType {
   description?: string;
@@ -15,9 +16,11 @@ interface FileSystemWritable {
   close: () => Promise<void>;
 }
 
-interface FileSystemFileHandleLike {
+export interface FileSystemFileHandleLike {
   name?: string;
   createWritable: () => Promise<FileSystemWritable>;
+  queryPermission?: (desc?: { mode?: 'read' | 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
+  requestPermission?: (desc?: { mode?: 'read' | 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
 }
 
 type ShowSaveFilePickerFn = (options?: {
@@ -27,7 +30,7 @@ type ShowSaveFilePickerFn = (options?: {
 }) => Promise<FileSystemFileHandleLike>;
 
 /**
- * Returns a ProcessFlow payload for JSON export, optionally stripping 2D GDS layout data
+ * Returns a ProcessFlow payload for JSON export/save, optionally stripping 2D GDS layout data
  * while preserving all steps, materials, variables, and sliced 1D mask levels.
  */
 export function buildProcessExportPayload(
@@ -115,11 +118,12 @@ export function downloadProcessJson(
 export interface ExportProcessResult {
   status: 'saved-picker' | 'downloaded' | 'cancelled';
   filename: string;
+  fileHandle?: FileSystemFileHandleLike;
   fallbackNotice?: string;
 }
 
 /**
- * Exports ProcessFlow JSON, using the native Save As file destination picker when requested
+ * Saves ProcessFlow JSON via "Save As", using the native file destination picker when requested
  * and supported, with graceful fallback to standard browser download if blocked.
  */
 export async function exportProcessWithDestination(
@@ -156,6 +160,7 @@ export async function exportProcessWithDestination(
       return {
         status: 'saved-picker',
         filename: handle.name || safeFilename,
+        fileHandle: handle,
       };
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -180,4 +185,164 @@ export async function exportProcessWithDestination(
     status: 'downloaded',
     filename: safeFilename,
   };
+}
+
+export interface DirectSaveResult {
+  status: 'saved-handle' | 'downloaded';
+  filename: string;
+  fileHandle?: FileSystemFileHandleLike;
+}
+
+/**
+ * Direct "Save" without pop-up: overwrites the existing FileSystemFileHandle if available
+ * and writable, otherwise triggers a direct browser download using the active filename/settings.
+ */
+export async function saveProcessDirect(
+  flow: ProcessFlow,
+  options?: {
+    omitGds?: boolean;
+    filename?: string;
+    fileHandle?: FileSystemFileHandleLike;
+  }
+): Promise<DirectSaveResult> {
+  const omitGds = Boolean(options?.omitGds);
+  const safeFilename = normalizeProcessJsonFilename(
+    options?.filename || buildDefaultProcessFilename(flow.title, omitGds)
+  );
+  const { json } = estimateProcessJsonBytes(flow, { omitGds });
+
+  const handle = options?.fileHandle;
+  if (handle) {
+    try {
+      if (typeof handle.queryPermission === 'function') {
+        const currentPerm = await handle.queryPermission({ mode: 'readwrite' });
+        if (currentPerm !== 'granted' && typeof handle.requestPermission === 'function') {
+          const requestedPerm = await handle.requestPermission({ mode: 'readwrite' });
+          if (requestedPerm !== 'granted') {
+            throw new Error('Write permission denied');
+          }
+        }
+      }
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      return {
+        status: 'saved-handle',
+        filename: handle.name || safeFilename,
+        fileHandle: handle,
+      };
+    } catch {
+      // Handle may be stale or blocked; fall back cleanly to direct download
+    }
+  }
+
+  triggerBrowserBlobDownload(json, safeFilename);
+  return {
+    status: 'downloaded',
+    filename: safeFilename,
+  };
+}
+
+/**
+ * Validates and sanitizes saved per-flow Z-scaling settings from JSON or localStorage.
+ */
+export function sanitizeZScalingSettings(
+  raw: unknown
+): ProcessZScalingSettings | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const candidate = raw as Record<string, unknown>;
+  const out: ProcessZScalingSettings = {};
+
+  if (
+    typeof candidate.zScale === 'number' &&
+    Number.isFinite(candidate.zScale) &&
+    candidate.zScale > 0
+  ) {
+    out.zScale = Math.max(0.2, Math.min(20, candidate.zScale));
+  }
+  if (typeof candidate.zAspect1to1 === 'boolean') {
+    out.zAspect1to1 = candidate.zAspect1to1;
+  }
+  if (typeof candidate.lockSharedYScale === 'boolean') {
+    out.lockSharedYScale = candidate.lockSharedYScale;
+  }
+  if (
+    candidate.piecewiseMode === 'linear' ||
+    candidate.piecewiseMode === 'auto' ||
+    candidate.piecewiseMode === 'custom'
+  ) {
+    out.piecewiseMode = candidate.piecewiseMode;
+  }
+  if (
+    typeof candidate.autoCompression === 'number' &&
+    Number.isFinite(candidate.autoCompression)
+  ) {
+    out.autoCompression = Math.max(0, Math.min(1, candidate.autoCompression));
+  }
+  if (candidate.customZConfig && typeof candidate.customZConfig === 'object') {
+    const cfg = candidate.customZConfig as Record<string, unknown>;
+    const rawBps = Array.isArray(cfg.breakpointsNm)
+      ? cfg.breakpointsNm
+          .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+          .slice()
+          .sort((a, b) => a - b)
+      : [];
+    const expectedZones = rawBps.length + 1;
+    const rawGains = Array.isArray(cfg.zoneGains)
+      ? cfg.zoneGains.map((g) =>
+          typeof g === 'number' && Number.isFinite(g) && g > 0 ? g : 1
+        )
+      : [];
+    const zoneGains = Array.from({ length: expectedZones }, (_, i) =>
+      i < rawGains.length ? rawGains[i] : 1
+    );
+    out.customZConfig = {
+      breakpointsNm: rawBps,
+      zoneGains,
+    };
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * Parses and validates an uploaded .json process file before showing Load Process preview.
+ */
+export function parseAndNormalizeProcessFile(
+  rawText: string,
+  fileName?: string
+): { flow?: ProcessFlow; error?: string } {
+  const label = fileName ? `"${fileName}"` : 'the selected file';
+  try {
+    const parsed = JSON.parse(rawText);
+    if (!parsed || typeof parsed !== 'object') {
+      return {
+        error: `${label} does not contain a valid MicroFlow JSON object.`,
+      };
+    }
+    const candidate = parsed as Partial<ProcessFlow>;
+    if (!Array.isArray(candidate.steps)) {
+      return {
+        error: `${label} is missing a process steps array and cannot be loaded as a MicroFlow process.`,
+      };
+    }
+    const normalized = normalizeIncomingFlow(parsed);
+    if (!normalized) {
+      return {
+        error: `${label} does not match the MicroFlow process format.`,
+      };
+    }
+    const sanitizedZ = sanitizeZScalingSettings(candidate.zScaling);
+    if (sanitizedZ) {
+      normalized.zScaling = sanitizedZ;
+    } else {
+      delete normalized.zScaling;
+    }
+    return { flow: normalized };
+  } catch {
+    return {
+      error: `Could not parse ${label} as valid JSON. Please choose a MicroFlow .json process file.`,
+    };
+  }
 }

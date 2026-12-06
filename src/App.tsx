@@ -13,6 +13,7 @@ import {
   SacrificialReleaseRegion,
   CleanroomTool,
   GlobalAlignmentMark,
+  ProcessZScalingSettings,
 } from './types/microfab';
 import { PRESET_PROCESS_FLOWS } from './lib/presets';
 import {
@@ -40,10 +41,20 @@ import { VariantManagerModal } from './components/VariantManagerModal';
 import { AboutModal } from './components/AboutModal';
 import { BatchExportModal } from './components/BatchExportModal';
 import { ExportProcessModal } from './components/ExportProcessModal';
+import { LoadProcessModal } from './components/LoadProcessModal';
 import { ImportFromFlowModal } from './components/ImportFromFlowModal';
 import { HelpModal, HelpTopicId } from './components/HelpModal';
 import { SettingsModal } from './components/SettingsModal';
 import { FlowImportMode } from './lib/flowImportUtils';
+import {
+  FileSystemFileHandleLike,
+  buildDefaultProcessFilename,
+  normalizeProcessJsonFilename,
+  parseAndNormalizeProcessFile,
+  sanitizeZScalingSettings,
+  saveProcessDirect,
+} from './lib/processExportUtils';
+import { getStripActionTitle, isDefaultStripActionTitle } from './lib/stepDefaults';
 import {
   AppSettings,
   DEFAULT_APP_SETTINGS,
@@ -204,18 +215,33 @@ export default function App() {
     () => appSettings.defaultThicknessUnit
   );
   const [lockSharedYScale, setLockSharedYScale] = useState<boolean>(
-    () => appSettings.lockSharedYScale
+    () =>
+      sanitizeZScalingSettings(flow.zScaling)?.lockSharedYScale ??
+      appSettings.lockSharedYScale
   );
-  const [zScale, setZScale] = useState<number>(() => appSettings.defaultZScale);
+  const [zScale, setZScale] = useState<number>(
+    () =>
+      sanitizeZScalingSettings(flow.zScaling)?.zScale ??
+      appSettings.defaultZScale
+  );
   const [zAspect1to1, setZAspect1to1] = useState<boolean>(
-    () => appSettings.defaultZAspect1to1
+    () =>
+      sanitizeZScalingSettings(flow.zScaling)?.zAspect1to1 ??
+      appSettings.defaultZAspect1to1
   );
-  const [piecewiseZMode, setPiecewiseZMode] = useState<PiecewiseZMode>('linear');
-  const [piecewiseAutoCompression, setPiecewiseAutoCompression] = useState<number>(0.75);
-  const [piecewiseCustomConfig, setPiecewiseCustomConfig] = useState<CustomZZonesConfig>({
-    breakpointsNm: [],
-    zoneGains: [1],
-  });
+  const [piecewiseZMode, setPiecewiseZMode] = useState<PiecewiseZMode>(
+    () => sanitizeZScalingSettings(flow.zScaling)?.piecewiseMode ?? 'linear'
+  );
+  const [piecewiseAutoCompression, setPiecewiseAutoCompression] = useState<number>(
+    () => sanitizeZScalingSettings(flow.zScaling)?.autoCompression ?? 0.75
+  );
+  const [piecewiseCustomConfig, setPiecewiseCustomConfig] = useState<CustomZZonesConfig>(
+    () =>
+      sanitizeZScalingSettings(flow.zScaling)?.customZConfig ?? {
+        breakpointsNm: [],
+        zoneGains: [1],
+      }
+  );
 
   const handleUpdateAppSettings = (next: AppSettings) => {
     setAppSettings((prev) => {
@@ -264,6 +290,20 @@ export default function App() {
   const [showMultiStep, setShowMultiStep] = useState<boolean>(false);
   const [showBatchExport, setShowBatchExport] = useState<boolean>(false);
   const [showExportProcess, setShowExportProcess] = useState<boolean>(false);
+  const [saveSession, setSaveSession] = useState<{
+    filename?: string;
+    omitGds: boolean;
+    fileHandle?: FileSystemFileHandleLike;
+  }>({ omitGds: false });
+  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+  const saveFeedbackTimerRef = useRef<number | null>(null);
+  const [loadProcessModal, setLoadProcessModal] = useState<{
+    open: boolean;
+    flow: ProcessFlow | null;
+    filename?: string;
+    fileSizeBytes?: number;
+    error?: string | null;
+  }>({ open: false, flow: null });
   const [showSettings, setShowSettings] = useState<boolean>(false);
   const [showAbout, setShowAbout] = useState<boolean>(false);
   const [helpModal, setHelpModal] = useState<{
@@ -369,20 +409,50 @@ export default function App() {
     }
   };
 
-  const latestFlowRef = useRef(flow);
-  latestFlowRef.current = flow;
+  const currentZScaling = useMemo<ProcessZScalingSettings>(
+    () => ({
+      zScale,
+      zAspect1to1,
+      lockSharedYScale,
+      piecewiseMode: piecewiseZMode,
+      autoCompression: piecewiseAutoCompression,
+      customZConfig: piecewiseCustomConfig,
+    }),
+    [
+      zScale,
+      zAspect1to1,
+      lockSharedYScale,
+      piecewiseZMode,
+      piecewiseAutoCompression,
+      piecewiseCustomConfig,
+    ]
+  );
+
+  const flowWithZScaling = useMemo<ProcessFlow>(
+    () => ({
+      ...flow,
+      zScaling: currentZScaling,
+    }),
+    [flow, currentZScaling]
+  );
+
+  const latestFlowRef = useRef(flowWithZScaling);
+  latestFlowRef.current = flowWithZScaling;
 
   // Debounced autosave to localStorage so high-frequency edits/drags stay fluid
   useEffect(() => {
     const timer = window.setTimeout(() => {
       try {
-        localStorage.setItem('microflow_current_flow', JSON.stringify(flow));
+        localStorage.setItem(
+          'microflow_current_flow',
+          JSON.stringify(flowWithZScaling)
+        );
       } catch (e) {
         // ignore
       }
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [flow]);
+  }, [flowWithZScaling]);
 
   useEffect(() => {
     const flushFlow = () => {
@@ -408,10 +478,15 @@ export default function App() {
     }
   }, [lockSharedYScale]);
 
+  const skipNextZResetRef = useRef<boolean>(false);
   const prevFlowIdRef = useRef<string>(flow.id);
   useEffect(() => {
     if (prevFlowIdRef.current !== flow.id) {
       prevFlowIdRef.current = flow.id;
+      if (skipNextZResetRef.current) {
+        skipNextZResetRef.current = false;
+        return;
+      }
       setPiecewiseCustomConfig({ breakpointsNm: [], zoneGains: [1] });
       setPiecewiseZMode((prev) => (prev === 'custom' ? 'auto' : prev));
     }
@@ -478,7 +553,7 @@ export default function App() {
     }
     let enabledCount = 0;
     for (let i = 0; i <= activeStepIndex && i < flow.steps.length; i++) {
-      if (flow.steps[i].enabled) enabledCount++;
+      if (flow.steps[i].enabled !== false) enabledCount++;
     }
     return simulateCrossSection(flow, enabledCount - 1);
   }, [flow, activeStepIndex]);
@@ -490,10 +565,10 @@ export default function App() {
   // Defer secondary full-flow passes so active step edits and playback paint first
   const deferredSecondaryFlow = useDeferredValue(flow);
 
-  // Global vertical bounds shared across starting substrate and all enabled steps (lazy when Lock Y is active)
+  // Global vertical bounds & Z-landmarks shared across starting substrate and all enabled steps (lazy when Lock Y is active)
   const sharedYBounds = useMemo(() => {
     if (!lockSharedYScale) return undefined;
-    return computeFlowSharedYBounds(deferredSecondaryFlow, true);
+    return computeFlowSharedYBounds(deferredSecondaryFlow, true, true);
   }, [deferredSecondaryFlow, lockSharedYScale]);
 
   // Identify the last enabled process step and all enabled steps after the currently selected step
@@ -622,7 +697,7 @@ export default function App() {
     if (!pickReleaseMode || !isSacrificialReleaseStep || activeStepIndex < 0) return null;
     let enabledBefore = 0;
     for (let i = 0; i < activeStepIndex && i < flow.steps.length; i++) {
-      if (flow.steps[i].enabled) enabledBefore++;
+      if (flow.steps[i].enabled !== false) enabledBefore++;
     }
     return simulateCrossSection(flow, enabledBefore - 1);
   }, [pickReleaseMode, isSacrificialReleaseStep, activeStepIndex, flow]);
@@ -850,6 +925,7 @@ export default function App() {
     setFlow(resolveFlowParameters(ensureFlowBlocks(ensureFlowMasks(withLibraries))));
     setActiveStepIndex(preset.steps.length > 0 ? 0 : -1);
     setSelectedInsetStepIndex(null);
+    setSaveSession({ omitGds: false });
     setIsPlaying(false);
     setShowPresets(false);
   };
@@ -947,10 +1023,14 @@ export default function App() {
             };
           }
         } else if (activeStep.type === 'strip' && activeStep.strip) {
+          const nextStripType = firstSub as NonNullable<ProcessStep['strip']>['stripType'];
           patch.strip = {
             ...activeStep.strip,
-            stripType: firstSub as NonNullable<ProcessStep['strip']>['stripType'],
+            stripType: nextStripType,
           };
+          if (isDefaultStripActionTitle(activeStep.title)) {
+            patch.title = getStripActionTitle(nextStripType);
+          }
         } else if (activeStep.type === 'cmp' && activeStep.cmp) {
           patch.cmp = {
             ...activeStep.cmp,
@@ -1068,7 +1148,43 @@ export default function App() {
     });
   };
 
-  const handleExportJson = () => {
+  useEffect(() => {
+    return () => {
+      if (saveFeedbackTimerRef.current !== null) {
+        window.clearTimeout(saveFeedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerSaveFeedback = (label: string = 'Saved') => {
+    setSaveFeedback(label);
+    if (saveFeedbackTimerRef.current !== null) {
+      window.clearTimeout(saveFeedbackTimerRef.current);
+    }
+    saveFeedbackTimerRef.current = window.setTimeout(() => {
+      setSaveFeedback(null);
+      saveFeedbackTimerRef.current = null;
+    }, 2200);
+  };
+
+  const handleSaveProcess = async () => {
+    const targetFilename =
+      saveSession.filename ||
+      buildDefaultProcessFilename(flow.title, saveSession.omitGds);
+    const result = await saveProcessDirect(flowWithZScaling, {
+      omitGds: saveSession.omitGds,
+      filename: targetFilename,
+      fileHandle: saveSession.fileHandle,
+    });
+    setSaveSession({
+      filename: result.filename,
+      omitGds: saveSession.omitGds,
+      fileHandle: result.fileHandle,
+    });
+    triggerSaveFeedback('Saved');
+  };
+
+  const handleSaveAsProcess = () => {
     setShowExportProcess(true);
   };
 
@@ -1088,9 +1204,63 @@ export default function App() {
         },
       ];
     }
+    const savedZ = sanitizeZScalingSettings(newFlow.zScaling);
+    if (savedZ) {
+      if (newFlow.id !== flow.id) {
+        skipNextZResetRef.current = true;
+      }
+      if (savedZ.zScale !== undefined) setZScale(savedZ.zScale);
+      if (savedZ.zAspect1to1 !== undefined) setZAspect1to1(savedZ.zAspect1to1);
+      if (savedZ.lockSharedYScale !== undefined) {
+        setLockSharedYScale(savedZ.lockSharedYScale);
+      }
+      setPiecewiseZMode(savedZ.piecewiseMode ?? 'linear');
+      if (savedZ.autoCompression !== undefined) {
+        setPiecewiseAutoCompression(savedZ.autoCompression);
+      }
+      setPiecewiseCustomConfig(
+        savedZ.customZConfig ?? { breakpointsNm: [], zoneGains: [1] }
+      );
+    }
     setFlow(resolveFlowParameters(ensureFlowBlocks(ensureFlowMasks(newFlow))));
     setActiveStepIndex(newFlow.steps.length > 0 ? 0 : -1);
     setSelectedInsetStepIndex(null);
+  };
+
+  const handleLoadProcessFile = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const text = String(event.target?.result || '');
+      const parsed = parseAndNormalizeProcessFile(text, file.name);
+      setLoadProcessModal({
+        open: true,
+        flow: parsed.flow ?? null,
+        filename: file.name,
+        fileSizeBytes: file.size,
+        error: parsed.error ?? null,
+      });
+    };
+    reader.onerror = () => {
+      setLoadProcessModal({
+        open: true,
+        flow: null,
+        filename: file.name,
+        fileSizeBytes: file.size,
+        error: `Failed to read "${file.name}".`,
+      });
+    };
+    reader.readAsText(file);
+  };
+
+  const handleConfirmLoadProcess = (loadedFlow: ProcessFlow, filename?: string) => {
+    handleImportJson(loadedFlow);
+    setIsPlaying(false);
+    setSaveSession({
+      filename: filename ? normalizeProcessJsonFilename(filename) : undefined,
+      omitGds: false,
+      fileHandle: undefined,
+    });
+    setLoadProcessModal({ open: false, flow: null });
   };
 
   const isCompactViewport = () =>
@@ -1146,9 +1316,12 @@ export default function App() {
           onOpenBatchExport={() => setShowBatchExport(true)}
           onOpenAbout={() => setShowAbout(true)}
           onOpenSettings={() => setShowSettings(true)}
-          onExportJson={handleExportJson}
+          onSaveProcess={handleSaveProcess}
+          onSaveAsProcess={handleSaveAsProcess}
           onExportCsv={handleExportCsv}
-          onImportJson={handleImportJson}
+          onLoadProcessFile={handleLoadProcessFile}
+          saveFeedback={saveFeedback}
+          savedFilename={saveSession.filename}
           leftSidebarOpen={leftSidebarOpen}
           onToggleLeftSidebar={handleToggleLeftSidebar}
           rightSidebarOpen={rightSidebarOpen}
@@ -1793,9 +1966,11 @@ export default function App() {
           onSelectPreset={handleSelectPreset}
           onImportFlow={(imported) => {
             handleImportJson(imported);
+            setSaveSession({ omitGds: false });
             setIsPlaying(false);
             setShowPresets(false);
           }}
+          onLoadFilePreview={handleLoadProcessFile}
           onClose={() => setShowPresets(false)}
         />
       )}
@@ -2031,8 +2206,33 @@ export default function App() {
 
       {showExportProcess && (
         <ExportProcessModal
-          flow={flow}
+          flow={flowWithZScaling}
+          initialOmitGds={saveSession.omitGds}
+          initialFilename={saveSession.filename}
+          onSaveComplete={(meta) => {
+            setSaveSession({
+              filename: meta.filename,
+              omitGds: meta.omitGds,
+              fileHandle: meta.fileHandle,
+            });
+            triggerSaveFeedback('Saved');
+          }}
           onClose={() => setShowExportProcess(false)}
+        />
+      )}
+
+      {loadProcessModal.open && (
+        <LoadProcessModal
+          previewFlow={loadProcessModal.flow}
+          sourceFilename={loadProcessModal.filename}
+          fileSizeBytes={loadProcessModal.fileSizeBytes}
+          loadError={loadProcessModal.error}
+          thicknessUnit={thicknessUnit}
+          renderMode={canvasRenderMode}
+          showOutlines={canvasShowOutlines}
+          onSelectFile={handleLoadProcessFile}
+          onConfirmLoad={handleConfirmLoadProcess}
+          onClose={() => setLoadProcessModal({ open: false, flow: null })}
         />
       )}
 

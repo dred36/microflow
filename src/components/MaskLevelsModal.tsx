@@ -93,7 +93,13 @@ interface MaskLevelsModalProps {
   piecewiseMode?: PiecewiseZMode;
   autoCompression?: number;
   customZConfig?: CustomZZonesConfig;
-  sharedYBounds?: { minY: number; maxY: number };
+  sharedYBounds?: {
+    minY: number;
+    maxY: number;
+    minX?: number;
+    maxX?: number;
+    zLandmarks?: number[];
+  };
   lockSharedYScale?: boolean;
   renderMode?: 'hatch' | 'solid';
   showOutlines?: boolean;
@@ -4328,8 +4334,16 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                       const effectiveMaxY = useSharedYScale
                         ? Math.max(fMaxY, sharedYBounds!.maxY, 2500)
                         : fMaxY;
+                      const effectiveMinX =
+                        useSharedYScale && sharedYBounds?.minX !== undefined
+                          ? Math.min(fMinX, sharedYBounds.minX)
+                          : fMinX;
+                      const effectiveMaxX =
+                        useSharedYScale && sharedYBounds?.maxX !== undefined
+                          ? Math.max(fMaxX, sharedYBounds.maxX)
+                          : fMaxX;
 
-                      const fSpanX = Math.max(100, fMaxX - fMinX);
+                      const fSpanX = Math.max(100, effectiveMaxX - effectiveMinX);
                       const fSpanY = Math.max(300, effectiveMaxY - effectiveMinY);
                       const rawSx = availW / fSpanX;
                       const rawSy = zAspect1to1
@@ -4339,7 +4353,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                       const fitFactor = rawWaferH > availH ? availH / rawWaferH : 1;
                       const insetSx = rawSx * fitFactor;
                       const insetSy = rawSy * fitFactor;
-                      const insetOffsetX = (insetVbW - fSpanX * insetSx) / 2 - fMinX * insetSx;
+                      const insetOffsetX = (insetVbW - fSpanX * insetSx) / 2 - effectiveMinX * insetSx;
                       const insetCenterY = insetVbH / 2 + (fSpanY * insetSy) / 2;
 
                       const insetZTransform = computePiecewiseZTransform({
@@ -4350,6 +4364,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                         waferWidth,
                         autoCompression,
                         customConfig: customZConfig,
+                        sharedLandmarks: useSharedYScale ? sharedYBounds?.zLandmarks : undefined,
                       });
 
                       const toInset = (x: number, y: number) => ({

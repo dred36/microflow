@@ -17,7 +17,7 @@ import {
   LithographyConfig,
 } from '../types/microfab';
 import { doesSegmentMatchReleaseSide } from '../lib/simulationEngine';
-import { SvgPatterns } from './SvgPatterns';
+import { SvgPatterns, restoreVectorPatternsInSvg } from './SvgPatterns';
 import { getMaterialById } from '../lib/materials';
 import { ThicknessUnit, formatThickness } from '../lib/units';
 import {
@@ -49,6 +49,7 @@ import {
   Minimize,
   Search,
   Layers,
+  Eye,
   EyeOff,
   PictureInPicture2,
   ArrowUpRight,
@@ -119,12 +120,13 @@ interface WaferLayersGroupProps {
   renderMode: 'hatch' | 'solid';
   showOutlines: boolean;
   pickReleaseMode: boolean;
+  isInteracting: boolean;
   onHoverPolygon: (poly: RenderedPolygon | null, clientX?: number, clientY?: number) => void;
 }
 
 const WaferLayersGroup = memo<WaferLayersGroupProps>(
-  ({ items, renderMode, showOutlines, pickReleaseMode, onHoverPolygon }) => (
-    <g id="wafer-layers">
+  ({ items, renderMode, showOutlines, pickReleaseMode, isInteracting, onHoverPolygon }) => (
+    <g id="wafer-layers" pointerEvents={isInteracting ? 'none' : 'auto'}>
       {items.map(({ poly, mat, pathStr }) => {
         const fillRef =
           renderMode === 'hatch'
@@ -185,7 +187,13 @@ const GhostLayersGroup = memo<GhostLayersGroupProps>(
 interface CrossSectionCanvasProps {
   mesh: CrossSectionMesh;
   polygons: RenderedPolygon[];
-  sharedYBounds?: { minY: number; maxY: number };
+  sharedYBounds?: {
+    minY: number;
+    maxY: number;
+    minX?: number;
+    maxX?: number;
+    zLandmarks?: number[];
+  };
   lockSharedYScale?: boolean;
   onToggleLockSharedYScale?: () => void;
   zScale?: number;
@@ -338,6 +346,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+  const scaleBarSvgRef = useRef<SVGSVGElement>(null);
 
   // Dynamic container sizing via ResizeObserver for perfect full-screen and small-window scaling
   const [containerSize, setContainerSize] = useState<{ width: number; height: number }>({
@@ -367,10 +376,40 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   }, []);
 
   // Pan and Zoom state
+  const PAN_BLEED_PX = 256;
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState<boolean>(false);
-  const [panStart, setPanStart] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isZooming, setIsZooming] = useState<boolean>(false);
+  const latestPanRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  latestPanRef.current = pan;
+  const latestZoomRef = useRef<number>(1);
+  latestZoomRef.current = zoom;
+  const panDragRef = useRef<{
+    active: boolean;
+    startClientX: number;
+    startClientY: number;
+    basePanX: number;
+    basePanY: number;
+    committedDx: number;
+    committedDy: number;
+    latestDx: number;
+    latestDy: number;
+    didLock: boolean;
+  } | null>(null);
+  const panRafRef = useRef<number | null>(null);
+  const zoomGestureRef = useRef<{
+    baseZoom: number;
+    basePanX: number;
+    basePanY: number;
+    targetZoom: number;
+    targetPanX: number;
+    targetPanY: number;
+    didLock: boolean;
+  } | null>(null);
+  const wheelRafRef = useRef<number | null>(null);
+  const wheelSettleTimerRef = useRef<number | null>(null);
+  const pinchRafRef = useRef<number | null>(null);
 
   // Multi-touch pinch-to-zoom state
   const activePointersRef = useRef<Map<number, { clientX: number; clientY: number }>>(new Map());
@@ -379,6 +418,12 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     initialZoom: number;
     anchorWorldSvgX: number;
     anchorWorldSvgY: number;
+    baseZoom: number;
+    basePanX: number;
+    basePanY: number;
+    targetZoom: number;
+    targetPanX: number;
+    targetPanY: number;
   } | null>(null);
 
   // Region zoom (Magnifying glass) state
@@ -442,6 +487,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   const piecewiseMenuRef = useRef<HTMLDivElement>(null);
   const [selectedCustomZoneIdx, setSelectedCustomZoneIdx] = useState<number | null>(null);
   const [hoveredCustomZoneIdx, setHoveredCustomZoneIdx] = useState<number | null>(null);
+  const [customZEditing, setCustomZEditing] = useState<boolean>(false);
   const [customZTool, setCustomZTool] = useState<CustomZCanvasTool>('none');
   const [draggingBreakpointIdx, setDraggingBreakpointIdx] = useState<number | null>(null);
   const [hoveredBreakpointIdx, setHoveredBreakpointIdx] = useState<number | null>(null);
@@ -492,8 +538,56 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
         window.cancelAnimationFrame(pointerMoveRafRef.current);
         pointerMoveRafRef.current = null;
       }
+      if (panRafRef.current !== null) {
+        window.cancelAnimationFrame(panRafRef.current);
+        panRafRef.current = null;
+      }
+      if (wheelRafRef.current !== null) {
+        window.cancelAnimationFrame(wheelRafRef.current);
+        wheelRafRef.current = null;
+      }
+      if (wheelSettleTimerRef.current !== null) {
+        window.clearTimeout(wheelSettleTimerRef.current);
+        wheelSettleTimerRef.current = null;
+      }
+      if (pinchRafRef.current !== null) {
+        window.cancelAnimationFrame(pinchRafRef.current);
+        pinchRafRef.current = null;
+      }
     };
   }, []);
+
+  // Atomically sync or clear temporary GPU transform on React pan/zoom commits
+  useLayoutEffect(() => {
+    const svgEl = svgRef.current;
+    if (!svgEl) return;
+    if (isPanning) return;
+    const zg = zoomGestureRef.current;
+    if (zg) {
+      const relScale = zg.targetZoom / zoom;
+      const tx = zg.targetPanX - relScale * pan.x;
+      const ty = zg.targetPanY - relScale * pan.y;
+      zg.baseZoom = zoom;
+      zg.basePanX = pan.x;
+      zg.basePanY = pan.y;
+      svgEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${relScale})`;
+      return;
+    }
+    const ps = pinchStateRef.current;
+    if (ps) {
+      const relScale = ps.targetZoom / zoom;
+      const tx = ps.targetPanX - relScale * pan.x;
+      const ty = ps.targetPanY - relScale * pan.y;
+      ps.baseZoom = zoom;
+      ps.basePanX = pan.x;
+      ps.basePanY = pan.y;
+      svgEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${relScale})`;
+      return;
+    }
+    if (svgEl.style.transform) {
+      svgEl.style.transform = '';
+    }
+  }, [isPanning, isZooming, pan.x, pan.y, zoom]);
 
   // Display toggles
   const [showOutlines, setShowOutlines] = useState<boolean>(
@@ -557,6 +651,14 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   } | null>(null);
   const [stackProbes, setStackProbes] = useState<StackProbePoint[]>([]);
   const [draggingProbeId, setDraggingProbeId] = useState<string | null>(null);
+  const [stackProbeVisibility, setStackProbeVisibility] = useState<'all' | 'lines-only' | 'hidden'>('all');
+  const showStackProbeLines = stackProbeVisibility !== 'hidden';
+  const showStackProbeHud = stackProbeVisibility === 'all';
+  const cycleStackProbeVisibility = useCallback(() => {
+    setStackProbeVisibility((prev) =>
+      prev === 'all' ? 'lines-only' : prev === 'lines-only' ? 'hidden' : 'all'
+    );
+  }, []);
   const [showStackLabelHoverInfo, setShowStackLabelHoverInfo] = useState<boolean>(true);
   const [hoveredStackProbeId, setHoveredStackProbeId] = useState<string | null>(null);
   const [manualProbeXUm, setManualProbeXUm] = useState<string>('');
@@ -681,6 +783,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     ? Math.max(boundMaxY, sharedYBounds!.maxY, 2500)
     : boundMaxY;
   const actualSpan = Math.max(300, rawMaxY - rawMinY);
+  const sharedAutoLandmarks = useSharedYScale ? sharedYBounds?.zLandmarks : undefined;
 
   // Piecewise Z-axis transform & auto-detection preview
   const zTransform = useMemo(
@@ -693,8 +796,18 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
         waferWidth,
         autoCompression,
         customConfig: customZConfig,
+        sharedLandmarks: sharedAutoLandmarks,
       }),
-    [piecewiseMode, polygons, rawMinY, rawMaxY, waferWidth, autoCompression, customZConfig]
+    [
+      piecewiseMode,
+      polygons,
+      rawMinY,
+      rawMaxY,
+      waferWidth,
+      autoCompression,
+      customZConfig,
+      sharedAutoLandmarks,
+    ]
   );
 
   const autoPreviewTransform = useMemo(
@@ -708,8 +821,18 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
             rawMaxY,
             waferWidth,
             autoCompression,
+            sharedLandmarks: sharedAutoLandmarks,
           }),
-    [piecewiseMode, zTransform, polygons, rawMinY, rawMaxY, waferWidth, autoCompression]
+    [
+      piecewiseMode,
+      zTransform,
+      polygons,
+      rawMinY,
+      rawMaxY,
+      waferWidth,
+      autoCompression,
+      sharedAutoLandmarks,
+    ]
   );
 
   // Subdivide polygon edges at interior Z-breakpoints so diagonal sidewalls remain C^0 exact
@@ -1190,8 +1313,42 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     materials,
   ]);
 
+  // Flush any in-flight GPU wheel-zoom preview before committing programmatic viewport changes
+  const flushPendingZoomGesture = useCallback(() => {
+    if (wheelRafRef.current !== null) {
+      window.cancelAnimationFrame(wheelRafRef.current);
+      wheelRafRef.current = null;
+    }
+    if (wheelSettleTimerRef.current !== null) {
+      window.clearTimeout(wheelSettleTimerRef.current);
+      wheelSettleTimerRef.current = null;
+    }
+    const zg = zoomGestureRef.current;
+    zoomGestureRef.current = null;
+    if (zg) {
+      latestZoomRef.current = zg.targetZoom;
+      latestPanRef.current = { x: zg.targetPanX, y: zg.targetPanY };
+      setZoom(zg.targetZoom);
+      setPan({ x: zg.targetPanX, y: zg.targetPanY });
+      setIsZooming(false);
+      return { zoom: zg.targetZoom, panX: zg.targetPanX, panY: zg.targetPanY };
+    }
+    setIsZooming(false);
+    return null;
+  }, []);
+
   // Intelligent Fit to Screen: centers the entire wafer bounding box into the viewport with 100% visibility
   const fitToScreen = useCallback(() => {
+    if (wheelRafRef.current !== null) {
+      window.cancelAnimationFrame(wheelRafRef.current);
+      wheelRafRef.current = null;
+    }
+    if (wheelSettleTimerRef.current !== null) {
+      window.clearTimeout(wheelSettleTimerRef.current);
+      wheelSettleTimerRef.current = null;
+    }
+    zoomGestureRef.current = null;
+    setIsZooming(false);
     setLockedMetrics(null);
 
     const actualBaseScaleY = (contentHeight * 0.62) / (actualSpan * 2.0);
@@ -1206,8 +1363,17 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       y: (svgHeight - bottomPadding) - (y - rawMinY) * actualScaleY,
     });
 
-    const pBL = project(boundMinX, zTransform.mapY(rawMinY));
-    const pTR = project(boundMaxX, zTransform.mapY(rawMaxY));
+    const fitMinX =
+      useSharedYScale && sharedYBounds?.minX !== undefined
+        ? Math.min(boundMinX, sharedYBounds.minX)
+        : boundMinX;
+    const fitMaxX =
+      useSharedYScale && sharedYBounds?.maxX !== undefined
+        ? Math.max(boundMaxX, sharedYBounds.maxX)
+        : boundMaxX;
+
+    const pBL = project(fitMinX, zTransform.mapY(rawMinY));
+    const pTR = project(fitMaxX, zTransform.mapY(rawMaxY));
 
     const waferScreenW = Math.max(20, Math.abs(pTR.x - pBL.x));
     const waferScreenH = Math.max(20, Math.abs(pBL.y - pTR.y));
@@ -1236,6 +1402,9 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   }, [
     boundMinX,
     boundMaxX,
+    useSharedYScale,
+    sharedYBounds?.minX,
+    sharedYBounds?.maxX,
     rawMinY,
     rawMaxY,
     actualSpan,
@@ -1257,6 +1426,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     setLockedMetrics(null);
     setStackProbes([]);
     setHoveredStackProbeId(null);
+    setStackProbeVisibility('all');
     if (customZConfigProp === undefined) {
       setInternalCustomZConfig({ breakpointsNm: [], zoneGains: [1] });
     }
@@ -1266,10 +1436,13 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   }, [flowId, customZConfigProp, piecewiseModeProp]);
 
   useEffect(() => {
-    if (!showStackLabelHoverInfo || draggingProbeId) {
+    if (!showStackProbeLines || !showStackLabelHoverInfo || draggingProbeId) {
       setHoveredStackProbeId(null);
     }
-  }, [showStackLabelHoverInfo, draggingProbeId]);
+    if (!showStackProbeLines) {
+      setDraggingProbeId(null);
+    }
+  }, [showStackProbeLines, showStackLabelHoverInfo, draggingProbeId]);
 
   useEffect(() => {
     if (hoveredStackProbeId && !stackProbes.some((p) => p.id === hoveredStackProbeId)) {
@@ -1328,15 +1501,19 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     return () => window.removeEventListener('pointerdown', handleOutside);
   }, [showPiecewisePopover]);
 
-  // Reset custom-zone canvas tools when leaving Custom Z mode and clamp selected zone index
+  // Reset custom-zone canvas tools when leaving Custom Z mode or disabling editing
   useEffect(() => {
     if (piecewiseMode !== 'custom') {
+      setCustomZEditing(false);
+    }
+    if (piecewiseMode !== 'custom' || !customZEditing) {
       setCustomZTool('none');
       setSelectedCustomZoneIdx(null);
+      setHoveredCustomZoneIdx(null);
       setDraggingBreakpointIdx(null);
       setHoveredBreakpointIdx(null);
     }
-  }, [piecewiseMode]);
+  }, [piecewiseMode, customZEditing]);
 
   useEffect(() => {
     if (selectedCustomZoneIdx !== null && selectedCustomZoneIdx >= zTransform.bands.length) {
@@ -1527,17 +1704,21 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   // Uniform zoom around a pivot in SVG coordinates (never distorts geometry aspect ratio)
   const zoomAroundPoint = useCallback(
     (targetZoom: number, pivotSvgX: number, pivotSvgY: number) => {
+      const flushed = flushPendingZoomGesture();
+      const baseZoom = flushed ? flushed.zoom : latestZoomRef.current;
+      const basePanX = flushed ? flushed.panX : latestPanRef.current.x;
+      const basePanY = flushed ? flushed.panY : latestPanRef.current.y;
       lockViewport();
       const clampedZoom = Math.max(0.12, Math.min(25.0, targetZoom));
-      const ux = (pivotSvgX - pan.x) / zoom;
-      const uy = (pivotSvgY - pan.y) / zoom;
+      const ux = (pivotSvgX - basePanX) / baseZoom;
+      const uy = (pivotSvgY - basePanY) / baseZoom;
       setZoom(clampedZoom);
       setPan({
         x: pivotSvgX - ux * clampedZoom,
         y: pivotSvgY - uy * clampedZoom,
       });
     },
-    [pan.x, pan.y, zoom, lockViewport]
+    [flushPendingZoomGesture, lockViewport]
   );
 
   // Commit selected region zoom uniformly so selection aspect ratio never stretches geometry
@@ -1639,6 +1820,8 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
           setCustomZTool('none');
         } else if (selectedCustomZoneIdx !== null) {
           setSelectedCustomZoneIdx(null);
+        } else if (customZEditing) {
+          setCustomZEditing(false);
         } else if (isCssFullscreen) {
           setIsCssFullscreen(false);
         }
@@ -1658,6 +1841,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     stackProbeMode,
     customZTool,
     selectedCustomZoneIdx,
+    customZEditing,
     isCssFullscreen,
   ]);
 
@@ -2253,6 +2437,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   const handleSampleThreeLocations = useCallback(() => {
     const stamp = Date.now();
     const fracs = [0.15, 0.5, 0.85];
+    setStackProbeVisibility((v) => (v === 'hidden' ? 'all' : v));
     setStackProbes(
       fracs.map((f, i) => ({
         id: `probe_${stamp}_${i}`,
@@ -2265,6 +2450,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     const parsedUm = parseFloat(manualProbeXUm);
     if (!Number.isFinite(parsedUm)) return;
     const xNm = Math.max(0, Math.min(waferWidth, Math.round(parsedUm * 1000)));
+    setStackProbeVisibility((v) => (v === 'hidden' ? 'all' : v));
     setStackProbes((prev) => [
       ...prev,
       { id: `probe_${Date.now()}_${prev.length}`, xNm },
@@ -2345,6 +2531,11 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
 
+    const flushedZoom = flushPendingZoomGesture();
+    const curZoom = flushedZoom ? flushedZoom.zoom : latestZoomRef.current;
+    const curPanX = flushedZoom ? flushedZoom.panX : latestPanRef.current.x;
+    const curPanY = flushedZoom ? flushedZoom.panY : latestPanRef.current.y;
+
     activePointersRef.current.set(e.pointerId, {
       clientX: e.clientX,
       clientY: e.clientY,
@@ -2356,18 +2547,47 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       const dist = Math.hypot(pts[1].clientX - pts[0].clientX, pts[1].clientY - pts[0].clientY);
       const midClientX = (pts[0].clientX + pts[1].clientX) * 0.5;
       const midClientY = (pts[0].clientY + pts[1].clientY) * 0.5;
-      const midSvg = clientToSvg(midClientX, midClientY);
+      const containerRect = containerRef.current?.getBoundingClientRect();
+      const midX = containerRect ? midClientX - containerRect.left : svgWidth / 2;
+      const midY = containerRect ? midClientY - containerRect.top : svgHeight / 2;
+
+      if (panRafRef.current !== null) {
+        window.cancelAnimationFrame(panRafRef.current);
+        panRafRef.current = null;
+      }
+      let effectivePanX = curPanX;
+      let effectivePanY = curPanY;
+      const activeDrag = panDragRef.current;
+      panDragRef.current = null;
+      if (activeDrag && activeDrag.active) {
+        effectivePanX = activeDrag.basePanX + activeDrag.latestDx;
+        effectivePanY = activeDrag.basePanY + activeDrag.latestDy;
+        if (activeDrag.latestDx !== 0 || activeDrag.latestDy !== 0) {
+          setPan({ x: effectivePanX, y: effectivePanY });
+        }
+      }
 
       setIsPanning(false);
       setZoomSelection(null);
+      hoveredPolygonRef.current = null;
+      hoveredGhostPolygonRef.current = null;
+      setHoveredPolygon(null);
+      setHoveredGhostPolygon(null);
 
-      if (midSvg) {
+      if (containerRect) {
         lockViewport();
+        setIsZooming(true);
         pinchStateRef.current = {
           initialDistance: Math.max(10, dist),
-          initialZoom: zoom,
-          anchorWorldSvgX: (midSvg.x - pan.x) / zoom,
-          anchorWorldSvgY: (midSvg.y - pan.y) / zoom,
+          initialZoom: curZoom,
+          anchorWorldSvgX: (midX - effectivePanX) / curZoom,
+          anchorWorldSvgY: (midY - effectivePanY) / curZoom,
+          baseZoom: curZoom,
+          basePanX: effectivePanX,
+          basePanY: effectivePanY,
+          targetZoom: curZoom,
+          targetPanX: effectivePanX,
+          targetPanY: effectivePanY,
         };
       }
       try {
@@ -2446,9 +2666,9 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       const clickX = (svgP.x - pan.x) / zoom;
       const clickY = (svgP.y - pan.y) / zoom;
       const hitThreshold = 10 / Math.max(0.12, zoom);
-      const hitProbe = stackProbes.find(
-        (p) => Math.abs(toScreen(p.xNm, 0).x - clickX) <= hitThreshold
-      );
+      const hitProbe = showStackProbeLines
+        ? stackProbes.find((p) => Math.abs(toScreen(p.xNm, 0).x - clickX) <= hitThreshold)
+        : undefined;
       if (hitProbe) {
         setDraggingProbeId(hitProbe.id);
         return;
@@ -2456,12 +2676,13 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       const worldPt = toWorld(clickX, clickY);
       const xNm = Math.max(0, Math.min(waferWidth, Math.round(worldPt.x)));
       const newId = `probe_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      setStackProbeVisibility((v) => (v === 'hidden' ? 'all' : v));
       setStackProbes((prev) => [...prev, { id: newId, xNm }]);
       setDraggingProbeId(newId);
       return;
     }
 
-    if (piecewiseMode === 'custom' && svgP) {
+    if (piecewiseMode === 'custom' && customZEditing && svgP) {
       const clickX = (svgP.x - pan.x) / zoom;
       const clickY = (svgP.y - pan.y) / zoom;
 
@@ -2514,16 +2735,35 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     } catch {
       // ignore
     }
+    if (panRafRef.current !== null) {
+      window.cancelAnimationFrame(panRafRef.current);
+      panRafRef.current = null;
+    }
+    panDragRef.current = {
+      active: true,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      basePanX: curPanX,
+      basePanY: curPanY,
+      committedDx: 0,
+      committedDy: 0,
+      latestDx: 0,
+      latestDy: 0,
+      didLock: false,
+    };
+    hoveredPolygonRef.current = null;
+    hoveredGhostPolygonRef.current = null;
+    setHoveredPolygon(null);
+    setHoveredGhostPolygon(null);
     setIsPanning(true);
-    setPanStart({ x: e.clientX - pan.x, y: e.clientY - pan.y });
   };
 
   const syncHoverPointerAtClient = useCallback(
     (clientX: number, clientY: number) => {
       latestPointerClientRef.current = { clientX, clientY };
-      const svgEl = svgRef.current;
-      if (svgEl) {
-        const rect = svgEl.getBoundingClientRect();
+      const containerEl = containerRef.current;
+      if (containerEl) {
+        const rect = containerEl.getBoundingClientRect();
         setMousePos({ x: clientX - rect.left, y: clientY - rect.top });
       }
       const svgP = clientToSvg(clientX, clientY);
@@ -2577,9 +2817,10 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
 
     const hasHoveredLayer =
       hoveredPolygonRef.current !== null || hoveredGhostPolygonRef.current !== null;
+    const isCustomEditActive = piecewiseMode === 'custom' && customZEditing;
     const needsSvgHover =
       measureMode ||
-      (piecewiseMode === 'custom' &&
+      (isCustomEditActive &&
         (customZTool === 'insert-break' ||
           customZTool === 'select-zone' ||
           (!isPanning &&
@@ -2595,8 +2836,11 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     }
 
     if (hasHoveredLayer) {
-      const rect = svgEl.getBoundingClientRect();
-      setMousePos({ x: ptr.clientX - rect.left, y: ptr.clientY - rect.top });
+      const containerEl = containerRef.current;
+      if (containerEl) {
+        const rect = containerEl.getBoundingClientRect();
+        setMousePos({ x: ptr.clientX - rect.left, y: ptr.clientY - rect.top });
+      }
     }
 
     const svgP = clientToSvg(ptr.clientX, ptr.clientY);
@@ -2608,7 +2852,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       setHoverSvgPos({ x: unscaledX, y: unscaledY });
     }
 
-    const worldPt = needsWorldHover || (piecewiseMode === 'custom' && customZTool === 'select-zone')
+    const worldPt = needsWorldHover || (isCustomEditActive && customZTool === 'select-zone')
       ? toWorld(unscaledX, unscaledY)
       : null;
 
@@ -2616,7 +2860,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       setHoverWorldPos(worldPt);
     }
 
-    if (piecewiseMode === 'custom' && !isPanning && draggingBreakpointIdx === null) {
+    if (isCustomEditActive && !isPanning && draggingBreakpointIdx === null) {
       if (
         customZTool !== 'insert-break' &&
         zTransform.breakpoints.length > 0 &&
@@ -2660,20 +2904,45 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       const dist = Math.hypot(pts[1].clientX - pts[0].clientX, pts[1].clientY - pts[0].clientY);
       const midClientX = (pts[0].clientX + pts[1].clientX) * 0.5;
       const midClientY = (pts[0].clientY + pts[1].clientY) * 0.5;
-      const midSvg = clientToSvg(midClientX, midClientY);
+      const containerRect = containerRef.current?.getBoundingClientRect();
 
-      if (midSvg) {
-        const scale = dist / pinchStateRef.current.initialDistance;
-        const nextZoom = Math.max(
-          0.12,
-          Math.min(25.0, pinchStateRef.current.initialZoom * scale)
-        );
-        lockViewport();
-        setZoom(nextZoom);
-        setPan({
-          x: midSvg.x - pinchStateRef.current.anchorWorldSvgX * nextZoom,
-          y: midSvg.y - pinchStateRef.current.anchorWorldSvgY * nextZoom,
-        });
+      if (containerRect) {
+        const ps = pinchStateRef.current;
+        const midX = midClientX - containerRect.left;
+        const midY = midClientY - containerRect.top;
+        const scale = dist / ps.initialDistance;
+        const nextZoom = Math.max(0.12, Math.min(25.0, ps.initialZoom * scale));
+        ps.targetZoom = nextZoom;
+        ps.targetPanX = midX - ps.anchorWorldSvgX * nextZoom;
+        ps.targetPanY = midY - ps.anchorWorldSvgY * nextZoom;
+
+        if (pinchRafRef.current === null) {
+          pinchRafRef.current = window.requestAnimationFrame(() => {
+            pinchRafRef.current = null;
+            const cur = pinchStateRef.current;
+            const svgEl = svgRef.current;
+            if (!cur || !svgEl) return;
+
+            const relScale = cur.targetZoom / cur.baseZoom;
+            const tx = cur.targetPanX - relScale * cur.basePanX;
+            const ty = cur.targetPanY - relScale * cur.basePanY;
+            const fitsInBleed =
+              tx - relScale * PAN_BLEED_PX <= 2 &&
+              tx + relScale * (svgWidth + PAN_BLEED_PX) >= svgWidth - 2 &&
+              ty - relScale * PAN_BLEED_PX <= 2 &&
+              ty + relScale * (svgHeight + PAN_BLEED_PX) >= svgHeight - 2;
+
+            if (relScale > 1.75 || !fitsInBleed) {
+              cur.baseZoom = cur.targetZoom;
+              cur.basePanX = cur.targetPanX;
+              cur.basePanY = cur.targetPanY;
+              setZoom(cur.targetZoom);
+              setPan({ x: cur.targetPanX, y: cur.targetPanY });
+            } else {
+              svgEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${relScale})`;
+            }
+          });
+        }
       }
       return;
     }
@@ -2687,16 +2956,42 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       setCtrlKeyDown(e.ctrlKey);
     }
 
-    if (isPanning) {
-      const nextPanX = e.clientX - panStart.x;
-      const nextPanY = e.clientY - panStart.y;
-      if (Math.abs(nextPanX - pan.x) > 2 || Math.abs(nextPanY - pan.y) > 2) {
+    if (panDragRef.current?.active) {
+      const drag = panDragRef.current;
+      const dx = e.clientX - drag.startClientX;
+      const dy = e.clientY - drag.startClientY;
+      drag.latestDx = dx;
+      drag.latestDy = dy;
+
+      if (!drag.didLock && (Math.abs(dx) > 2 || Math.abs(dy) > 2)) {
+        drag.didLock = true;
         lockViewport();
       }
-      setPan({
-        x: nextPanX,
-        y: nextPanY,
-      });
+
+      if (panRafRef.current === null) {
+        panRafRef.current = window.requestAnimationFrame(() => {
+          panRafRef.current = null;
+          const cur = panDragRef.current;
+          const svgEl = svgRef.current;
+          if (!cur || !cur.active || !svgEl) return;
+
+          const relDx = cur.latestDx - cur.committedDx;
+          const relDy = cur.latestDy - cur.committedDy;
+          const maxBleed = PAN_BLEED_PX - 16;
+
+          if (Math.abs(relDx) >= maxBleed || Math.abs(relDy) >= maxBleed) {
+            cur.committedDx = cur.latestDx;
+            cur.committedDy = cur.latestDy;
+            svgEl.style.transform = 'translate3d(0px, 0px, 0)';
+            setPan({
+              x: cur.basePanX + cur.committedDx,
+              y: cur.basePanY + cur.committedDy,
+            });
+          } else {
+            svgEl.style.transform = `translate3d(${relDx}px, ${relDy}px, 0)`;
+          }
+        });
+      }
       return;
     }
 
@@ -2706,7 +3001,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       hasHoveredLayer ||
       measureMode ||
       stackProbeMode ||
-      piecewiseMode === 'custom';
+      (piecewiseMode === 'custom' && customZEditing);
 
     if (needsHoverWork && pointerMoveRafRef.current === null) {
       pointerMoveRafRef.current = window.requestAnimationFrame(() => {
@@ -2723,8 +3018,32 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     } catch {
       // ignore
     }
-    if (activePointersRef.current.size < 2) {
+    if (activePointersRef.current.size < 2 && pinchStateRef.current) {
+      if (pinchRafRef.current !== null) {
+        window.cancelAnimationFrame(pinchRafRef.current);
+        pinchRafRef.current = null;
+      }
+      const ps = pinchStateRef.current;
       pinchStateRef.current = null;
+      setZoom(ps.targetZoom);
+      setPan({ x: ps.targetPanX, y: ps.targetPanY });
+      setIsZooming(false);
+    }
+
+    if (panRafRef.current !== null) {
+      window.cancelAnimationFrame(panRafRef.current);
+      panRafRef.current = null;
+    }
+
+    const drag = panDragRef.current;
+    panDragRef.current = null;
+    if (drag && drag.active && (drag.latestDx !== 0 || drag.latestDy !== 0)) {
+      setPan({
+        x: drag.basePanX + drag.latestDx,
+        y: drag.basePanY + drag.latestDy,
+      });
+    } else if (svgRef.current && svgRef.current.style.transform && !pinchStateRef.current) {
+      svgRef.current.style.transform = '';
     }
 
     const down = pointerDownClientRef.current;
@@ -2734,6 +3053,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       down.pointerId === e.pointerId &&
       Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 4 &&
       piecewiseMode === 'custom' &&
+      customZEditing &&
       customZTool === 'none' &&
       !pickReleaseMode &&
       !regionZoomMode &&
@@ -2764,20 +3084,104 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.15 : 0.88;
-    const svgP = clientToSvg(e.clientX, e.clientY);
-    if (svgP) {
-      zoomAroundPoint(zoom * factor, svgP.x, svgP.y);
-    } else {
-      zoomAroundPoint(zoom * factor, svgWidth / 2, svgHeight / 2);
+    const stepFactor = e.deltaY < 0 ? 1.15 : 0.88;
+    const rect = containerRef.current?.getBoundingClientRect();
+    const pivotX = rect ? e.clientX - rect.left : svgWidth / 2;
+    const pivotY = rect ? e.clientY - rect.top : svgHeight / 2;
+
+    if (!zoomGestureRef.current) {
+      const baseZoom = latestZoomRef.current;
+      const basePan = latestPanRef.current;
+      zoomGestureRef.current = {
+        baseZoom,
+        basePanX: basePan.x,
+        basePanY: basePan.y,
+        targetZoom: baseZoom,
+        targetPanX: basePan.x,
+        targetPanY: basePan.y,
+        didLock: false,
+      };
+      if (hoveredPolygonRef.current || hoveredGhostPolygonRef.current) {
+        hoveredPolygonRef.current = null;
+        hoveredGhostPolygonRef.current = null;
+        setHoveredPolygon(null);
+        setHoveredGhostPolygon(null);
+      }
+      setIsZooming(true);
     }
+
+    const zg = zoomGestureRef.current;
+    const nextZoom = Math.max(0.12, Math.min(25.0, zg.targetZoom * stepFactor));
+    const ux = (pivotX - zg.targetPanX) / zg.targetZoom;
+    const uy = (pivotY - zg.targetPanY) / zg.targetZoom;
+    zg.targetZoom = nextZoom;
+    zg.targetPanX = pivotX - ux * nextZoom;
+    zg.targetPanY = pivotY - uy * nextZoom;
+
+    if (!zg.didLock) {
+      zg.didLock = true;
+      lockViewport();
+    }
+
+    if (wheelRafRef.current === null) {
+      wheelRafRef.current = window.requestAnimationFrame(() => {
+        wheelRafRef.current = null;
+        const cur = zoomGestureRef.current;
+        const svgEl = svgRef.current;
+        if (!cur || !svgEl) return;
+
+        const relScale = cur.targetZoom / cur.baseZoom;
+        const tx = cur.targetPanX - relScale * cur.basePanX;
+        const ty = cur.targetPanY - relScale * cur.basePanY;
+        const fitsInBleed =
+          tx - relScale * PAN_BLEED_PX <= 2 &&
+          tx + relScale * (svgWidth + PAN_BLEED_PX) >= svgWidth - 2 &&
+          ty - relScale * PAN_BLEED_PX <= 2 &&
+          ty + relScale * (svgHeight + PAN_BLEED_PX) >= svgHeight - 2;
+
+        if (relScale > 1.75 || !fitsInBleed) {
+          cur.baseZoom = cur.targetZoom;
+          cur.basePanX = cur.targetPanX;
+          cur.basePanY = cur.targetPanY;
+          latestZoomRef.current = cur.targetZoom;
+          latestPanRef.current = { x: cur.targetPanX, y: cur.targetPanY };
+          setZoom(cur.targetZoom);
+          setPan({ x: cur.targetPanX, y: cur.targetPanY });
+        } else {
+          svgEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${relScale})`;
+        }
+      });
+    }
+
+    if (wheelSettleTimerRef.current !== null) {
+      window.clearTimeout(wheelSettleTimerRef.current);
+    }
+    wheelSettleTimerRef.current = window.setTimeout(() => {
+      wheelSettleTimerRef.current = null;
+      flushPendingZoomGesture();
+    }, 120);
+  };
+
+  const createExportSvgClone = (): SVGSVGElement | null => {
+    const svgEl = svgRef.current || containerRef.current?.querySelector('svg');
+    if (!svgEl) return null;
+    const clone = svgEl.cloneNode(true) as SVGSVGElement;
+    clone.removeAttribute('style');
+    clone.setAttribute('viewBox', `0 0 ${svgWidth} ${svgHeight}`);
+    clone.setAttribute('width', String(svgWidth));
+    clone.setAttribute('height', String(svgHeight));
+    restoreVectorPatternsInSvg(clone, materials);
+    const scaleBarGroup = scaleBarSvgRef.current?.querySelector('g');
+    if (scaleBarGroup) {
+      clone.appendChild(scaleBarGroup.cloneNode(true));
+    }
+    return clone;
   };
 
   // Download high-res SVG of active canvas
   const handleExportSingleSvg = () => {
-    const svgEl = svgRef.current || containerRef.current?.querySelector('svg');
-    if (!svgEl) return;
-    const clone = svgEl.cloneNode(true) as SVGSVGElement;
+    const clone = createExportSvgClone();
+    if (!clone) return;
     const bgRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
     bgRect.setAttribute('width', '100%');
     bgRect.setAttribute('height', '100%');
@@ -2796,9 +3200,9 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
 
   // Copy active cross-section canvas image (PNG with SVG fallback) to clipboard
   const handleCopyCanvasToClipboard = () => {
-    const svgEl = svgRef.current || containerRef.current?.querySelector('svg');
-    if (!svgEl) return;
-    copySvgElementToClipboard(svgEl as SVGSVGElement, svgWidth, svgHeight, canvasBgColor)
+    const clone = createExportSvgClone();
+    if (!clone) return;
+    copySvgElementToClipboard(clone, svgWidth, svgHeight, canvasBgColor)
       .then((kind) => {
         setCanvasCopied(kind);
         if (canvasCopyTimerRef.current !== null) {
@@ -2817,14 +3221,15 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   return (
     <div
       ref={cardRef}
+      data-canvas-card="true"
       className={
         isCssFullscreen
           ? 'fixed inset-0 z-[70] w-screen h-dvh flex flex-col bg-slate-950 overflow-hidden select-none'
           : 'relative flex flex-col h-full bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden shadow-2xl select-none'
       }
     >
-      {/* Top CAD Control Bar - Pinned top-left stepper, wrapping title & compact controls */}
-      <div className="relative z-30 flex items-start gap-1.5 px-2 py-1 bg-slate-900 border-b border-slate-800 text-xs min-w-0">
+      {/* Top CAD Control Bar - Fixed single-row height across all steps so Lock Y scale never shifts */}
+      <div className="relative z-30 flex items-center gap-1.5 px-2 h-8 shrink-0 bg-slate-900 border-b border-slate-800 text-xs min-w-0">
         {/* Pinned Top-Left: Status & Fixed-Width Step Stepper (never shifts position) */}
         <div
           className={`${
@@ -2865,47 +3270,52 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
           )}
         </div>
 
-        {/* Right Region: Step Title (truncates smoothly) + Compact Grouped Viewport Controls */}
-        <div className="flex flex-wrap items-center justify-end gap-1 flex-1 min-w-0">
-          <div
-            className={`${
-              isCssFullscreen ? 'flex' : 'hidden lg:flex'
-            } items-center gap-1.5 min-w-0 flex-1 h-6 overflow-hidden`}
-          >
-            {activeStepTitle && (
-              <span
-                className={`font-medium truncate text-[11px] ${
-                  activeStepDisabled
-                    ? 'text-slate-400 line-through'
-                    : 'text-sky-400'
-                }`}
-              >
-                {activeStepTitle}
-              </span>
-            )}
-            {activeStepDisabled && (
-              <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 font-mono text-[9px] font-semibold shrink-0">
-                Disabled
-              </span>
-            )}
-            {title && (
-              <span className="font-semibold text-slate-400 truncate text-[10px] hidden xl:inline max-w-[140px]">
-                · {title}
-              </span>
-            )}
-            {activeStepSide === 'back' && (
-              <span className="px-1 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono text-[9px] font-semibold shrink-0">
-                -Z
-              </span>
-            )}
-            {activeStepSide === 'both' && (
-              <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono text-[9px] font-semibold shrink-0">
-                ±Z
-              </span>
-            )}
-          </div>
+        {/* Step Title & Badges (truncates smoothly, single line) */}
+        <div
+          className={`${
+            isCssFullscreen ? 'flex' : 'hidden lg:flex'
+          } items-center gap-1.5 min-w-[48px] flex-1 h-6 overflow-hidden`}
+        >
+          {activeStepTitle && (
+            <span
+              className={`font-medium truncate text-[11px] ${
+                activeStepDisabled
+                  ? 'text-slate-400 line-through'
+                  : 'text-sky-400'
+              }`}
+            >
+              {activeStepTitle}
+            </span>
+          )}
+          {activeStepDisabled && (
+            <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 font-mono text-[9px] font-semibold shrink-0">
+              Disabled
+            </span>
+          )}
+          {title && (
+            <span className="font-semibold text-slate-400 truncate text-[10px] hidden xl:inline max-w-[140px]">
+              · {title}
+            </span>
+          )}
+          {activeStepSide === 'back' && (
+            <span className="px-1 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono text-[9px] font-semibold shrink-0">
+              -Z
+            </span>
+          )}
+          {activeStepSide === 'both' && (
+            <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono text-[9px] font-semibold shrink-0">
+              ±Z
+            </span>
+          )}
+        </div>
 
-          {/* Scale Group: Z-Scale, Lock Y, Piecewise Z-Map */}
+        {/* Right Region: Pinned Z-Scale Group + Single-Row Scrollable Tool Strip */}
+        <div
+          className={`flex items-center justify-end gap-1 min-w-0 ${
+            isCssFullscreen ? 'flex-initial shrink' : 'flex-1 lg:flex-initial shrink'
+          }`}
+        >
+          {/* Scale Group: Z-Scale, Lock Y, Piecewise Z-Map (kept outside overflow-x-auto so popover never clips) */}
           <div className="inline-flex items-center h-6 rounded-md border border-slate-700 bg-slate-800 divide-x divide-slate-700/80 shrink-0">
             <div
               className="flex items-center gap-0.5 px-1 h-full text-slate-300"
@@ -3045,378 +3455,433 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                   onHoverZone={setHoveredCustomZoneIdx}
                   canvasToolMode={customZTool}
                   onChangeCanvasToolMode={activateCustomZTool}
+                  isCustomEditing={customZEditing}
+                  onToggleCustomEditing={() => setCustomZEditing((v) => !v)}
                 />
               )}
             </div>
           </div>
 
-          {/* Display Layers Group: Hatch, Outline, Axes, Mask, Align, Legend, Notes, Inset */}
-          <div className="inline-flex items-center h-6 rounded-md border border-slate-700 bg-slate-800 divide-x divide-slate-700/80 overflow-hidden shrink-0">
-            {/* Hatch vs Solid toggle */}
-            <button
-              type="button"
-              onClick={() => {
-                const next = renderMode === 'hatch' ? 'solid' : 'hatch';
-                setRenderMode(next);
-                onChangeRenderMode?.(next);
-              }}
-              aria-pressed={renderMode === 'hatch'}
-              className={`flex items-center justify-center px-1.5 h-full transition-colors ${
-                renderMode === 'hatch'
-                  ? 'bg-sky-600/25 text-sky-300'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/60'
-              }`}
-              title={
-                renderMode === 'hatch'
-                  ? 'Cleanroom Hatching: On (click for solid fills)'
-                  : 'Cleanroom Hatching: Off (click for hatch patterns)'
+          <div
+            onWheel={(e) => {
+              if (
+                Math.abs(e.deltaY) > Math.abs(e.deltaX) &&
+                e.currentTarget.scrollWidth > e.currentTarget.clientWidth
+              ) {
+                e.currentTarget.scrollLeft += e.deltaY;
               }
-              aria-label="Toggle Cleanroom Hatching Patterns"
-            >
-              <svg className="w-3 h-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
-                <rect x="1.2" y="1.2" width="9.6" height="9.6" rx="1.2" />
-                <line x1="1.5" y1="6.5" x2="6.5" y2="1.5" />
-                <line x1="1.5" y1="10.5" x2="10.5" y2="1.5" />
-                <line x1="5.5" y1="10.5" x2="10.5" y2="5.5" />
-              </svg>
-            </button>
-
-            {/* Shape Outline Toggle */}
-            <button
-              type="button"
-              onClick={() => {
-                const next = !showOutlines;
-                setShowOutlines(next);
-                onChangeShowOutlines?.(next);
-              }}
-              aria-pressed={showOutlines}
-              className={`flex items-center justify-center px-1.5 h-full transition-colors ${
-                showOutlines
-                  ? 'bg-sky-600/25 text-sky-300'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/60'
-              }`}
-              title={showOutlines ? 'Hide Shape Outlines' : 'Show Shape Outlines'}
-              aria-label="Toggle Shape Outlines"
-            >
-              <Square className="w-3 h-3" />
-            </button>
-
-            {/* Graph Axes, Grid & Labels Toggle */}
-            <button
-              type="button"
-              onClick={() => setShowAxesAndLabels((v) => !v)}
-              aria-pressed={showAxesAndLabels}
-              className={`flex items-center justify-center px-1.5 h-full transition-colors ${
-                showAxesAndLabels
-                  ? 'bg-sky-600/25 text-sky-300'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/60'
-              }`}
-              title={
-                showAxesAndLabels
-                  ? 'Hide Graph Axes, Grid & Labels'
-                  : 'Show Graph Axes, Grid & Labels'
-              }
-              aria-label="Toggle Graph Axes, Grid & Labels"
-            >
-              <Axis3d className="w-3 h-3" />
-            </button>
-
-            {/* Photomask Reticle & UV Projection Overlay Toggle */}
-            {activeStepType === 'lithography' && (
+            }}
+            className="flex flex-nowrap items-center gap-1 min-w-0 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
+            {/* Display Layers Group: Hatch, Outline, Axes, Mask, Align, Legend, Notes, Inset */}
+            <div className="inline-flex items-center h-6 rounded-md border border-slate-700 bg-slate-800 divide-x divide-slate-700/80 overflow-hidden shrink-0">
+              {/* Hatch vs Solid toggle */}
               <button
                 type="button"
-                onClick={() => setShowMaskOverlay((v) => !v)}
-                aria-pressed={showMaskOverlay}
+                onClick={() => {
+                  const next = renderMode === 'hatch' ? 'solid' : 'hatch';
+                  setRenderMode(next);
+                  onChangeRenderMode?.(next);
+                }}
+                aria-pressed={renderMode === 'hatch'}
                 className={`flex items-center justify-center px-1.5 h-full transition-colors ${
-                  showMaskOverlay
+                  renderMode === 'hatch'
                     ? 'bg-sky-600/25 text-sky-300'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/60'
                 }`}
                 title={
-                  showMaskOverlay
-                    ? 'Hide Photomask Reticle & UV Projection Guides'
-                    : 'Show Photomask Reticle & UV Projection Guides'
+                  renderMode === 'hatch'
+                    ? 'Cleanroom Hatching: On (click for solid fills)'
+                    : 'Cleanroom Hatching: Off (click for hatch patterns)'
                 }
-                aria-label="Toggle Photomask Reticle Overlay"
+                aria-label="Toggle Cleanroom Hatching Patterns"
               >
-                <Scan className="w-3 h-3" />
+                <svg className="w-3 h-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+                  <rect x="1.2" y="1.2" width="9.6" height="9.6" rx="1.2" />
+                  <line x1="1.5" y1="6.5" x2="6.5" y2="1.5" />
+                  <line x1="1.5" y1="10.5" x2="10.5" y2="1.5" />
+                  <line x1="5.5" y1="10.5" x2="10.5" y2="5.5" />
+                </svg>
               </button>
-            )}
 
-            {/* Global Alignment Marks Toggle */}
-            {alignmentMarks.length > 0 && (
+              {/* Shape Outline Toggle */}
               <button
                 type="button"
-                onClick={() => setShowAlignmentOverlay((v) => !v)}
-                aria-pressed={showAlignmentOverlay}
+                onClick={() => {
+                  const next = !showOutlines;
+                  setShowOutlines(next);
+                  onChangeShowOutlines?.(next);
+                }}
+                aria-pressed={showOutlines}
                 className={`flex items-center justify-center px-1.5 h-full transition-colors ${
-                  showAlignmentOverlay
-                    ? 'bg-cyan-500/20 text-cyan-300'
+                  showOutlines
+                    ? 'bg-sky-600/25 text-sky-300'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/60'
+                }`}
+                title={showOutlines ? 'Hide Shape Outlines' : 'Show Shape Outlines'}
+                aria-label="Toggle Shape Outlines"
+              >
+                <Square className="w-3 h-3" />
+              </button>
+
+              {/* Graph Axes, Grid & Labels Toggle */}
+              <button
+                type="button"
+                onClick={() => setShowAxesAndLabels((v) => !v)}
+                aria-pressed={showAxesAndLabels}
+                className={`flex items-center justify-center px-1.5 h-full transition-colors ${
+                  showAxesAndLabels
+                    ? 'bg-sky-600/25 text-sky-300'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/60'
                 }`}
                 title={
-                  showAlignmentOverlay
-                    ? 'Hide Substrate Alignment Marks'
-                    : 'Show Substrate Alignment Marks'
+                  showAxesAndLabels
+                    ? 'Hide Graph Axes, Grid & Labels'
+                    : 'Show Graph Axes, Grid & Labels'
                 }
-                aria-label="Toggle Substrate Alignment Marks"
+                aria-label="Toggle Graph Axes, Grid & Labels"
               >
-                <Crosshair className="w-3 h-3" />
+                <Axis3d className="w-3 h-3" />
               </button>
-            )}
 
-            {/* Material Legend Toggle */}
-            <button
-              type="button"
-              onClick={() => setShowLegend((v) => !v)}
-              aria-pressed={showLegend}
-              className={`flex items-center justify-center px-1.5 h-full transition-colors ${
-                showLegend
-                  ? 'bg-sky-600/25 text-sky-300'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/60'
-              }`}
-              title={showLegend ? 'Hide Material Legend' : 'Show Material Legend'}
-              aria-label="Toggle Material Legend"
-            >
-              <Layers className="w-3 h-3" />
-            </button>
-
-            {/* Step Documentation Notes Toggle */}
-            <button
-              type="button"
-              onClick={() => {
-                if (!showNotes) {
-                  setShowNotes(true);
-                  setNotesMinimized(false);
-                } else {
-                  setShowNotes(false);
-                }
-              }}
-              aria-pressed={showNotes}
-              className={`relative flex items-center justify-center px-1.5 h-full transition-colors ${
-                showNotes && hasActiveNotes
-                  ? 'bg-cyan-500/20 text-cyan-200'
-                  : showNotes
-                  ? 'bg-sky-600/25 text-sky-300'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/60'
-              }`}
-              title={
-                hasActiveNotes
-                  ? showNotes
-                    ? 'Hide Process Step Notes overlay'
-                    : 'Show Process Step Notes overlay'
-                  : 'Toggle Process Step Notes overlay (active step has no notes)'
-              }
-              aria-label="Toggle Process Step Notes"
-            >
-              <FileText className="w-3 h-3" />
-              {hasActiveNotes && (
-                <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-cyan-400" />
+              {/* Photomask Reticle & UV Projection Overlay Toggle */}
+              {activeStepType === 'lithography' && (
+                <button
+                  type="button"
+                  onClick={() => setShowMaskOverlay((v) => !v)}
+                  aria-pressed={showMaskOverlay}
+                  className={`flex items-center justify-center px-1.5 h-full transition-colors ${
+                    showMaskOverlay
+                      ? 'bg-sky-600/25 text-sky-300'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/60'
+                  }`}
+                  title={
+                    showMaskOverlay
+                      ? 'Hide Photomask Reticle & UV Projection Guides'
+                      : 'Show Photomask Reticle & UV Projection Guides'
+                  }
+                  aria-label="Toggle Photomask Reticle Overlay"
+                >
+                  <Scan className="w-3 h-3" />
+                </button>
               )}
-            </button>
 
-            {/* Step Inset Preview Toggle */}
-            {onToggleFinalInset && (canShowInsetButton ?? finalStepNumber !== undefined) && (
+              {/* Global Alignment Marks Toggle */}
+              {alignmentMarks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAlignmentOverlay((v) => !v)}
+                  aria-pressed={showAlignmentOverlay}
+                  className={`flex items-center justify-center px-1.5 h-full transition-colors ${
+                    showAlignmentOverlay
+                      ? 'bg-cyan-500/20 text-cyan-300'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/60'
+                  }`}
+                  title={
+                    showAlignmentOverlay
+                      ? 'Hide Substrate Alignment Marks'
+                      : 'Show Substrate Alignment Marks'
+                  }
+                  aria-label="Toggle Substrate Alignment Marks"
+                >
+                  <Crosshair className="w-3 h-3" />
+                </button>
+              )}
+
+              {/* Material Legend Toggle */}
               <button
                 type="button"
-                onClick={onToggleFinalInset}
-                aria-pressed={showFinalInset}
+                onClick={() => setShowLegend((v) => !v)}
+                aria-pressed={showLegend}
                 className={`flex items-center justify-center px-1.5 h-full transition-colors ${
-                  showFinalInset
-                    ? 'bg-emerald-600/25 text-emerald-300'
+                  showLegend
+                    ? 'bg-sky-600/25 text-sky-300'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/60'
+                }`}
+                title={showLegend ? 'Hide Material Legend' : 'Show Material Legend'}
+                aria-label="Toggle Material Legend"
+              >
+                <Layers className="w-3 h-3" />
+              </button>
+
+              {/* Step Documentation Notes Toggle */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (!showNotes) {
+                    setShowNotes(true);
+                    setNotesMinimized(false);
+                  } else {
+                    setShowNotes(false);
+                  }
+                }}
+                aria-pressed={showNotes}
+                className={`relative flex items-center justify-center px-1.5 h-full transition-colors ${
+                  showNotes && hasActiveNotes
+                    ? 'bg-cyan-500/20 text-cyan-200'
+                    : showNotes
+                    ? 'bg-sky-600/25 text-sky-300'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/60'
                 }`}
                 title={
-                  insetStepOptions && insetStepOptions.length === 0
-                    ? 'Inset preview (active when viewing an earlier step)'
-                    : showFinalInset
-                    ? 'Hide step inset preview'
-                    : 'Show inset preview of a later process step'
+                  hasActiveNotes
+                    ? showNotes
+                      ? 'Hide Process Step Notes overlay'
+                      : 'Show Process Step Notes overlay'
+                    : 'Toggle Process Step Notes overlay (active step has no notes)'
                 }
-                aria-label="Toggle Step Inset Preview"
+                aria-label="Toggle Process Step Notes"
               >
-                <PictureInPicture2 className="w-3 h-3" />
+                <FileText className="w-3 h-3" />
+                {hasActiveNotes && (
+                  <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-cyan-400" />
+                )}
               </button>
-            )}
-          </div>
 
-          {/* Measurement & Probe Group: Ruler, Snap, Stack Probe */}
-          <div className="inline-flex items-center h-6 rounded-md border border-slate-700 bg-slate-800 divide-x divide-slate-700/80 overflow-hidden shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                const next = !measureMode;
-                setMeasureMode(next);
-                setMeasurePoints([]);
-                if (next) {
-                  setRegionZoomMode(false);
-                  setZoomSelection(null);
-                  setStackProbeMode(false);
-                  setCustomZTool('none');
-                  if (pickReleaseMode && onTogglePickReleaseMode) {
-                    onTogglePickReleaseMode();
+              {/* Step Inset Preview Toggle */}
+              {onToggleFinalInset && (canShowInsetButton ?? finalStepNumber !== undefined) && (
+                <button
+                  type="button"
+                  onClick={onToggleFinalInset}
+                  aria-pressed={showFinalInset}
+                  className={`flex items-center justify-center px-1.5 h-full transition-colors ${
+                    showFinalInset
+                      ? 'bg-emerald-600/25 text-emerald-300'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/60'
+                  }`}
+                  title={
+                    insetStepOptions && insetStepOptions.length === 0
+                      ? 'Inset preview (active when viewing an earlier step)'
+                      : showFinalInset
+                      ? 'Hide step inset preview'
+                      : 'Show inset preview of a later process step'
                   }
-                }
-              }}
-              aria-pressed={measureMode}
-              className={`flex items-center justify-center gap-0.5 px-1.5 h-full transition-colors ${
-                measureMode
-                  ? 'bg-amber-500/20 text-amber-300'
-                  : pinnedMeasurements.length > 0
-                  ? 'text-amber-300 hover:bg-slate-700/60'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/60'
-              }`}
-              title="Measure distances (Ruler) — Pin multiple measurements and drag labels"
-              aria-label="Measure distances (Ruler)"
-            >
-              <Ruler className="w-3 h-3" />
-              {pinnedMeasurements.length > 0 && (
-                <span className="px-1 rounded bg-amber-500/25 text-amber-200 font-mono text-[9px] leading-tight">
-                  {pinnedMeasurements.length}
-                </span>
+                  aria-label="Toggle Step Inset Preview"
+                >
+                  <PictureInPicture2 className="w-3 h-3" />
+                </button>
               )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setCaliperSnap((v) => !v)}
-              aria-pressed={caliperSnap}
-              className={`flex items-center justify-center px-1.5 h-full transition-colors ${
-                caliperSnap
-                  ? measureMode
-                    ? 'bg-emerald-500/20 text-emerald-300'
-                    : 'bg-sky-600/20 text-sky-300'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/60'
-              }`}
-              title={
-                caliperSnap
-                  ? 'Snap to Geometry: On (vertices, midpoints, edges)'
-                  : 'Snap to Geometry: Off'
-              }
-              aria-label="Toggle Snap to Geometry"
-            >
-              <Magnet className="w-3 h-3" />
-            </button>
+            </div>
 
-            {/* Stack Thickness Multi-Location Probe */}
-            <button
-              type="button"
-              onClick={() => {
-                const next = !stackProbeMode;
-                setStackProbeMode(next);
-                if (next) {
-                  setRegionZoomMode(false);
-                  setZoomSelection(null);
-                  setMeasureMode(false);
-                  setCustomZTool('none');
-                  if (pickReleaseMode && onTogglePickReleaseMode) {
-                    onTogglePickReleaseMode();
+            {/* Measurement & Probe Group: Ruler, Snap, Stack Probe */}
+            <div className="inline-flex items-center h-6 rounded-md border border-slate-700 bg-slate-800 divide-x divide-slate-700/80 overflow-hidden shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !measureMode;
+                  setMeasureMode(next);
+                  setMeasurePoints([]);
+                  if (next) {
+                    setRegionZoomMode(false);
+                    setZoomSelection(null);
+                    setStackProbeMode(false);
+                    setCustomZTool('none');
+                    if (pickReleaseMode && onTogglePickReleaseMode) {
+                      onTogglePickReleaseMode();
+                    }
                   }
+                }}
+                aria-pressed={measureMode}
+                className={`flex items-center justify-center gap-0.5 px-1.5 h-full transition-colors ${
+                  measureMode
+                    ? 'bg-amber-500/20 text-amber-300'
+                    : pinnedMeasurements.length > 0
+                    ? 'text-amber-300 hover:bg-slate-700/60'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/60'
+                }`}
+                title="Measure distances (Ruler) — Pin multiple measurements and drag labels"
+                aria-label="Measure distances (Ruler)"
+              >
+                <Ruler className="w-3 h-3" />
+                {pinnedMeasurements.length > 0 && (
+                  <span className="px-1 rounded bg-amber-500/25 text-amber-200 font-mono text-[9px] leading-tight">
+                    {pinnedMeasurements.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCaliperSnap((v) => !v)}
+                aria-pressed={caliperSnap}
+                className={`flex items-center justify-center px-1.5 h-full transition-colors ${
+                  caliperSnap
+                    ? measureMode
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : 'bg-sky-600/20 text-sky-300'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/60'
+                }`}
+                title={
+                  caliperSnap
+                    ? 'Snap to Geometry: On (vertices, midpoints, edges)'
+                    : 'Snap to Geometry: Off'
                 }
-              }}
-              aria-pressed={stackProbeMode}
-              className={`flex items-center gap-0.5 px-1.5 h-full text-[10px] font-medium transition-colors ${
-                stackProbeMode
-                  ? 'bg-cyan-500/25 text-cyan-200'
-                  : stackProbes.length > 0
-                  ? 'text-cyan-300 hover:bg-slate-700/60'
-                  : 'text-slate-300 hover:text-slate-50 hover:bg-slate-700/60'
-              }`}
-              title="Stack Thickness Probe: Click across the cross-section to inspect layer-by-layer stack thickness at multiple locations"
-              aria-label="Stack Thickness Probe"
-            >
-              <svg className="w-3 h-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.25">
-                <line x1="1.5" y1="3" x2="10.5" y2="3" />
-                <line x1="1.5" y1="6" x2="10.5" y2="6" />
-                <line x1="1.5" y1="9" x2="10.5" y2="9" />
-                <line x1="6" y1="0.8" x2="6" y2="11.2" strokeWidth="1.4" />
-              </svg>
+                aria-label="Toggle Snap to Geometry"
+              >
+                <Magnet className="w-3 h-3" />
+              </button>
+
+              {/* Stack Thickness Multi-Location Probe */}
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !stackProbeMode;
+                  setStackProbeMode(next);
+                  if (next) {
+                    setRegionZoomMode(false);
+                    setZoomSelection(null);
+                    setMeasureMode(false);
+                    setCustomZTool('none');
+                    if (pickReleaseMode && onTogglePickReleaseMode) {
+                      onTogglePickReleaseMode();
+                    }
+                  }
+                }}
+                aria-pressed={stackProbeMode}
+                className={`flex items-center gap-0.5 px-1.5 h-full text-[10px] font-medium transition-colors ${
+                  stackProbeMode
+                    ? 'bg-cyan-500/25 text-cyan-200'
+                    : stackProbes.length > 0
+                    ? 'text-cyan-300 hover:bg-slate-700/60'
+                    : 'text-slate-300 hover:text-slate-50 hover:bg-slate-700/60'
+                }`}
+                title="Stack Thickness Probe: Click across the cross-section to inspect layer-by-layer stack thickness at multiple locations"
+                aria-label="Stack Thickness Probe"
+              >
+                <svg className="w-3 h-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.25">
+                  <line x1="1.5" y1="3" x2="10.5" y2="3" />
+                  <line x1="1.5" y1="6" x2="10.5" y2="6" />
+                  <line x1="1.5" y1="9" x2="10.5" y2="9" />
+                  <line x1="6" y1="0.8" x2="6" y2="11.2" strokeWidth="1.4" />
+                </svg>
+                {stackProbes.length > 0 && (
+                  <span className="px-1 rounded bg-cyan-500/25 text-cyan-200 font-mono text-[9px] leading-tight">
+                    {stackProbes.length}
+                  </span>
+                )}
+              </button>
+
               {stackProbes.length > 0 && (
-                <span className="px-1 rounded bg-cyan-500/25 text-cyan-200 font-mono text-[9px] leading-tight">
-                  {stackProbes.length}
-                </span>
+                <button
+                  type="button"
+                  onClick={cycleStackProbeVisibility}
+                  className={`flex items-center justify-center gap-0.5 px-1.5 h-full transition-colors ${
+                    stackProbeVisibility === 'all'
+                      ? 'bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
+                      : stackProbeVisibility === 'lines-only'
+                      ? 'bg-sky-500/15 text-sky-300 hover:bg-sky-500/25'
+                      : 'bg-slate-900/80 text-slate-500 hover:text-slate-200 hover:bg-slate-700/60'
+                  }`}
+                  title={
+                    stackProbeVisibility === 'all'
+                      ? 'Stack Probe Display: Lines & Overlay Window (click for Lines Only)'
+                      : stackProbeVisibility === 'lines-only'
+                      ? 'Stack Probe Display: Lines Only — Overlay Window Hidden (click to Hide All)'
+                      : 'Stack Probe Display: All Hidden (click to Show Lines & Overlay Window)'
+                  }
+                  aria-label={`Cycle stack probe display (currently ${
+                    stackProbeVisibility === 'all'
+                      ? 'lines and overlay window'
+                      : stackProbeVisibility === 'lines-only'
+                      ? 'lines only'
+                      : 'all hidden'
+                  })`}
+                >
+                  {stackProbeVisibility === 'hidden' ? (
+                    <EyeOff className="w-3 h-3" />
+                  ) : (
+                    <Eye className="w-3 h-3" />
+                  )}
+                  <span className="font-mono text-[9px]">
+                    {stackProbeVisibility === 'all'
+                      ? 'All'
+                      : stackProbeVisibility === 'lines-only'
+                      ? 'Lines'
+                      : 'Off'}
+                  </span>
+                </button>
               )}
-            </button>
-          </div>
+            </div>
 
-          {/* Export, Fullscreen & Help Group */}
-          <div className="inline-flex items-center h-6 rounded-md border border-slate-700 bg-slate-800 divide-x divide-slate-700/80 overflow-hidden shrink-0">
-            <button
-              type="button"
-              onClick={handleCopyCanvasToClipboard}
-              className={`flex items-center justify-center px-1.5 h-full transition-colors ${
-                canvasCopied
-                  ? 'bg-emerald-500/20 text-emerald-300'
-                  : 'hover:bg-slate-700/60 text-slate-300 hover:text-slate-50'
-              }`}
-              title={
-                canvasCopied === 'png'
-                  ? 'Copied Cross-Section Image to Clipboard!'
-                  : canvasCopied === 'svg'
-                  ? 'Copied Cross-Section SVG to Clipboard!'
-                  : 'Copy Cross-Section Image to Clipboard'
-              }
-              aria-label="Copy Cross-Section Image to Clipboard"
-            >
-              {canvasCopied ? (
-                <Check className="w-3 h-3 text-emerald-400" />
-              ) : (
-                <Copy className="w-3 h-3" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={handleExportSingleSvg}
-              className="flex items-center gap-0.5 px-1.5 h-full hover:bg-slate-700/60 text-slate-300 hover:text-slate-50 text-[10px] transition-colors"
-              title="Download Current Step SVG Vector"
-              aria-label="Download Current Step SVG Vector"
-            >
-              <Download className="w-3 h-3" />
-              <span className="font-mono text-[9px]">SVG</span>
-            </button>
-
-            {onOpenBatchExport && (
+            {/* Export, Fullscreen & Help Group */}
+            <div className="inline-flex items-center h-6 rounded-md border border-slate-700 bg-slate-800 divide-x divide-slate-700/80 overflow-hidden shrink-0">
               <button
                 type="button"
-                onClick={onOpenBatchExport}
-                className="flex items-center justify-center px-1.5 h-full hover:bg-slate-700/60 text-sky-400 hover:text-sky-200 transition-colors"
-                title="Batch Export All Steps as Individual SVG or PNG Files"
-                aria-label="Batch Export All Steps"
+                onClick={handleCopyCanvasToClipboard}
+                className={`flex items-center justify-center px-1.5 h-full transition-colors ${
+                  canvasCopied
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : 'hover:bg-slate-700/60 text-slate-300 hover:text-slate-50'
+                }`}
+                title={
+                  canvasCopied === 'png'
+                    ? 'Copied Cross-Section Image to Clipboard!'
+                    : canvasCopied === 'svg'
+                    ? 'Copied Cross-Section SVG to Clipboard!'
+                    : 'Copy Cross-Section Image to Clipboard'
+                }
+                aria-label="Copy Cross-Section Image to Clipboard"
               >
-                <Files className="w-3 h-3" />
+                {canvasCopied ? (
+                  <Check className="w-3 h-3 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3 h-3" />
+                )}
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={toggleFullscreen}
-              aria-pressed={isAnyFullscreen}
-              className={`flex items-center justify-center px-1.5 h-full transition-colors ${
-                isAnyFullscreen
-                  ? 'bg-sky-600/25 text-sky-200'
-                  : 'text-slate-300 hover:text-slate-50 hover:bg-slate-700/60'
-              }`}
-              title={isAnyFullscreen ? 'Exit Full Screen Display (Esc)' : 'Full Screen Cross-Section Display'}
-              aria-label={isAnyFullscreen ? 'Exit Full Screen Display' : 'Full Screen Cross-Section Display'}
-            >
-              {isAnyFullscreen ? (
-                <Minimize className="w-3 h-3" />
-              ) : (
-                <Maximize className="w-3 h-3" />
-              )}
-            </button>
-
-            {onOpenHelp && (
               <button
                 type="button"
-                onClick={onOpenHelp}
-                className="flex items-center justify-center px-1.5 h-full hover:bg-slate-700/60 text-slate-400 hover:text-sky-300 transition-colors"
-                title="Help: Cross-Section Viewport, Z-Scale, Caliper & Stack Probe"
-                aria-label="Help for Cross-Section Viewport"
+                onClick={handleExportSingleSvg}
+                className="flex items-center gap-0.5 px-1.5 h-full hover:bg-slate-700/60 text-slate-300 hover:text-slate-50 text-[10px] transition-colors"
+                title="Download Current Step SVG Vector"
+                aria-label="Download Current Step SVG Vector"
               >
-                <HelpCircle className="w-3 h-3" />
+                <Download className="w-3 h-3" />
+                <span className="font-mono text-[9px]">SVG</span>
               </button>
-            )}
+
+              {onOpenBatchExport && (
+                <button
+                  type="button"
+                  onClick={onOpenBatchExport}
+                  className="flex items-center justify-center px-1.5 h-full hover:bg-slate-700/60 text-sky-400 hover:text-sky-200 transition-colors"
+                  title="Batch Export All Steps as Individual SVG or PNG Files"
+                  aria-label="Batch Export All Steps"
+                >
+                  <Files className="w-3 h-3" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                aria-pressed={isAnyFullscreen}
+                className={`flex items-center justify-center px-1.5 h-full transition-colors ${
+                  isAnyFullscreen
+                    ? 'bg-sky-600/25 text-sky-200'
+                    : 'text-slate-300 hover:text-slate-50 hover:bg-slate-700/60'
+                }`}
+                title={isAnyFullscreen ? 'Exit Full Screen Display (Esc)' : 'Full Screen Cross-Section Display'}
+                aria-label={isAnyFullscreen ? 'Exit Full Screen Display' : 'Full Screen Cross-Section Display'}
+              >
+                {isAnyFullscreen ? (
+                  <Minimize className="w-3 h-3" />
+                ) : (
+                  <Maximize className="w-3 h-3" />
+                )}
+              </button>
+
+              {onOpenHelp && (
+                <button
+                  type="button"
+                  onClick={onOpenHelp}
+                  className="flex items-center justify-center px-1.5 h-full hover:bg-slate-700/60 text-slate-400 hover:text-sky-300 transition-colors"
+                  title="Help: Cross-Section Viewport, Z-Scale, Caliper & Stack Probe"
+                  aria-label="Help for Cross-Section Viewport"
+                >
+                  <HelpCircle className="w-3 h-3" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -3438,9 +3903,9 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
             ? 'cursor-grabbing'
             : draggingProbeId
             ? 'cursor-ew-resize'
-            : piecewiseMode === 'custom' && customZTool === 'insert-break'
+            : piecewiseMode === 'custom' && customZEditing && customZTool === 'insert-break'
             ? 'cursor-row-resize'
-            : piecewiseMode === 'custom' && customZTool === 'select-zone'
+            : piecewiseMode === 'custom' && customZEditing && customZTool === 'select-zone'
             ? 'cursor-pointer'
             : pickReleaseMode || measureMode || stackProbeMode
             ? 'cursor-crosshair'
@@ -3451,9 +3916,18 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       >
         <svg
           ref={svgRef}
-          viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-          className="w-full h-full block touch-none"
-          style={{ touchAction: 'none' }}
+          viewBox={`${-PAN_BLEED_PX} ${-PAN_BLEED_PX} ${svgWidth + PAN_BLEED_PX * 2} ${svgHeight + PAN_BLEED_PX * 2}`}
+          className="block touch-none"
+          style={{
+            position: 'absolute',
+            left: `-${PAN_BLEED_PX}px`,
+            top: `-${PAN_BLEED_PX}px`,
+            width: `${svgWidth + PAN_BLEED_PX * 2}px`,
+            height: `${svgHeight + PAN_BLEED_PX * 2}px`,
+            transformOrigin: `${PAN_BLEED_PX}px ${PAN_BLEED_PX}px`,
+            touchAction: 'none',
+            willChange: isPanning || isZooming ? 'transform' : undefined,
+          }}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -3472,7 +3946,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
             }
           }}
         >
-          <SvgPatterns materials={materials} />
+          <SvgPatterns materials={materials} rasterize={zoom <= 4 || isZooming} />
 
           {/* Master Transform Group (Pan & Zoom) */}
           <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
@@ -3506,6 +3980,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
               renderMode={renderMode}
               showOutlines={showOutlines}
               pickReleaseMode={pickReleaseMode}
+              isInteracting={isPanning || isZooming}
               onHoverPolygon={handleHoverPolygon}
             />
             {hoveredPolygon && (() => {
@@ -4008,25 +4483,27 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                                   : '#64748b';
                               const midY = (segTop + segBot) * 0.5;
 
+                              const isCustomInteractive = piecewiseMode === 'custom' && customZEditing;
+
                               return (
                                 <g
                                   key={`pw_spine_${band.id}`}
-                                  style={piecewiseMode === 'custom' ? { cursor: 'pointer' } : undefined}
-                                  pointerEvents={piecewiseMode === 'custom' ? 'auto' : 'none'}
+                                  style={isCustomInteractive ? { cursor: 'pointer' } : undefined}
+                                  pointerEvents={isCustomInteractive ? 'auto' : 'none'}
                                   onPointerEnter={() => {
-                                    if (piecewiseMode === 'custom') {
+                                    if (isCustomInteractive) {
                                       setHoveredCustomZoneIdx(band.index);
                                     }
                                   }}
                                   onPointerLeave={() => {
-                                    if (piecewiseMode === 'custom') {
+                                    if (isCustomInteractive) {
                                       setHoveredCustomZoneIdx((prev) =>
                                         prev === band.index ? null : prev
                                       );
                                     }
                                   }}
                                   onPointerDown={(e) => {
-                                    if (piecewiseMode === 'custom') {
+                                    if (isCustomInteractive) {
                                       e.stopPropagation();
                                       setSelectedCustomZoneIdx((prev) =>
                                         prev === band.index ? null : band.index
@@ -4034,7 +4511,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                                     }
                                   }}
                                 >
-                                  {piecewiseMode === 'custom' && segBot > segTop && (
+                                  {isCustomInteractive && segBot > segTop && (
                                     <rect
                                       x={spineX - 24 * invZ}
                                       y={segTop}
@@ -4221,6 +4698,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
 
                       {/* Live Horizontal Preview Laser when Inserting Custom Z Break Line */}
                       {piecewiseMode === 'custom' &&
+                        customZEditing &&
                         customZTool === 'insert-break' &&
                         hoverSvgPos &&
                         (() => {
@@ -5018,7 +5496,8 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
             })()}
 
             {/* Vertical Stack Thickness Probes & Live Laser Cursor */}
-            {(probedStacks.length > 0 || (stackProbeMode && liveHoverStack)) && (() => {
+            {((showStackProbeLines && probedStacks.length > 0) ||
+              (stackProbeMode && liveHoverStack)) && (() => {
               const invZ = 1 / Math.max(0.12, zoom);
               const lineTopY = toScreen(0, rawMaxY).y - 26 * invZ;
               const lineBotY = toScreen(0, rawMinY).y + 12 * invZ;
@@ -5082,7 +5561,8 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                   })()}
 
                   {/* Pinned multi-location probes */}
-                  {probedStacks.map(({ probe, label, color, sample }) => {
+                  {showStackProbeLines &&
+                    probedStacks.map(({ probe, label, color, sample }) => {
                     const sx = toScreen(probe.xNm, 0).x;
                     const badgeTxt = `${label} · ${formatThickness(
                       sample.totalMaterialThicknessNm,
@@ -5286,8 +5766,15 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
             );
           })()}
 
-          {/* Cleanroom Scale Bar HUD in bottom-left */}
-          {showAxesAndLabels && (
+        </svg>
+
+        {/* Pinned Cleanroom Scale Bar HUD (isolated from SVG pan transform) */}
+        {showAxesAndLabels && (
+          <svg
+            ref={scaleBarSvgRef}
+            viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+            className="absolute inset-0 w-full h-full pointer-events-none"
+          >
             <g transform={`translate(${Math.min(paddingX, 40)}, ${svgHeight - 20})`}>
               {(() => {
                 const pxPerNm = scaleX * zoom;
@@ -5386,8 +5873,8 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                 );
               })()}
             </g>
-          )}
-        </svg>
+          </svg>
+        )}
 
         {/* Top-Left Stacked Canvas Overlays (Mode Banners + Step Documentation Notes) */}
         <div className="absolute top-3 left-3 z-10 flex flex-col items-start gap-2 pointer-events-none max-w-[calc(100%-24px)]">
@@ -5465,6 +5952,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
 
           {/* Custom Piecewise Z-Zones Canvas Toolbar & Selected Zone Inspector */}
           {piecewiseMode === 'custom' &&
+            customZEditing &&
             !regionZoomMode &&
             !measureMode &&
             !stackProbeMode &&
@@ -5544,6 +6032,15 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                         Done
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => setCustomZEditing(false)}
+                      className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 text-amber-200 text-[10px] font-medium ml-auto transition-colors"
+                      title="Stop editing custom Z zones and hide this window"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>Stop Editing</span>
+                    </button>
                   </div>
 
                   {selectedBand && (
@@ -5855,7 +6352,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
           )}
 
           {/* Compact Pinned Stack Probes HUD when Stack Drawer is closed */}
-          {!stackProbeMode && !measureMode && !regionZoomMode && probedStacks.length > 0 && (
+          {showStackProbeHud && !stackProbeMode && !measureMode && !regionZoomMode && probedStacks.length > 0 && (
             <div
               onPointerDown={(e) => e.stopPropagation()}
               className="pointer-events-auto flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/90 border border-cyan-500/45 text-cyan-200 text-[10.5px] font-medium shadow-lg backdrop-blur-md"
@@ -5865,6 +6362,15 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                 {probedStacks.length}{' '}
                 {probedStacks.length === 1 ? 'stack probe' : 'stack probes'}
               </span>
+              <button
+                type="button"
+                onClick={cycleStackProbeVisibility}
+                className="flex items-center gap-1 px-1.5 py-0.5 rounded border border-cyan-400/60 bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-100 text-[10px] transition-colors"
+                title="Cycle stack probe display: All (Lines + Overlay) → Lines Only (Hide Overlay) → All Hidden"
+              >
+                <Eye className="w-2.5 h-2.5" />
+                <span>View: All</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setShowStackLabelHoverInfo((v) => !v)}
@@ -5897,6 +6403,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                 onClick={() => {
                   setStackProbes([]);
                   setHoveredStackProbeId(null);
+                  setStackProbeVisibility('all');
                 }}
                 className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-500/20 border border-slate-700 hover:border-rose-500/40 text-slate-300 hover:text-rose-200 text-[10px]"
                 title="Clear all stack probes"
@@ -6201,7 +6708,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                     className="w-full h-full block pointer-events-none"
                     preserveAspectRatio="xMidYMid meet"
                   >
-                    <SvgPatterns materials={materials} idPrefix="final-inset-" />
+                    <SvgPatterns materials={materials} idPrefix="final-inset-" rasterize />
 
                     {/* Final step layer polygons (memoized SVG paths) */}
                     <g>
@@ -6416,7 +6923,8 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
           })()}
 
         {/* Stack Probe Label Hover Thickness Breakdown Card */}
-        {showStackLabelHoverInfo &&
+        {showStackProbeLines &&
+          showStackLabelHoverInfo &&
           hoveredStackProbeId &&
           !draggingProbeId &&
           !zoomSelection && (() => {
@@ -6598,7 +7106,10 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setStackProbes([])}
+                    onClick={() => {
+                      setStackProbes([]);
+                      setStackProbeVisibility('all');
+                    }}
                     className="p-1 rounded text-slate-400 hover:text-rose-300 hover:bg-slate-800 transition-colors"
                     title="Clear all probe locations"
                   >
@@ -6617,26 +7128,73 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
             </div>
           </div>
 
-          {/* Stack Label Hover Info Option */}
-          <div className="px-3 py-1.5 border-b border-slate-800/80 bg-slate-950/70 flex items-center justify-between gap-2 shrink-0">
-            <span className="flex items-center gap-1.5 text-[10.5px] text-slate-300">
-              <Layers className="w-3 h-3 text-cyan-400 shrink-0" />
-              <span>Thickness info in label on hover</span>
-            </span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={showStackLabelHoverInfo}
-              onClick={() => setShowStackLabelHoverInfo((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-semibold transition-colors shrink-0 ${
-                showStackLabelHoverInfo
-                  ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200'
-                  : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
-              }`}
-              title="Show layer-by-layer thickness breakdown when hovering over a stack probe label"
-            >
-              <span>{showStackLabelHoverInfo ? 'On' : 'Off'}</span>
-            </button>
+          {/* Stack Probe Canvas Display Options */}
+          <div className="px-3 py-1.5 border-b border-slate-800/80 bg-slate-950/70 space-y-1.5 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-[10.5px] text-slate-300">
+                {showStackProbeLines ? (
+                  <Eye className="w-3 h-3 text-cyan-400 shrink-0" />
+                ) : (
+                  <EyeOff className="w-3 h-3 text-slate-500 shrink-0" />
+                )}
+                <span>Canvas & overlay display</span>
+              </span>
+              <div
+                className="inline-flex items-center rounded-md border border-slate-700 bg-slate-900 p-0.5 gap-0.5 shrink-0"
+                role="group"
+                aria-label="Stack probe canvas and overlay display"
+              >
+                {(
+                  [
+                    { id: 'all', label: 'All', title: 'Show probe lines, labels, and floating overlay window' },
+                    { id: 'lines-only', label: 'Lines', title: 'Show probe lines & labels only (hide floating overlay window)' },
+                    { id: 'hidden', label: 'Off', title: 'Hide probe lines, labels, and overlay window without clearing probes' },
+                  ] as const
+                ).map((opt) => {
+                  const active = stackProbeVisibility === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setStackProbeVisibility(opt.id)}
+                      aria-pressed={active}
+                      title={opt.title}
+                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold transition-colors ${
+                        active
+                          ? opt.id === 'all'
+                            ? 'bg-cyan-500/25 text-cyan-200'
+                            : opt.id === 'lines-only'
+                            ? 'bg-sky-500/25 text-sky-200'
+                            : 'bg-slate-700 text-slate-200'
+                          : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-[10.5px] text-slate-300">
+                <Layers className="w-3 h-3 text-cyan-400 shrink-0" />
+                <span>Thickness info in label on hover</span>
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={showStackLabelHoverInfo}
+                onClick={() => setShowStackLabelHoverInfo((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-semibold transition-colors shrink-0 ${
+                  showStackLabelHoverInfo
+                    ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200'
+                    : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
+                }`}
+                title="Show layer-by-layer thickness breakdown when hovering over a stack probe label"
+              >
+                <span>{showStackLabelHoverInfo ? 'On' : 'Off'}</span>
+              </button>
+            </div>
           </div>
 
           {/* Live Cursor Readout */}
@@ -6905,21 +7463,31 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       )}
       </div>
 
-      {/* Bottom Material Legend Bar */}
+      {/* Bottom Material Legend Bar - Fixed single-row height so wrapping never resizes canvas across steps */}
       {showLegend && (
-        <div className="shrink-0 border-t border-slate-800 bg-slate-900/90 px-3 py-1.5 flex items-center justify-between gap-2 text-[11px]">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+        <div className="shrink-0 h-8 border-t border-slate-800 bg-slate-900/90 px-3 flex items-center justify-between gap-2 text-[11px]">
+          <div
+            onWheel={(e) => {
+              if (
+                Math.abs(e.deltaY) > Math.abs(e.deltaX) &&
+                e.currentTarget.scrollWidth > e.currentTarget.clientWidth
+              ) {
+                e.currentTarget.scrollLeft += e.deltaY;
+              }
+            }}
+            className="flex flex-nowrap items-center gap-x-3 min-w-0 flex-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
             <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1 shrink-0">
               <Layers className="w-3 h-3 text-sky-400" />
               <span>Materials:</span>
             </span>
             {legendMaterials.length === 0 ? (
-              <span className="text-slate-500 italic">No layers visible</span>
+              <span className="text-slate-500 italic shrink-0">No layers visible</span>
             ) : (
               legendMaterials.map((mat) => (
                 <div
                   key={mat.id}
-                  className="inline-flex items-center gap-1.5 text-slate-200"
+                  className="inline-flex items-center gap-1.5 text-slate-200 shrink-0"
                   title={`${mat.name}${mat.formula ? ` (${mat.formula})` : ''} · ${mat.category}`}
                 >
                   <svg

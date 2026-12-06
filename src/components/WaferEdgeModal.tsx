@@ -1396,8 +1396,32 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
   const [thicknessDraft, setThicknessDraft] = useState<string>(() =>
     String(+simResult.nominalWaferThicknessUm.toFixed(1))
   );
+  const [isInteractiveZooming, setIsInteractiveZooming] = useState<boolean>(false);
+  const [isMultiTouchActive, setIsMultiTouchActive] = useState<boolean>(false);
   const svgRef = useRef<SVGSVGElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
   const pointerScrubbingRef = useRef<boolean>(false);
+  const wasMultiTouchRef = useRef<boolean>(false);
+  const singleTouchPendingRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    clientX: number;
+    clientY: number;
+    timerId: number;
+  } | null>(null);
+  const activePointersRef = useRef<Map<number, { clientX: number; clientY: number }>>(new Map());
+  const pinchStateRef = useRef<{
+    initialDistance: number;
+    initialViewBox: { x: number; y: number; w: number; h: number };
+    anchorSvgX: number;
+    anchorSvgY: number;
+    targetViewBox: { x: number; y: number; w: number; h: number } | null | undefined;
+  } | null>(null);
+  const pinchRafRef = useRef<number | null>(null);
+  const wheelRafRef = useRef<number | null>(null);
+  const wheelAccumRef = useRef<{ factor: number; clientX: number; clientY: number } | null>(null);
+  const wheelSettleTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!isThicknessFocused) {
@@ -1771,6 +1795,26 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
     backBands,
   ]);
 
+  const latestViewBoxRef = useRef(activeViewBox);
+  latestViewBoxRef.current = activeViewBox;
+
+  const clientToRenderedSvgNorm = useCallback((clientX: number, clientY: number) => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return null;
+    const svgAspect = SVG_W / SVG_H;
+    const rectAspect = rect.width / rect.height;
+    const renderedW = rectAspect > svgAspect ? rect.height * svgAspect : rect.width;
+    const renderedH = renderedW / svgAspect;
+    const boxLeft = rect.left + (rect.width - renderedW) * 0.5;
+    const boxTop = rect.top + (rect.height - renderedH) * 0.5;
+    return {
+      relX: (clientX - boxLeft) / Math.max(1, renderedW),
+      relY: (clientY - boxTop) / Math.max(1, renderedH),
+    };
+  }, []);
+
   const clientToSvg = useCallback((clientX: number, clientY: number) => {
     const svg = svgRef.current;
     if (!svg) return null;
@@ -1782,14 +1826,15 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
       const svgP = pt.matrixTransform(ctm.inverse());
       return { x: svgP.x, y: svgP.y };
     }
-    const rect = svg.getBoundingClientRect();
-    const scaleX = activeViewBox.w / Math.max(1, rect.width);
-    const scaleY = activeViewBox.h / Math.max(1, rect.height);
-    return {
-      x: activeViewBox.x + (clientX - rect.left) * scaleX,
-      y: activeViewBox.y + (clientY - rect.top) * scaleY,
-    };
-  }, [activeViewBox.x, activeViewBox.y, activeViewBox.w, activeViewBox.h]);
+    const norm = clientToRenderedSvgNorm(clientX, clientY);
+    if (norm) {
+      return {
+        x: activeViewBox.x + norm.relX * activeViewBox.w,
+        y: activeViewBox.y + norm.relY * activeViewBox.h,
+      };
+    }
+    return null;
+  }, [activeViewBox.x, activeViewBox.y, activeViewBox.w, activeViewBox.h, clientToRenderedSvgNorm]);
 
   const clampViewBox = useCallback((x: number, y: number, w: number, h: number) => {
     const clampedW = Math.max(SVG_W / 40, Math.min(SVG_W, w));
@@ -1820,6 +1865,101 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
     },
     [activeViewBox, clampViewBox]
   );
+
+  // Mouse wheel & trackpad pinch zoom anchored at cursor position (non-passive to prevent page scroll)
+  useEffect(() => {
+    const viewportEl = viewportRef.current;
+    if (!viewportEl) return;
+
+    const onWheel = (e: WheelEvent) => {
+      let deltaY = e.deltaY;
+      if (e.deltaMode === 1) deltaY *= 33.3;
+      else if (e.deltaMode === 2) deltaY *= 300;
+      if (Math.abs(deltaY) < 0.01) return;
+
+      e.preventDefault();
+
+      const sensitivity = e.ctrlKey ? 2.4 : 1.0;
+      const stepFactor = Math.pow(
+        1.16,
+        Math.max(-2.5, Math.min(2.5, (-deltaY * sensitivity) / 100))
+      );
+
+      if (!wheelAccumRef.current) {
+        wheelAccumRef.current = {
+          factor: stepFactor,
+          clientX: e.clientX,
+          clientY: e.clientY,
+        };
+      } else {
+        wheelAccumRef.current.factor *= stepFactor;
+        wheelAccumRef.current.clientX = e.clientX;
+        wheelAccumRef.current.clientY = e.clientY;
+      }
+
+      setIsInteractiveZooming(true);
+      if (wheelSettleTimerRef.current !== null) {
+        window.clearTimeout(wheelSettleTimerRef.current);
+      }
+      wheelSettleTimerRef.current = window.setTimeout(() => {
+        wheelSettleTimerRef.current = null;
+        if (!pinchStateRef.current) {
+          setIsInteractiveZooming(false);
+        }
+      }, 140);
+
+      if (wheelRafRef.current === null) {
+        wheelRafRef.current = window.requestAnimationFrame(() => {
+          wheelRafRef.current = null;
+          const acc = wheelAccumRef.current;
+          wheelAccumRef.current = null;
+          if (!acc) return;
+
+          const vb = latestViewBoxRef.current;
+          const nextW = vb.w / acc.factor;
+          if (nextW >= SVG_W - 0.5) {
+            setManualViewBox(null);
+            setSvgZoom(1);
+            return;
+          }
+
+          const norm = clientToRenderedSvgNorm(acc.clientX, acc.clientY);
+          const relX = norm ? norm.relX : 0.5;
+          const relY = norm ? norm.relY : 0.5;
+          const pivotSvgX = vb.x + relX * vb.w;
+          const pivotSvgY = vb.y + relY * vb.h;
+          const clampedW = Math.max(SVG_W / 40, Math.min(SVG_W, nextW));
+          const clampedH = clampedW * (SVG_H / SVG_W);
+          const nextX = pivotSvgX - relX * clampedW;
+          const nextY = pivotSvgY - relY * clampedH;
+          setManualViewBox(clampViewBox(nextX, nextY, clampedW, clampedH));
+        });
+      }
+    };
+
+    viewportEl.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      viewportEl.removeEventListener('wheel', onWheel);
+    };
+  }, [clampViewBox, clientToRenderedSvgNorm]);
+
+  useEffect(() => {
+    return () => {
+      if (singleTouchPendingRef.current) {
+        window.clearTimeout(singleTouchPendingRef.current.timerId);
+        singleTouchPendingRef.current = null;
+      }
+      if (pinchRafRef.current !== null) {
+        window.cancelAnimationFrame(pinchRafRef.current);
+      }
+      if (wheelRafRef.current !== null) {
+        window.cancelAnimationFrame(wheelRafRef.current);
+      }
+      if (wheelSettleTimerRef.current !== null) {
+        window.clearTimeout(wheelSettleTimerRef.current);
+      }
+    };
+  }, []);
 
   const commitManualRegionZoom = useCallback(
     (
@@ -1931,7 +2071,56 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
     setHoverColIdx(Math.max(0, Math.min(cols.length - 1, idx)));
   };
 
+  const updateProbeRef = useRef(updateProbeFromClientX);
+  updateProbeRef.current = updateProbeFromClientX;
+
+  const clearPendingSingleTouch = () => {
+    if (singleTouchPendingRef.current) {
+      window.clearTimeout(singleTouchPendingRef.current.timerId);
+      singleTouchPendingRef.current = null;
+    }
+  };
+
   const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    activePointersRef.current.set(e.pointerId, {
+      clientX: e.clientX,
+      clientY: e.clientY,
+    });
+
+    if (activePointersRef.current.size >= 2) {
+      clearPendingSingleTouch();
+      wasMultiTouchRef.current = true;
+      pointerScrubbingRef.current = false;
+      setIsMultiTouchActive(true);
+      setHoverColIdx(null);
+      setZoomSelection(null);
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(
+        pts[1].clientX - pts[0].clientX,
+        pts[1].clientY - pts[0].clientY
+      );
+      const midClientX = 0.5 * (pts[0].clientX + pts[1].clientX);
+      const midClientY = 0.5 * (pts[0].clientY + pts[1].clientY);
+      const vb = latestViewBoxRef.current;
+      const norm = clientToRenderedSvgNorm(midClientX, midClientY);
+      const relX = norm ? norm.relX : 0.5;
+      const relY = norm ? norm.relY : 0.5;
+      pinchStateRef.current = {
+        initialDistance: Math.max(10, dist),
+        initialViewBox: { ...vb },
+        anchorSvgX: vb.x + relX * vb.w,
+        anchorSvgY: vb.y + relY * vb.h,
+        targetViewBox: undefined,
+      };
+      setIsInteractiveZooming(true);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if unsupported
+      }
+      return;
+    }
+
     if (regionZoomMode) {
       setCtrlKeyDown(e.ctrlKey);
       const svgP = clientToSvg(e.clientX, e.clientY);
@@ -1945,26 +2134,128 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
       }
       return;
     }
-    pointerScrubbingRef.current = true;
+
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
       // ignore if unsupported
     }
-    updateProbeFromClientX(e.clientX, e.clientY);
+
+    if (e.pointerType === 'mouse') {
+      pointerScrubbingRef.current = true;
+      updateProbeFromClientX(e.clientX, e.clientY);
+      return;
+    }
+
+    // For touch/pen, delay single-finger probe briefly (55ms) so placing a second finger
+    // for pinch/pan doesn't flash the cut line or telemetry info.
+    clearPendingSingleTouch();
+    const pointerId = e.pointerId;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const timerId = window.setTimeout(() => {
+      const pending = singleTouchPendingRef.current;
+      if (
+        !pending ||
+        pending.pointerId !== pointerId ||
+        wasMultiTouchRef.current ||
+        activePointersRef.current.size !== 1
+      ) {
+        return;
+      }
+      singleTouchPendingRef.current = null;
+      pointerScrubbingRef.current = true;
+      updateProbeRef.current(pending.clientX, pending.clientY);
+    }, 55);
+    singleTouchPendingRef.current = {
+      pointerId,
+      startX,
+      startY,
+      clientX: startX,
+      clientY: startY,
+      timerId,
+    };
   };
 
   const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, {
+        clientX: e.clientX,
+        clientY: e.clientY,
+      });
+    }
+
+    if (pinchStateRef.current && activePointersRef.current.size >= 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(
+        pts[1].clientX - pts[0].clientX,
+        pts[1].clientY - pts[0].clientY
+      );
+      const midClientX = 0.5 * (pts[0].clientX + pts[1].clientX);
+      const midClientY = 0.5 * (pts[0].clientY + pts[1].clientY);
+      const ps = pinchStateRef.current;
+      const scale = dist / ps.initialDistance;
+      const nextW = ps.initialViewBox.w / Math.max(0.05, scale);
+
+      if (nextW >= SVG_W - 0.5) {
+        ps.targetViewBox = null;
+      } else {
+        const clampedW = Math.max(SVG_W / 40, Math.min(SVG_W, nextW));
+        const clampedH = clampedW * (SVG_H / SVG_W);
+        const norm = clientToRenderedSvgNorm(midClientX, midClientY);
+        const relX = norm ? norm.relX : 0.5;
+        const relY = norm ? norm.relY : 0.5;
+        const nextX = ps.anchorSvgX - relX * clampedW;
+        const nextY = ps.anchorSvgY - relY * clampedH;
+        ps.targetViewBox = clampViewBox(nextX, nextY, clampedW, clampedH);
+      }
+
+      if (pinchRafRef.current === null) {
+        pinchRafRef.current = window.requestAnimationFrame(() => {
+          pinchRafRef.current = null;
+          const cur = pinchStateRef.current;
+          if (!cur || cur.targetViewBox === undefined) return;
+          if (cur.targetViewBox === null) {
+            setManualViewBox(null);
+            setSvgZoom(1);
+          } else {
+            setManualViewBox(cur.targetViewBox);
+          }
+        });
+      }
+      return;
+    }
+
+    if (wasMultiTouchRef.current || activePointersRef.current.size >= 2) {
+      return;
+    }
+
     if (regionZoomMode) {
       setCtrlKeyDown(e.ctrlKey);
       return;
     }
+
+    const pending = singleTouchPendingRef.current;
+    if (pending && pending.pointerId === e.pointerId) {
+      pending.clientX = e.clientX;
+      pending.clientY = e.clientY;
+      if (Math.hypot(e.clientX - pending.startX, e.clientY - pending.startY) >= 8) {
+        clearPendingSingleTouch();
+        pointerScrubbingRef.current = true;
+        updateProbeFromClientX(e.clientX, e.clientY);
+      }
+      return;
+    }
+
     if (e.pointerType === 'mouse' || pointerScrubbingRef.current) {
       updateProbeFromClientX(e.clientX, e.clientY);
     }
   };
 
   const handleSvgPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    const pending = singleTouchPendingRef.current;
+    const isCancelled = e.type === 'pointercancel';
     pointerScrubbingRef.current = false;
     try {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
@@ -1973,9 +2264,37 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
     } catch {
       // ignore
     }
+
+    if (pinchStateRef.current && activePointersRef.current.size < 2) {
+      if (pinchRafRef.current !== null) {
+        window.cancelAnimationFrame(pinchRafRef.current);
+        pinchRafRef.current = null;
+      }
+      const ps = pinchStateRef.current;
+      pinchStateRef.current = null;
+      if (ps.targetViewBox === null) {
+        setManualViewBox(null);
+        setSvgZoom(1);
+      } else if (ps.targetViewBox !== undefined) {
+        setManualViewBox(ps.targetViewBox);
+      }
+      setIsInteractiveZooming(false);
+    }
+
+    if (pending && pending.pointerId === e.pointerId) {
+      clearPendingSingleTouch();
+      if (!isCancelled && !wasMultiTouchRef.current && activePointersRef.current.size === 0 && !regionZoomMode) {
+        updateProbeFromClientX(e.clientX, e.clientY);
+      }
+    }
+
+    if (activePointersRef.current.size === 0) {
+      wasMultiTouchRef.current = false;
+      setIsMultiTouchActive(false);
+    }
   };
 
-  const hoveredCol = hoverColIdx !== null ? cols[hoverColIdx] : null;
+  const hoveredCol = !isMultiTouchActive && hoverColIdx !== null ? cols[hoverColIdx] : null;
   const activeMeta = statusMeta(activeSnapshot.overallStatus);
 
   // Quick helper to match Edge Ring shield width to last active EBR cut width
@@ -3305,6 +3624,7 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
 
             {/* SVG Radial Cross-Section Viewport */}
             <div
+              ref={viewportRef}
               style={{ backgroundColor: canvasBgColor }}
               className={`flex-1 relative ${
                 mobileMetricsOpen ? 'min-h-[140px] lg:min-h-[210px]' : 'min-h-[210px]'
@@ -3331,7 +3651,11 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                   }
                 }}
               >
-                <SvgPatterns materials={flow.materials} idPrefix="edge_" />
+                <SvgPatterns
+                  materials={flow.materials}
+                  idPrefix="edge_"
+                  rasterize={activeManualZoomFactor <= 4 || isInteractiveZooming}
+                />
                 <defs>
                   <clipPath id="wafer-edge-plot-clip">
                     <rect

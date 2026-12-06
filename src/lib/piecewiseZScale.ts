@@ -48,17 +48,14 @@ export interface PiecewiseZTransform {
 const EPS = 1e-6;
 
 /**
- * Collect physically meaningful vertical Z-landmarks from simulated polygons:
- * - Every polygon's yMin & yMax
- * - Horizontal plateau edges (trench floors, step tops, cavity roofs)
+ * Extract raw Z-landmark coordinates (polygon yMin/yMax + horizontal plateau edges)
+ * from a set of rendered polygons without clamping/deduplicating to a single step's bounds.
  */
-export function collectZLandmarks(
+export function extractPolygonZLandmarks(
   polygons: RenderedPolygon[],
-  rawMinY: number,
-  rawMaxY: number,
   waferWidth: number
 ): number[] {
-  const raw: number[] = [rawMinY, rawMaxY];
+  const raw: number[] = [];
   const minHorizRun = Math.max(8, waferWidth * 0.005);
 
   for (const poly of polygons) {
@@ -78,12 +75,24 @@ export function collectZLandmarks(
     }
   }
 
+  return raw;
+}
+
+/**
+ * Clamp, sort, and deduplicate raw Z-landmarks within 2 nm while pinning exact bounds.
+ */
+export function dedupeZLandmarks(
+  rawValues: number[],
+  rawMinY: number,
+  rawMaxY: number
+): number[] {
+  const raw: number[] = [rawMinY, rawMaxY, ...rawValues];
   raw.sort((a, b) => a - b);
 
   // Deduplicate landmarks within 2 nm (while pinning exact endpoints)
   const deduped: number[] = [];
   for (const y of raw) {
-    if (y < rawMinY - EPS || y > rawMaxY + EPS) continue;
+    if (!Number.isFinite(y) || y < rawMinY - EPS || y > rawMaxY + EPS) continue;
     const clamped = Math.max(rawMinY, Math.min(rawMaxY, y));
     if (deduped.length === 0) {
       deduped.push(clamped);
@@ -110,6 +119,24 @@ export function collectZLandmarks(
 }
 
 /**
+ * Collect physically meaningful vertical Z-landmarks from simulated polygons:
+ * - Every polygon's yMin & yMax
+ * - Horizontal plateau edges (trench floors, step tops, cavity roofs)
+ */
+export function collectZLandmarks(
+  polygons: RenderedPolygon[],
+  rawMinY: number,
+  rawMaxY: number,
+  waferWidth: number
+): number[] {
+  return dedupeZLandmarks(
+    extractPolygonZLandmarks(polygons, waferWidth),
+    rawMinY,
+    rawMaxY
+  );
+}
+
+/**
  * Effective log10 decade metric with a 250 nm floor so sub-micron films
  * (e.g. 20 nm gate oxide + 300 nm poly-Si) stay in true proportion within
  * the same nanoscale band, while separating from >= 1-2 um and 100-500 um regimes.
@@ -127,12 +154,16 @@ export function detectAutoZBreakpoints(
   rawMinY: number,
   rawMaxY: number,
   waferWidth: number,
-  maxBands = 5
+  maxBands = 5,
+  sharedLandmarks?: number[]
 ): number[] {
   const span = rawMaxY - rawMinY;
-  if (!(span > 10) || polygons.length === 0) return [];
+  const hasShared = Boolean(sharedLandmarks && sharedLandmarks.length > 0);
+  if (!(span > 10) || (!hasShared && polygons.length === 0)) return [];
 
-  const landmarks = collectZLandmarks(polygons, rawMinY, rawMaxY, waferWidth);
+  const landmarks = hasShared
+    ? dedupeZLandmarks(sharedLandmarks!, rawMinY, rawMaxY)
+    : collectZLandmarks(polygons, rawMinY, rawMaxY, waferWidth);
   if (landmarks.length <= 2) return [];
 
   interface RawBand {
@@ -350,6 +381,7 @@ export function computePiecewiseZTransform(params: {
   waferWidth: number;
   autoCompression?: number; // 0..1, default 0.75
   customConfig?: CustomZZonesConfig;
+  sharedLandmarks?: number[];
 }): PiecewiseZTransform {
   const {
     mode,
@@ -359,6 +391,7 @@ export function computePiecewiseZTransform(params: {
     waferWidth,
     autoCompression = 0.75,
     customConfig,
+    sharedLandmarks,
   } = params;
 
   if (mode === 'linear' || rawMaxY - rawMinY <= 10) {
@@ -366,7 +399,14 @@ export function computePiecewiseZTransform(params: {
   }
 
   if (mode === 'auto') {
-    const bps = detectAutoZBreakpoints(polygons, rawMinY, rawMaxY, waferWidth);
+    const bps = detectAutoZBreakpoints(
+      polygons,
+      rawMinY,
+      rawMaxY,
+      waferWidth,
+      5,
+      sharedLandmarks
+    );
     if (bps.length === 0) {
       return buildBandsFromWeights('auto', rawMinY, rawMaxY, [], [1]);
     }

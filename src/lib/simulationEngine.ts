@@ -25,6 +25,7 @@ import {
 } from './materials';
 import { getEtchRecipeById, getEtchRateNmMin } from './etchRates';
 import { resolveFlowParameters } from './variableUtils';
+import { extractPolygonZLandmarks, dedupeZLandmarks } from './piecewiseZScale';
 
 const DEFAULT_SAMPLE_COLUMNS = 500;
 
@@ -117,12 +118,19 @@ interface SimCheckpointState {
   activeFrames: { stepId: string; side: 'front' | 'back'; materialId: string }[];
 }
 
+interface CachedBoundsAndLandmarks {
+  minX: number;
+  maxX: number;
+  landmarks: number[];
+}
+
 interface CachedPrefixStep {
   stepRef: ProcessStep;
   stepSig: string;
   state: SimCheckpointState;
   rawMinY: number;
   rawMaxY: number;
+  boundsAndLandmarks?: CachedBoundsAndLandmarks;
 }
 
 interface PrefixSimCache {
@@ -134,6 +142,7 @@ interface PrefixSimCache {
   initState: SimCheckpointState;
   initRawMinY: number;
   initRawMaxY: number;
+  initBoundsAndLandmarks?: CachedBoundsAndLandmarks;
   steps: CachedPrefixStep[];
 }
 
@@ -447,16 +456,51 @@ function runCachedPrefixSteps(
   };
 }
 
+function computeCheckpointBoundsAndLandmarks(
+  state: SimCheckpointState,
+  rawMinY: number,
+  rawMaxY: number,
+  materials: Material[]
+): CachedBoundsAndLandmarks {
+  const safeMinY = rawMinY === Infinity ? 0 : rawMinY;
+  const safeMaxY = rawMaxY === -Infinity ? state.currentY : rawMaxY;
+  const polys = buildRenderPolygons(
+    {
+      width: state.width,
+      minY: safeMinY,
+      maxY: safeMaxY,
+      columns: state.columns,
+      stepSummaries: state.stepSummaries,
+      scallopWalls: state.scallopWalls,
+    },
+    materials
+  );
+  let minX = 0;
+  let maxX = state.width;
+  for (const poly of polys) {
+    if (poly.xMin < minX) minX = poly.xMin;
+    if (poly.xMax > maxX) maxX = poly.xMax;
+    for (const p of poly.points) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+    }
+  }
+  const landmarks = extractPolygonZLandmarks(polys, state.width);
+  return { minX, maxX, landmarks };
+}
+
 /**
- * Computes the global vertical bounds (minY, maxY in nm) across the starting substrate
- * and every enabled step, reusing cached pre-step simulation checkpoints when possible.
+ * Computes the global vertical bounds (minY, maxY in nm), horizontal bounds (minX, maxX),
+ * and optionally shared Z-landmarks across the starting substrate and every enabled step,
+ * reusing cached pre-step simulation checkpoints when possible.
  */
 export function computeFlowSharedYBounds(
   rawFlow: ProcessFlow,
-  alreadyResolved: boolean = false
-): { minY: number; maxY: number } {
+  alreadyResolved: boolean = false,
+  includeZLandmarks: boolean = false
+): { minY: number; maxY: number; minX: number; maxX: number; zLandmarks?: number[] } {
   const flow = alreadyResolved ? rawFlow : resolveFlowParameters(rawFlow);
-  const enabledSteps = flow.steps.filter((s) => s.enabled);
+  const enabledSteps = flow.steps.filter((s) => s.enabled !== false);
   const maxIdx = enabledSteps.length - 1;
   const { cache } = runCachedPrefixSteps(flow, enabledSteps, maxIdx);
 
@@ -472,7 +516,44 @@ export function computeFlowSharedYBounds(
   if (minY === Infinity) minY = 0;
   if (maxY === -Infinity) maxY = cache.initState.currentY;
 
-  return { minY, maxY };
+  let minX = 0;
+  let maxX = cache.initState.width || flow.substrateWidth || 10000;
+  let zLandmarks: number[] | undefined;
+
+  if (includeZLandmarks) {
+    if (!cache.initBoundsAndLandmarks) {
+      cache.initBoundsAndLandmarks = computeCheckpointBoundsAndLandmarks(
+        cache.initState,
+        cache.initRawMinY,
+        cache.initRawMaxY,
+        flow.materials
+      );
+    }
+    const rawLandmarks: number[] = [...cache.initBoundsAndLandmarks.landmarks];
+    if (cache.initBoundsAndLandmarks.minX < minX) minX = cache.initBoundsAndLandmarks.minX;
+    if (cache.initBoundsAndLandmarks.maxX > maxX) maxX = cache.initBoundsAndLandmarks.maxX;
+
+    for (let idx = 0; idx <= maxIdx; idx++) {
+      const cached = cache.steps[idx];
+      if (!cached.boundsAndLandmarks) {
+        cached.boundsAndLandmarks = computeCheckpointBoundsAndLandmarks(
+          cached.state,
+          cached.rawMinY,
+          cached.rawMaxY,
+          flow.materials
+        );
+      }
+      if (cached.boundsAndLandmarks.minX < minX) minX = cached.boundsAndLandmarks.minX;
+      if (cached.boundsAndLandmarks.maxX > maxX) maxX = cached.boundsAndLandmarks.maxX;
+      for (let k = 0; k < cached.boundsAndLandmarks.landmarks.length; k++) {
+        rawLandmarks.push(cached.boundsAndLandmarks.landmarks[k]);
+      }
+    }
+
+    zLandmarks = dedupeZLandmarks(rawLandmarks, minY, maxY);
+  }
+
+  return { minY, maxY, minX, maxX, zLandmarks };
 }
 
 function simulateCrossSectionInternal(
@@ -480,7 +561,7 @@ function simulateCrossSectionInternal(
   upToStepIndex?: number,
   recursionDepth: number = 0
 ): CrossSectionMesh {
-  const enabledSteps = flow.steps.filter((s) => s.enabled);
+  const enabledSteps = flow.steps.filter((s) => s.enabled !== false);
   const maxIdx =
     upToStepIndex !== undefined
       ? Math.min(upToStepIndex, enabledSteps.length - 1)
@@ -4057,7 +4138,36 @@ function applyEtchSide(
     if (accumDepth > maxBaseDepth) maxBaseDepth = accumDepth;
   }
 
-  const refDepthForScale = isRateDriven ? maxBaseDepth : depth;
+  let maxEtchableHorizon = maxBaseDepth;
+  if (isRateDriven && activeRecipe && isotropy > 0) {
+    let maxRateInWafer = 0;
+    for (let i = 0; i < columns.length; i++) {
+      const col = columns[i];
+      for (let s = 0; s < col.segments.length; s++) {
+        const seg = col.segments[s];
+        const mat = getMaterialById(materials, seg.materialId);
+        if (
+          mat.category === 'photoresist' &&
+          cfg?.etchType !== 'ashing' &&
+          targetMatId !== seg.materialId
+        ) {
+          continue;
+        }
+        if (stopLayerId && seg.materialId === stopLayerId) continue;
+        if (targetMatId !== 'all' && seg.materialId !== targetMatId) continue;
+        const r = getEtchRateNmMin(activeRecipe, seg.materialId);
+        if (r > maxRateInWafer) maxRateInWafer = r;
+      }
+    }
+    const horizon = maxRateInWafer * etchTimeMin;
+    if (horizon > maxEtchableHorizon) maxEtchableHorizon = horizon;
+  }
+
+  const refDepthForScale = isRateDriven
+    ? isotropy > 0
+      ? maxEtchableHorizon
+      : maxBaseDepth
+    : depth;
   if (refDepthForScale <= 0) {
     if (linkedRecipe && maskEtchTimeMin > 0) {
       applyPhotoresistMaskConsumption(
@@ -4289,6 +4399,7 @@ function applyEtchSide(
   // Convex corner acceleration for isotropic etching (wet-isotropic, isotropy >= 0.15, or isotropic materials in wet-koh)
   const isIsotropicEtch =
     cfg?.etchType === 'wet-isotropic' || isotropy >= 0.15 || isKohEtch;
+  const convexCornerColScale = new Float64Array(columns.length).fill(1);
   if (cfg?.convexCornerEffect && isIsotropicEtch) {
     const cornerBoostStrength = Math.max(0.05, cfg.convexCornerStrength ?? 0.6);
     const cornerFactors = computeConvexCornerFactors(
@@ -4306,7 +4417,9 @@ function applyEtchSide(
             : columns[i].segments[0];
         if (surfSeg && isCrystalMat(surfSeg.materialId)) continue;
       }
-      baseDepthPerCol[i] *= 1 + cornerBoostStrength * cornerFactors[i];
+      const boost = 1 + cornerBoostStrength * cornerFactors[i];
+      baseDepthPerCol[i] *= boost;
+      convexCornerColScale[i] = boost;
     }
   }
 
@@ -4525,6 +4638,7 @@ function applyEtchSide(
     winTop: number;
     reachY: number;
     kind: 'all' | 'crystal' | 'isotropic';
+    exactInterval?: boolean;
   }
   const colLateralWindows: (LateralReachWindow[] | undefined)[] = new Array(
     columns.length
@@ -4566,28 +4680,6 @@ function applyEtchSide(
     return curr;
   };
 
-  const mergeInterval = (
-    intervals: [number, number][],
-    addBot: number,
-    addTop: number
-  ): [number, number][] => {
-    if (addTop <= addBot) return intervals;
-    const combined = [...intervals, [addBot, addTop] as [number, number]].sort(
-      (a, b) => a[0] - b[0]
-    );
-    const merged: [number, number][] = [combined[0]];
-    for (let k = 1; k < combined.length; k++) {
-      const prev = merged[merged.length - 1];
-      const curr = combined[k];
-      if (curr[0] <= prev[1] + 1e-4) {
-        prev[1] = Math.max(prev[1], curr[1]);
-      } else {
-        merged.push(curr);
-      }
-    }
-    return merged;
-  };
-
   const addLateralWindow = (
     colIdx: number,
     winBot: number,
@@ -4607,6 +4699,7 @@ function applyEtchSide(
     }
     for (const existing of list) {
       if (
+        !existing.exactInterval &&
         existing.kind === kind &&
         Math.abs(existing.winBot - winBot) < 1e-4 &&
         Math.abs(existing.winTop - winTop) < 1e-4
@@ -4620,6 +4713,27 @@ function applyEtchSide(
       }
     }
     list.push({ winBot, winTop, reachY, kind });
+  };
+
+  const addExactLateralCut = (
+    colIdx: number,
+    cutBot: number,
+    cutTop: number,
+    kind: 'all' | 'crystal' | 'isotropic' = 'all'
+  ) => {
+    if (cutTop - cutBot <= 1e-4) return;
+    let list = colLateralWindows[colIdx];
+    if (!list) {
+      list = [];
+      colLateralWindows[colIdx] = list;
+    }
+    list.push({
+      winBot: cutBot,
+      winTop: cutTop,
+      reachY: targetSide === 'front' ? cutBot : cutTop,
+      kind,
+      exactInterval: true,
+    });
   };
 
   if (isotropy > 0 && isCrystallographic) {
@@ -5787,135 +5901,604 @@ function applyEtchSide(
       }
     }
   } else if (isotropy > 0 && !isReentrant && !isCrystallographic) {
-    for (let i = 0; i < columns.length; i++) {
-      const colI = columns[i];
-      if (colI.segments.length === 0) continue;
+    // 2D Fast Marching Eikonal Wavefront Solver for isotropic etching:
+    // Propagates continuously through open ambient surfaces, pre-existing undercut air cavities,
+    // buried channels, stepped corners, and multi-material rate stacks without clamping buried
+    // layers to vertical thickness or top-surface elevation.
+    const numCols = columns.length;
+    const totalBudget = activeRecipe ? etchTimeMin : depth;
 
-      const topSurfaceMat = getMaterialById(
-        materials,
-        targetSide === 'front'
-          ? colI.segments[colI.segments.length - 1].materialId
-          : colI.segments[0].materialId
-      );
-      const hasProtectiveResist =
-        topSurfaceMat.category === 'photoresist' && cfg?.etchType !== 'ashing';
-      if (hasProtectiveResist) continue;
+    if (totalBudget > 0 && numCols > 0) {
+      let minEtchSegBot = Infinity;
+      let maxEtchSegTop = -Infinity;
+      let lowestFrontAirY = Infinity;
+      let highestBackAirY = -Infinity;
+      let hasEmptyCol = false;
+      let maxEtchSpeed = 0;
 
-      const yAirI = targetSide === 'front' ? getTopY(colI) : getBottomY(colI);
-      const vReachI = verticalEtchFloor[i];
-      const localRz = Math.max(baseDepthPerCol[i], etchDepthPerCol[i]);
-      const effectiveRz = localRz > 0 ? localRz : refDepthForScale;
-      const effectiveRx = effectiveRz * isotropy;
-      if (effectiveRx <= 0) continue;
+      for (let c = 0; c < numCols; c++) {
+        const col = columns[c];
+        const colScale = convexCornerColScale[c] * colArdeLagRatio[c];
+        if (col.segments.length === 0) {
+          hasEmptyCol = true;
+          continue;
+        }
 
-      const colRadius = Math.ceil(effectiveRx / dx + 0.5);
-      let baseIntervals: [number, number][] =
-        targetSide === 'front'
-          ? [[vReachI, Infinity]]
-          : [[-Infinity, vReachI]];
-      baseIntervals = subtractColBarriers(baseIntervals, colI);
-      if (baseIntervals.length === 0) continue;
+        const topSeg = col.segments[col.segments.length - 1];
+        const botSeg = col.segments[0];
+        if (targetSide === 'front') {
+          if (!isBarrierSegment(topSeg) && topSeg.yTop < lowestFrontAirY) {
+            lowestFrontAirY = topSeg.yTop;
+          }
+        } else {
+          if (!isBarrierSegment(botSeg) && botSeg.yBottom > highestBackAirY) {
+            highestBackAirY = botSeg.yBottom;
+          }
+        }
 
-      for (const dir of [-1, 1] as const) {
-        let activeIntervals = baseIntervals;
-
-        for (let stepCols = 1; stepCols <= colRadius; stepCols++) {
-          const j = i + dir * stepCols;
-          if (j < 0 || j >= columns.length) break;
-          const distX = (stepCols - 0.5) * dx;
-          if (distX > effectiveRx) break;
-
-          activeIntervals = subtractColBarriers(activeIntervals, columns[j]);
-          // Protect slow-rate hardmask segments in neighbor columns from fast-layer lateral blowout
-          if (activeRecipe && colSurfaceRate[i] > 0) {
-            for (const seg of columns[j].segments) {
-              if (isBarrierSegment(seg)) continue;
-              if (getEtchRateNmMin(activeRecipe, seg.materialId) < 0.25 * colSurfaceRate[i]) {
-                activeIntervals = subtractBarrierInterval(
-                  activeIntervals,
-                  seg.yBottom,
-                  seg.yTop
-                );
-              }
+        for (let s = 0; s < col.segments.length; s++) {
+          const seg = col.segments[s];
+          if (s + 1 < col.segments.length) {
+            const nextSeg = col.segments[s + 1];
+            if (nextSeg.yBottom - seg.yTop > 1e-4) {
+              if (seg.yTop < lowestFrontAirY) lowestFrontAirY = seg.yTop;
+              if (nextSeg.yBottom > highestBackAirY) highestBackAirY = nextSeg.yBottom;
             }
           }
-          if (activeIntervals.length === 0) break;
+          if (isBarrierSegment(seg)) continue;
+          if (seg.yBottom < minEtchSegBot) minEtchSegBot = seg.yBottom;
+          if (seg.yTop > maxEtchSegTop) maxEtchSegTop = seg.yTop;
+          const baseSpd = activeRecipe ? getEtchRateNmMin(activeRecipe, seg.materialId) : 1;
+          const spd = baseSpd * colScale;
+          if (spd > maxEtchSpeed) maxEtchSpeed = spd;
+        }
+      }
 
-          const normX = distX / effectiveRx;
-          const curveDrop =
-            effectiveRz * Math.sqrt(Math.max(0, 1 - normX * normX));
+      if (minEtchSegBot < maxEtchSegTop && maxEtchSpeed > 0) {
+        const maxVertBudget = maxEtchSpeed * totalBudget;
+        const clampMinY =
+          targetSide === 'front'
+            ? hasEmptyCol || !Number.isFinite(lowestFrontAirY)
+              ? minEtchSegBot
+              : Math.max(minEtchSegBot, lowestFrontAirY - maxVertBudget - 50)
+            : minEtchSegBot;
+        const clampMaxY =
+          targetSide === 'back'
+            ? hasEmptyCol || !Number.isFinite(highestBackAirY)
+              ? maxEtchSegTop
+              : Math.min(maxEtchSegTop, highestBackAirY + maxVertBudget + 50)
+            : maxEtchSegTop;
 
-          if (targetSide === 'front') {
-            const rawCurvedY =
-              vReachI < yAirI
-                ? Math.max(vReachI, yAirI - curveDrop)
-                : yAirI;
-            // Expand along any contiguous etchable segment already reached by the wavefront
-            // (e.g., top poly rising slightly beneath a sloped mask ceiling) without crossing barriers.
-            if (vReachI < yAirI) {
-              const upperCurveY = yAirI + curveDrop;
-              for (const seg of columns[j].segments) {
-                if (isBarrierSegment(seg)) continue;
-                if (
-                  activeRecipe &&
-                  colSurfaceRate[i] > 0 &&
-                  getEtchRateNmMin(activeRecipe, seg.materialId) < 0.25 * colSurfaceRate[i]
-                ) {
+        if (clampMinY < clampMaxY) {
+          let totalReachableSolidSpan = 0;
+          for (let c = 0; c < numCols; c++) {
+            const segs = columns[c].segments;
+            for (let s = 0; s < segs.length; s++) {
+              const seg = segs[s];
+              if (isBarrierSegment(seg)) continue;
+              const lo = Math.max(seg.yBottom, clampMinY);
+              const hi = Math.min(seg.yTop, clampMaxY);
+              if (hi > lo + 1e-4) totalReachableSolidSpan += hi - lo;
+            }
+          }
+
+          if (totalReachableSolidSpan > 1e-4) {
+            const avgSolidH = totalReachableSolidSpan / numCols;
+            const dyTarget = Math.max(dx * 0.6, avgSolidH / 60);
+            const maxCellsPerSeg = 80;
+
+            const cellCol: number[] = [];
+            const cellYBot: number[] = [];
+            const cellYTop: number[] = [];
+            const cellYMid: number[] = [];
+            const cellH: number[] = [];
+            const cellIsAir: number[] = [];
+            const cellRate: number[] = [];
+            const cellUp: number[] = [];
+            const cellDown: number[] = [];
+            const cellSegIdx: number[] = [];
+
+            const colCellStart = new Int32Array(numCols);
+            const colCellEnd = new Int32Array(numCols);
+            const ambientSeedIds: number[] = [];
+
+            const pushCell = (
+              col: number,
+              yBot: number,
+              yTop: number,
+              isAir: number,
+              rate: number,
+              segIdx: number
+            ): number => {
+              const idx = cellCol.length;
+              cellCol.push(col);
+              cellYBot.push(yBot);
+              cellYTop.push(yTop);
+              const finiteBot = Number.isFinite(yBot) ? yBot : yTop - 1;
+              const finiteTop = Number.isFinite(yTop) ? yTop : yBot + 1;
+              cellYMid.push(0.5 * (finiteBot + finiteTop));
+              cellH.push(
+                Number.isFinite(yBot) && Number.isFinite(yTop) ? yTop - yBot : 0
+              );
+              cellIsAir.push(isAir);
+              cellRate.push(rate);
+              cellUp.push(-1);
+              cellDown.push(-1);
+              cellSegIdx.push(segIdx);
+              return idx;
+            };
+
+            for (let c = 0; c < numCols; c++) {
+              colCellStart[c] = cellCol.length;
+              const col = columns[c];
+              const segs = col.segments;
+              const colScale = convexCornerColScale[c] * colArdeLagRatio[c];
+              let prevNonBarrierIdx = -1;
+
+              if (segs.length === 0) {
+                const idx = pushCell(c, -Infinity, Infinity, 1, Infinity, -1);
+                ambientSeedIds.push(idx);
+                colCellEnd[c] = cellCol.length;
+                continue;
+              }
+
+              if (targetSide === 'back') {
+                const ambIdx = pushCell(c, -Infinity, segs[0].yBottom, 1, Infinity, -1);
+                ambientSeedIds.push(ambIdx);
+                prevNonBarrierIdx = ambIdx;
+              }
+
+              for (let s = 0; s < segs.length; s++) {
+                const seg = segs[s];
+                if (s > 0) {
+                  const prevSeg = segs[s - 1];
+                  if (seg.yBottom - prevSeg.yTop > 1e-4) {
+                    const gapIdx = pushCell(c, prevSeg.yTop, seg.yBottom, 1, Infinity, -1);
+                    if (prevNonBarrierIdx >= 0) {
+                      cellUp[prevNonBarrierIdx] = gapIdx;
+                      cellDown[gapIdx] = prevNonBarrierIdx;
+                    }
+                    prevNonBarrierIdx = gapIdx;
+                  }
+                }
+
+                if (isBarrierSegment(seg)) {
+                  prevNonBarrierIdx = -1;
                   continue;
                 }
-                const overlapsReached = activeIntervals.some(([a, b]) => {
-                  const ovBot = Math.max(seg.yBottom, a);
-                  const ovTop = Math.min(seg.yTop, b);
-                  return ovTop > ovBot && rawCurvedY < ovTop;
-                });
-                if (overlapsReached) {
-                  const expandTop = Math.min(seg.yTop, upperCurveY);
-                  const expandBot = Math.max(seg.yBottom, rawCurvedY);
-                  activeIntervals = mergeInterval(activeIntervals, expandBot, expandTop);
-                }
-              }
-            }
-            for (const [winBot, winTop] of activeIntervals) {
-              const reachY = Math.max(winBot, rawCurvedY);
-              if (winTop === Infinity && reachY < finalFrontReachY[j]) {
-                finalFrontReachY[j] = reachY;
-              }
-              addLateralWindow(j, winBot, winTop, reachY);
-            }
-          } else {
-            const rawCurvedY =
-              vReachI > yAirI
-                ? Math.min(vReachI, yAirI + curveDrop)
-                : yAirI;
-            if (vReachI > yAirI) {
-              const lowerCurveY = yAirI - curveDrop;
-              for (const seg of columns[j].segments) {
-                if (isBarrierSegment(seg)) continue;
-                if (
-                  activeRecipe &&
-                  colSurfaceRate[i] > 0 &&
-                  getEtchRateNmMin(activeRecipe, seg.materialId) < 0.25 * colSurfaceRate[i]
-                ) {
+
+                const lo = Math.max(seg.yBottom, clampMinY);
+                const hi = Math.min(seg.yTop, clampMaxY);
+                if (hi <= lo + 1e-4) {
+                  prevNonBarrierIdx = -1;
                   continue;
                 }
-                const overlapsReached = activeIntervals.some(([a, b]) => {
-                  const ovBot = Math.max(seg.yBottom, a);
-                  const ovTop = Math.min(seg.yTop, b);
-                  return ovTop > ovBot && rawCurvedY > ovBot;
-                });
-                if (overlapsReached) {
-                  const expandBot = Math.max(seg.yBottom, lowerCurveY);
-                  const expandTop = Math.min(seg.yTop, rawCurvedY);
-                  activeIntervals = mergeInterval(activeIntervals, expandBot, expandTop);
+
+                const spanH = hi - lo;
+                const k = Math.max(
+                  1,
+                  Math.min(maxCellsPerSeg, Math.ceil(spanH / dyTarget))
+                );
+                const subH = spanH / k;
+                const baseSpd = activeRecipe
+                  ? getEtchRateNmMin(activeRecipe, seg.materialId)
+                  : 1;
+                const spd = Math.max(1e-9, baseSpd * colScale);
+
+                if (lo > seg.yBottom + 1e-4) {
+                  prevNonBarrierIdx = -1;
+                }
+                for (let sub = 0; sub < k; sub++) {
+                  const b = lo + sub * subH;
+                  const t = sub === k - 1 ? hi : lo + (sub + 1) * subH;
+                  const cIdx = pushCell(c, b, t, 0, spd, s);
+                  if (prevNonBarrierIdx >= 0) {
+                    cellUp[prevNonBarrierIdx] = cIdx;
+                    cellDown[cIdx] = prevNonBarrierIdx;
+                  }
+                  prevNonBarrierIdx = cIdx;
+                }
+                if (hi < seg.yTop - 1e-4) {
+                  prevNonBarrierIdx = -1;
+                }
+              }
+
+              if (targetSide === 'front') {
+                const topSeg = segs[segs.length - 1];
+                const ambIdx = pushCell(c, topSeg.yTop, Infinity, 1, Infinity, -1);
+                if (prevNonBarrierIdx >= 0) {
+                  cellUp[prevNonBarrierIdx] = ambIdx;
+                  cellDown[ambIdx] = prevNonBarrierIdx;
+                }
+                ambientSeedIds.push(ambIdx);
+              }
+
+              colCellEnd[c] = cellCol.length;
+            }
+
+            const nCells = cellCol.length;
+            const cellT = new Float64Array(nCells).fill(Infinity);
+            const cellSettled = new Uint8Array(nCells);
+            const cellPureVert = new Uint8Array(nCells);
+
+            // Flat binary min-heap keyed by arrival time `cellT`
+            const heap = new Int32Array(nCells);
+            const heapPos = new Int32Array(nCells).fill(-1);
+            let heapSize = 0;
+
+            const heapSwap = (a: number, b: number) => {
+              const ca = heap[a];
+              const cb = heap[b];
+              heap[a] = cb;
+              heap[b] = ca;
+              heapPos[cb] = a;
+              heapPos[ca] = b;
+            };
+
+            const heapPushOrUpdate = (cIdx: number) => {
+              let pos = heapPos[cIdx];
+              if (pos < 0) {
+                pos = heapSize++;
+                heap[pos] = cIdx;
+                heapPos[cIdx] = pos;
+              }
+              const key = cellT[cIdx];
+              while (pos > 0) {
+                const parent = (pos - 1) >> 1;
+                if (cellT[heap[parent]] <= key) break;
+                heapSwap(pos, parent);
+                pos = parent;
+              }
+            };
+
+            const heapPop = (): number => {
+              const top = heap[0];
+              heapPos[top] = -1;
+              heapSize--;
+              if (heapSize > 0) {
+                const last = heap[heapSize];
+                heap[0] = last;
+                heapPos[last] = 0;
+                let pos = 0;
+                const key = cellT[last];
+                while (true) {
+                  const left = (pos << 1) + 1;
+                  if (left >= heapSize) break;
+                  const right = left + 1;
+                  let best = left;
+                  if (right < heapSize && cellT[heap[right]] < cellT[heap[left]]) {
+                    best = right;
+                  }
+                  if (key <= cellT[heap[best]]) break;
+                  heapSwap(pos, best);
+                  pos = best;
+                }
+              }
+              return top;
+            };
+
+            for (let i = 0; i < ambientSeedIds.length; i++) {
+              const id = ambientSeedIds[i];
+              cellT[id] = 0;
+              cellPureVert[id] = 1;
+              heapPushOrUpdate(id);
+            }
+
+            const findOverlappingRange = (
+              nbCol: number,
+              yLo: number,
+              yHi: number
+            ): [number, number] => {
+              const s = colCellStart[nbCol];
+              const e = colCellEnd[nbCol];
+              if (s >= e) return [0, -1];
+              // Binary search for first cell with yTop > yLo + 1e-4
+              let lo = s;
+              let hi = e;
+              while (lo < hi) {
+                const mid = (lo + hi) >> 1;
+                if (cellYTop[mid] <= yLo + 1e-4) lo = mid + 1;
+                else hi = mid;
+              }
+              const first = lo;
+              // Binary search for first cell with yBot >= yHi - 1e-4
+              lo = first;
+              hi = e;
+              while (lo < hi) {
+                const mid = (lo + hi) >> 1;
+                if (cellYBot[mid] < yHi - 1e-4) lo = mid + 1;
+                else hi = mid;
+              }
+              return [first, lo - 1];
+            };
+
+            const relaxSolidCell = (q: number, cornerTimeHint: number = Infinity) => {
+              if (cellSettled[q] || cellIsAir[q]) return;
+              const qCol = cellCol[q];
+              const qRate = cellRate[q];
+              const qHorizRate = qRate * isotropy;
+              const qH = cellH[q];
+              const qMid = cellYMid[q];
+              const qBot = cellYBot[q];
+              const qTop = cellYTop[q];
+
+              let bestVT = Infinity;
+              let bestVS = Infinity;
+              let bestVTotal = Infinity;
+              let bestVAirOrPure = 0;
+
+              for (const nb of [cellUp[q], cellDown[q]]) {
+                if (nb < 0 || !cellSettled[nb]) continue;
+                const sV = cellIsAir[nb]
+                  ? (0.5 * qH) / qRate
+                  : (0.5 * cellH[nb]) / cellRate[nb] + (0.5 * qH) / qRate;
+                const cand = cellT[nb] + sV;
+                if (cand < bestVTotal) {
+                  bestVTotal = cand;
+                  bestVT = cellT[nb];
+                  bestVS = sV;
+                  bestVAirOrPure = cellIsAir[nb] || cellPureVert[nb] ? 1 : 0;
+                }
+              }
+
+              let bestHT = Infinity;
+              let bestHS = Infinity;
+              let bestHTotal = Infinity;
+
+              for (const nbCol of [qCol - 1, qCol + 1]) {
+                if (nbCol < 0 || nbCol >= numCols) continue;
+                const [rStart, rEnd] = findOverlappingRange(nbCol, qBot, qTop);
+                for (let nb = rStart; nb <= rEnd; nb++) {
+                  if (!cellSettled[nb]) continue;
+                  let sH: number;
+                  if (cellIsAir[nb]) {
+                    const dz =
+                      qMid < cellYBot[nb]
+                        ? cellYBot[nb] - qMid
+                        : qMid > cellYTop[nb]
+                        ? qMid - cellYTop[nb]
+                        : 0;
+                    sH = Math.hypot((0.5 * dx) / qHorizRate, dz / qRate);
+                  } else {
+                    const dz = Math.abs(qMid - cellYMid[nb]);
+                    if (cellPureVert[nb]) {
+                      sH = Math.hypot((0.5 * dx) / qHorizRate, dz / qRate);
+                    } else {
+                      const dHoriz =
+                        (0.5 * dx) / (cellRate[nb] * isotropy) +
+                        (0.5 * dx) / qHorizRate;
+                      const dVert =
+                        (0.5 * dz) / cellRate[nb] + (0.5 * dz) / qRate;
+                      sH = Math.hypot(dHoriz, dVert);
+                    }
+                  }
+                  const cand = cellT[nb] + sH;
+                  if (cand < bestHTotal) {
+                    bestHTotal = cand;
+                    bestHT = cellT[nb];
+                    bestHS = sH;
+                  }
+                }
+              }
+
+              let tNew = Math.min(bestVTotal, bestHTotal, cornerTimeHint);
+              if (
+                Number.isFinite(bestVT) &&
+                Number.isFinite(bestHT) &&
+                bestVS > 1e-9 &&
+                bestHS > 1e-9
+              ) {
+                const invH2 = 1 / (bestHS * bestHS);
+                const invV2 = 1 / (bestVS * bestVS);
+                const a = invH2 + invV2;
+                const b = -2 * (bestHT * invH2 + bestVT * invV2);
+                const cVal = bestHT * bestHT * invH2 + bestVT * bestVT * invV2 - 1;
+                const disc = b * b - 4 * a * cVal;
+                if (disc >= 0) {
+                  const t2 = (-b + Math.sqrt(disc)) / (2 * a);
+                  if (t2 > Math.max(bestHT, bestVT) && t2 < tNew) {
+                    tNew = t2;
+                  }
+                }
+              }
+
+              if (tNew < cellT[q] - 1e-9) {
+                cellT[q] = tNew;
+                cellPureVert[q] =
+                  bestVAirOrPure &&
+                  bestVTotal <= bestHTotal + 1e-6 &&
+                  bestVTotal <= cornerTimeHint + 1e-6
+                    ? 1
+                    : 0;
+                heapPushOrUpdate(q);
+              }
+            };
+
+            const relaxAirCell = (q: number, candTime: number) => {
+              if (cellSettled[q] || !cellIsAir[q]) return;
+              if (candTime < cellT[q] - 1e-9) {
+                cellT[q] = candTime;
+                cellPureVert[q] = 1;
+                heapPushOrUpdate(q);
+              }
+            };
+
+            while (heapSize > 0) {
+              const p = heapPop();
+              const pt = cellT[p];
+              if (pt > totalBudget + 1e-6) break;
+              if (cellSettled[p]) continue;
+              cellSettled[p] = 1;
+
+              const pCol = cellCol[p];
+              const pBot = cellYBot[p];
+              const pTop = cellYTop[p];
+              const pIsAir = cellIsAir[p];
+
+              for (const nb of [cellUp[p], cellDown[p]]) {
+                if (nb < 0 || cellSettled[nb]) continue;
+                if (cellIsAir[nb]) {
+                  const stepCost = pIsAir ? 0 : (0.5 * cellH[p]) / cellRate[p];
+                  relaxAirCell(nb, pt + stepCost);
+                } else {
+                  relaxSolidCell(nb);
+                }
+              }
+
+              for (const nbCol of [pCol - 1, pCol + 1]) {
+                if (nbCol < 0 || nbCol >= numCols) continue;
+                const [rStart, rEnd] = findOverlappingRange(nbCol, pBot, pTop);
+                for (let nb = rStart; nb <= rEnd; nb++) {
+                  if (cellSettled[nb]) continue;
+                  if (cellIsAir[nb]) {
+                    const stepCost = pIsAir
+                      ? 0
+                      : (cellPureVert[p] ? 0.5 * dx : dx) /
+                        (cellRate[p] * isotropy);
+                    relaxAirCell(nb, pt + stepCost);
+                  } else {
+                    relaxSolidCell(nb);
+                  }
+                }
+
+                // Exposed air-corner contact when `p` is air and continues in `pCol` past `pBot`/`pTop`
+                if (pIsAir) {
+                  if (Number.isFinite(pBot) && cellDown[p] >= 0) {
+                    const [cStart, cEnd] = findOverlappingRange(nbCol, pBot - 1, pBot + 0.5);
+                    for (let nb = cStart; nb <= cEnd; nb++) {
+                      if (cellSettled[nb] || cellIsAir[nb]) continue;
+                      if (Math.abs(cellYTop[nb] - pBot) < 1e-3) {
+                        const dtCorner = Math.hypot(
+                          (0.5 * dx) / (cellRate[nb] * isotropy),
+                          (0.5 * cellH[nb]) / cellRate[nb]
+                        );
+                        relaxSolidCell(nb, pt + dtCorner);
+                      }
+                    }
+                  }
+                  if (Number.isFinite(pTop) && cellUp[p] >= 0) {
+                    const [cStart, cEnd] = findOverlappingRange(nbCol, pTop - 0.5, pTop + 1);
+                    for (let nb = cStart; nb <= cEnd; nb++) {
+                      if (cellSettled[nb] || cellIsAir[nb]) continue;
+                      if (Math.abs(cellYBot[nb] - pTop) < 1e-3) {
+                        const dtCorner = Math.hypot(
+                          (0.5 * dx) / (cellRate[nb] * isotropy),
+                          (0.5 * cellH[nb]) / cellRate[nb]
+                        );
+                        relaxSolidCell(nb, pt + dtCorner);
+                      }
+                    }
+                  }
                 }
               }
             }
-            for (const [winBot, winTop] of activeIntervals) {
-              const reachY = Math.min(winTop, rawCurvedY);
-              if (winBot === -Infinity && reachY > finalFrontReachY[j]) {
-                finalFrontReachY[j] = reachY;
+
+            // Reconstruct exact sub-cell etched intervals per column with zero-sliver boundary interpolation
+            for (let c = 0; c < numCols; c++) {
+              const col = columns[c];
+              if (col.segments.length === 0) continue;
+              const surfY = targetSide === 'front' ? getTopY(col) : getBottomY(col);
+              finalFrontReachY[c] = surfY;
+
+              const cStart = colCellStart[c];
+              const cEnd = colCellEnd[c];
+              let pendingBot = NaN;
+              let pendingTop = NaN;
+
+              const flushCut = () => {
+                if (!Number.isNaN(pendingBot) && pendingTop - pendingBot > 1e-4) {
+                  addExactLateralCut(c, pendingBot, pendingTop);
+                }
+                pendingBot = NaN;
+                pendingTop = NaN;
+              };
+
+              const pushCut = (b: number, t: number) => {
+                if (t - b <= 1e-4) return;
+                if (Number.isNaN(pendingBot)) {
+                  pendingBot = b;
+                  pendingTop = t;
+                } else if (b <= pendingTop + 1e-3) {
+                  if (t > pendingTop) pendingTop = t;
+                } else {
+                  flushCut();
+                  pendingBot = b;
+                  pendingTop = t;
+                }
+              };
+
+              for (let idx = cStart; idx < cEnd; idx++) {
+                if (cellIsAir[idx]) {
+                  flushCut();
+                  continue;
+                }
+                const uT = cellT[idx];
+                const uBot = cellYBot[idx];
+                const uTop = cellYTop[idx];
+                const uH = cellH[idx];
+                const uRate = cellRate[idx];
+                const dtHalf = (0.5 * uH) / uRate;
+
+                const up = cellUp[idx];
+                const dn = cellDown[idx];
+                const upT = up >= 0 ? cellT[up] : Infinity;
+                const dnT = dn >= 0 ? cellT[dn] : Infinity;
+
+                let tTopFace =
+                  up < 0
+                    ? Infinity
+                    : cellIsAir[up]
+                    ? upT
+                    : (upT * uH + uT * cellH[up]) / (uH + cellH[up]);
+                let tBotFace =
+                  dn < 0
+                    ? Infinity
+                    : cellIsAir[dn]
+                    ? dnT
+                    : (dnT * uH + uT * cellH[dn]) / (uH + cellH[dn]);
+
+                if (!Number.isFinite(tBotFace) && Number.isFinite(tTopFace) && uT > tTopFace) {
+                  tBotFace = uT + Math.min(dtHalf, uT - tTopFace);
+                }
+                if (!Number.isFinite(tTopFace) && Number.isFinite(tBotFace) && uT > tBotFace) {
+                  tTopFace = uT + Math.min(dtHalf, uT - tBotFace);
+                }
+
+                const fromAbove = Number.isFinite(tTopFace) && tTopFace < uT - 1e-7;
+                const fromBelow = Number.isFinite(tBotFace) && tBotFace < uT - 1e-7;
+
+                if (fromAbove && (!fromBelow || tTopFace <= tBotFace)) {
+                  const endT = Number.isFinite(tBotFace) ? Math.max(uT, tBotFace) : uT + dtHalf;
+                  if (totalBudget >= endT - 1e-7) {
+                    pushCut(uBot, uTop);
+                  } else if (totalBudget > tTopFace + 1e-7) {
+                    const frac =
+                      totalBudget <= uT
+                        ? 0.5 * ((totalBudget - tTopFace) / Math.max(1e-9, uT - tTopFace))
+                        : 0.5 + 0.5 * ((totalBudget - uT) / Math.max(1e-9, endT - uT));
+                    const cutH = Math.max(0, Math.min(1, frac)) * uH;
+                    pushCut(uTop - cutH, uTop);
+                  }
+                } else if (fromBelow) {
+                  const endT = Number.isFinite(tTopFace) ? Math.max(uT, tTopFace) : uT + dtHalf;
+                  if (totalBudget >= endT - 1e-7) {
+                    pushCut(uBot, uTop);
+                  } else if (totalBudget > tBotFace + 1e-7) {
+                    const frac =
+                      totalBudget <= uT
+                        ? 0.5 * ((totalBudget - tBotFace) / Math.max(1e-9, uT - tBotFace))
+                        : 0.5 + 0.5 * ((totalBudget - uT) / Math.max(1e-9, endT - uT));
+                    const cutH = Math.max(0, Math.min(1, frac)) * uH;
+                    pushCut(uBot, uBot + cutH);
+                  }
+                } else {
+                  // Arrived laterally at this elevation
+                  if (uT <= totalBudget + 1e-7) {
+                    pushCut(uBot, uTop);
+                  }
+                }
               }
-              addLateralWindow(j, winBot, winTop, reachY);
+              flushCut();
             }
           }
         }
@@ -6036,10 +6619,16 @@ function applyEtchSide(
           for (const w of latWindows) {
             if (w.kind !== 'all' && w.kind !== segKind) continue;
             if (w.winBot >= seg.yTop || w.winTop <= seg.yBottom) continue;
-            const cutBot =
-              targetSide === 'front' ? Math.max(w.winBot, w.reachY) : w.winBot;
-            const cutTop =
-              targetSide === 'front' ? w.winTop : Math.min(w.winTop, w.reachY);
+            const cutBot = w.exactInterval
+              ? w.winBot
+              : targetSide === 'front'
+              ? Math.max(w.winBot, w.reachY)
+              : w.winBot;
+            const cutTop = w.exactInterval
+              ? w.winTop
+              : targetSide === 'front'
+              ? w.winTop
+              : Math.min(w.winTop, w.reachY);
             if (cutTop > cutBot) {
               keptPieces = subtractBarrierInterval(keptPieces, cutBot, cutTop);
               if (keptPieces.length === 0) break;

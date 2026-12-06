@@ -52,7 +52,7 @@ import {
   getMechanismLabel,
   SUB_MECHANISM_OPTIONS,
 } from '../lib/toolLibrary';
-import { getDefaultStepTitle } from '../lib/stepDefaults';
+import { getDefaultStepTitle, getStripActionTitle } from '../lib/stepDefaults';
 import { resolveResistMaterialId, getMaterialById } from '../lib/materials';
 import { resolveFlowParameters } from '../lib/variableUtils';
 import {
@@ -719,9 +719,19 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
     const template = createDefaultStep(nextType, flow.substrateWidth);
     const oldDefaultTitle = getDefaultStepTitle(step.type).trim().toLowerCase();
     const currentTitle = step.title.trim();
+    const nextStripTypeForTitle =
+      nextType === 'strip' && step.strip?.stripType === 'sacrificial-release'
+        ? 'sacrificial-release'
+        : nextType === 'liftoff'
+        ? 'metal-liftoff'
+        : nextType === 'strip'
+        ? 'resist-strip'
+        : undefined;
     const nextTitle =
       !currentTitle || currentTitle.toLowerCase() === oldDefaultTitle
-        ? getDefaultStepTitle(nextType)
+        ? nextStripTypeForTitle
+          ? getStripActionTitle(nextStripTypeForTitle)
+          : getDefaultStepTitle(nextType)
         : step.title;
 
     const nextSide = step.side !== undefined ? step.side : template.side;
@@ -1430,11 +1440,14 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
           {step.type === 'strip' && strip && (
             <select
               value={strip.stripType}
-              onChange={(e) =>
-                patchStrip({
-                  stripType: e.target.value as StripConfig['stripType'],
-                })
-              }
+              onChange={(e) => {
+                const nextStripType = e.target.value as StripConfig['stripType'];
+                onUpdateStepAtIndex(idx, {
+                  ...step,
+                  title: getStripActionTitle(nextStripType),
+                  strip: { ...strip, stripType: nextStripType },
+                });
+              }}
               className="w-full px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700/80 text-[10.5px] text-slate-200 focus:outline-none cursor-pointer"
             >
               <option value="resist-strip">Resist Strip</option>

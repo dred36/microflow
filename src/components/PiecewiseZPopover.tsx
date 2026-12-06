@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Material, RenderedPolygon } from '../types/microfab';
 import {
   PiecewiseZMode,
@@ -13,7 +13,16 @@ import {
   getMaterialsInZBand,
 } from '../lib/piecewiseZScale';
 import { ThicknessUnit, formatThickness } from '../lib/units';
-import { Plus, Trash2, Sparkles, X, MousePointerClick, SplitSquareVertical } from 'lucide-react';
+import {
+  Plus,
+  Trash2,
+  Sparkles,
+  X,
+  MousePointerClick,
+  SplitSquareVertical,
+  Pencil,
+  Check,
+} from 'lucide-react';
 
 interface BufferedNumberInputProps {
   value: number;
@@ -110,6 +119,8 @@ interface PiecewiseZPopoverProps {
   onHoverZone?: (zoneIdx: number | null) => void;
   canvasToolMode?: CustomZCanvasTool;
   onChangeCanvasToolMode?: (next: CustomZCanvasTool) => void;
+  isCustomEditing?: boolean;
+  onToggleCustomEditing?: () => void;
 }
 
 export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
@@ -132,9 +143,33 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
   onHoverZone,
   canvasToolMode = 'none',
   onChangeCanvasToolMode,
+  isCustomEditing = false,
+  onToggleCustomEditing,
 }) => {
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const [alignMode, setAlignMode] = useState<'right' | 'left' | 'shift-left'>('right');
   const { rawMinY, rawMaxY } = zTransform;
   const worldSpan = Math.max(10, rawMaxY - rawMinY);
+
+  useLayoutEffect(() => {
+    const el = popoverRef.current;
+    if (!el) return;
+    const parent = el.offsetParent as HTMLElement | null;
+    const card = (el.closest('[data-canvas-card]') as HTMLElement | null) ?? document.documentElement;
+    if (!parent) return;
+    const parentRect = parent.getBoundingClientRect();
+    const cardRect = card.getBoundingClientRect();
+    const popWidth = el.offsetWidth || 360;
+    const spaceOnLeft = parentRect.right - cardRect.left;
+    const spaceOnRight = cardRect.right - parentRect.left;
+    if (spaceOnLeft >= popWidth + 8) {
+      setAlignMode('right');
+    } else if (spaceOnRight >= popWidth + 8) {
+      setAlignMode('left');
+    } else {
+      setAlignMode('shift-left');
+    }
+  }, [mode]);
 
   // Display bands top-to-bottom so top surface films appear at the top
   const bandsTopToBottom = [...zTransform.bands].reverse();
@@ -242,9 +277,16 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
 
   return (
     <div
+      ref={popoverRef}
       onPointerDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
-      className="absolute right-0 top-full mt-1.5 z-40 w-80 sm:w-[360px] max-w-[calc(100vw-2rem)] bg-slate-900/98 backdrop-blur-md border border-slate-700 rounded-xl shadow-2xl p-3 text-xs text-slate-200 space-y-2.5"
+      className={`absolute ${
+        alignMode === 'right'
+          ? 'right-0'
+          : alignMode === 'left'
+          ? 'left-0'
+          : '-left-20'
+      } top-full mt-1.5 z-40 w-[min(340px,calc(100vw-1.5rem))] sm:w-[360px] max-w-[calc(100vw-1.5rem)] bg-slate-900/98 backdrop-blur-md border border-slate-700 rounded-xl shadow-2xl p-3 text-xs text-slate-200 space-y-2.5`}
     >
       {/* Header */}
       <div className="flex items-center justify-between gap-2">
@@ -423,7 +465,50 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
       {/* Custom Mode Content */}
       {mode === 'custom' && (
         <div className="space-y-2">
-          {onChangeCanvasToolMode && (
+          {/* Edit Mode Toggle */}
+          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950/90 border border-slate-800">
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium text-slate-200">
+                {isCustomEditing ? 'Custom Z Editing Active' : 'Custom Z Editing Off'}
+              </div>
+              <div className="text-[9.5px] text-slate-400">
+                {isCustomEditing
+                  ? 'Canvas Custom Z bar & break tools visible'
+                  : 'Toggle editing to modify zones & show canvas bar'}
+              </div>
+            </div>
+            {onToggleCustomEditing && (
+              <button
+                type="button"
+                onClick={onToggleCustomEditing}
+                aria-pressed={isCustomEditing}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[10.5px] font-semibold shrink-0 transition-colors ${
+                  isCustomEditing
+                    ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/70 text-amber-200'
+                    : 'bg-sky-600 hover:bg-sky-500 border-sky-500 text-white shadow-sm'
+                }`}
+                title={
+                  isCustomEditing
+                    ? 'Stop editing custom Z zones and hide the canvas Custom Z window'
+                    : 'Allow editing custom Z zones and show the canvas Custom Z window'
+                }
+              >
+                {isCustomEditing ? (
+                  <>
+                    <Check className="w-3 h-3" />
+                    <span>Stop Editing</span>
+                  </>
+                ) : (
+                  <>
+                    <Pencil className="w-3 h-3" />
+                    <span>Allow Editing</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+
+          {isCustomEditing && onChangeCanvasToolMode && (
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
@@ -473,17 +558,20 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
               const userGain = band.userGain ?? 1;
               // Breakpoint immediately BELOW this band (between zoneIdx-1 and zoneIdx)
               const lowerBpIdx = zoneIdx - 1;
-              const isSelected = selectedZoneIdx === zoneIdx;
+              const isSelected = isCustomEditing && selectedZoneIdx === zoneIdx;
               const isHovered = hoveredZoneIdx === zoneIdx;
               const bandMats = materialsByBandId.get(band.id) || [];
               return (
                 <React.Fragment key={band.id}>
                   <div
                     onMouseEnter={() => onHoverZone?.(zoneIdx)}
-                    onClick={() =>
-                      onSelectZone?.(isSelected ? null : zoneIdx)
-                    }
-                    className={`rounded-lg border p-2 space-y-1.5 transition-colors cursor-pointer ${
+                    onClick={() => {
+                      if (!isCustomEditing) return;
+                      onSelectZone?.(isSelected ? null : zoneIdx);
+                    }}
+                    className={`rounded-lg border p-2 space-y-1.5 transition-colors ${
+                      isCustomEditing ? 'cursor-pointer' : ''
+                    } ${
                       isSelected
                         ? 'bg-cyan-950/35 border-cyan-400/75 shadow-[0_0_0_1px_rgba(34,211,238,0.25)]'
                         : isHovered
@@ -532,37 +620,39 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
                       </div>
                     )}
 
-                    <div
-                      className="flex items-center justify-between gap-2"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <span className="text-[10px] text-slate-400">Weight (×):</span>
-                      <div className="flex items-center gap-1">
-                        {[0.1, 1, 10, 50].map((preset) => (
-                          <button
-                            key={preset}
-                            type="button"
-                            onClick={() => handleUpdateZoneGain(zoneIdx, preset)}
-                            className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono border transition-colors ${
-                              Math.abs(userGain - preset) < 1e-4
-                                ? 'bg-sky-600/30 border-sky-500 text-sky-200'
-                                : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-50'
-                            }`}
-                          >
-                            {preset}×
-                          </button>
-                        ))}
-                        <BufferedNumberInput
-                          value={userGain}
-                          min={0.001}
-                          max={10000}
-                          decimals={3}
-                          ariaLabel={`Zone ${zoneIdx + 1} weight`}
-                          onCommit={(v) => handleUpdateZoneGain(zoneIdx, v)}
-                          className="w-14 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-50 font-mono text-[10.5px] text-right focus:outline-none focus:border-sky-500"
-                        />
+                    {isCustomEditing && (
+                      <div
+                        className="flex items-center justify-between gap-2"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <span className="text-[10px] text-slate-400">Weight (×):</span>
+                        <div className="flex items-center gap-1">
+                          {[0.1, 1, 10, 50].map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => handleUpdateZoneGain(zoneIdx, preset)}
+                              className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono border transition-colors ${
+                                Math.abs(userGain - preset) < 1e-4
+                                  ? 'bg-sky-600/30 border-sky-500 text-sky-200'
+                                  : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-50'
+                              }`}
+                            >
+                              {preset}×
+                            </button>
+                          ))}
+                          <BufferedNumberInput
+                            value={userGain}
+                            min={0.001}
+                            max={10000}
+                            decimals={3}
+                            ariaLabel={`Zone ${zoneIdx + 1} weight`}
+                            onCommit={(v) => handleUpdateZoneGain(zoneIdx, v)}
+                            className="w-14 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-50 font-mono text-[10.5px] text-right focus:outline-none focus:border-sky-500"
+                          />
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </div>
 
                   {lowerBpIdx >= 0 && renderIdx < bandsTopToBottom.length - 1 && (
@@ -570,25 +660,31 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
                       <span className="text-sky-300 font-medium shrink-0">
                         Break Z (µm):
                       </span>
-                      <div className="flex items-center gap-1.5">
-                        <BufferedNumberInput
-                          value={band.yMin / 1000}
-                          min={(rawMinY + 5) / 1000}
-                          max={(rawMaxY - 5) / 1000}
-                          decimals={3}
-                          ariaLabel={`Breakpoint ${lowerBpIdx + 1} in microns`}
-                          onCommit={(v) => handleUpdateBreakpointUm(lowerBpIdx, v)}
-                          className="w-20 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-slate-50 font-mono text-[10.5px] text-right focus:outline-none focus:border-sky-500"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveBreakpoint(lowerBpIdx)}
-                          className="p-0.5 rounded text-slate-400 hover:text-rose-300 hover:bg-slate-800 transition-colors"
-                          title="Remove breakpoint (merge zones)"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </div>
+                      {isCustomEditing ? (
+                        <div className="flex items-center gap-1.5">
+                          <BufferedNumberInput
+                            value={band.yMin / 1000}
+                            min={(rawMinY + 5) / 1000}
+                            max={(rawMaxY - 5) / 1000}
+                            decimals={3}
+                            ariaLabel={`Breakpoint ${lowerBpIdx + 1} in microns`}
+                            onCommit={(v) => handleUpdateBreakpointUm(lowerBpIdx, v)}
+                            className="w-20 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-slate-50 font-mono text-[10.5px] text-right focus:outline-none focus:border-sky-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveBreakpoint(lowerBpIdx)}
+                            className="p-0.5 rounded text-slate-400 hover:text-rose-300 hover:bg-slate-800 transition-colors"
+                            title="Remove breakpoint (merge zones)"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="font-mono text-slate-300">
+                          {(band.yMin / 1000).toFixed(3)} µm
+                        </span>
+                      )}
                     </div>
                   )}
                 </React.Fragment>
@@ -596,25 +692,27 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
             })}
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={handleSplitTallestZone}
-              className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-200 text-[11px] font-medium transition-colors"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Split Zone</span>
-            </button>
-            <button
-              type="button"
-              onClick={onSeedCustomFromAuto}
-              className="flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-slate-50 text-[11px] font-medium transition-colors"
-              title="Reset breakpoints from Auto decade detection"
-            >
-              <Sparkles className="w-3 h-3" />
-              <span>Auto-Detect</span>
-            </button>
-          </div>
+          {isCustomEditing && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleSplitTallestZone}
+                className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-200 text-[11px] font-medium transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Split Zone</span>
+              </button>
+              <button
+                type="button"
+                onClick={onSeedCustomFromAuto}
+                className="flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-slate-50 text-[11px] font-medium transition-colors"
+                title="Reset breakpoints from Auto decade detection"
+              >
+                <Sparkles className="w-3 h-3" />
+                <span>Auto-Detect</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

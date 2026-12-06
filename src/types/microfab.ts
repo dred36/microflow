@@ -500,6 +500,18 @@ export interface WaferEdgeConfig {
   viewSpanMm?: number; // Simulated radial perimeter span in mm (default 5.5 mm)
 }
 
+export interface ProcessZScalingSettings {
+  zScale?: number;
+  zAspect1to1?: boolean;
+  lockSharedYScale?: boolean;
+  piecewiseMode?: 'linear' | 'auto' | 'custom';
+  autoCompression?: number;
+  customZConfig?: {
+    breakpointsNm: number[];
+    zoneGains: number[];
+  };
+}
+
 export interface ProcessFlow {
   id: string;
   title: string;
@@ -520,6 +532,7 @@ export interface ProcessFlow {
   paramBindings?: Record<string, string>; // Flow-level parameter bindings (e.g. substrateWidth)
   specifications?: ProcessSpecification[]; // Process control specs (Target, USL, LSL & category)
   waferEdge?: WaferEdgeConfig; // Wafer edge condition & bevel simulation configuration
+  zScaling?: ProcessZScalingSettings; // Saved Z-scaling, aspect, shared Y, and piecewise Z-map settings
 }
 
 /**

@@ -48,7 +48,7 @@ import {
   buildToolRecipeFromTool,
   getMechanismLabel,
 } from '../lib/toolLibrary';
-import { getDefaultStepTitle } from '../lib/stepDefaults';
+import { getDefaultStepTitle, getStripActionTitle } from '../lib/stepDefaults';
 import {
   createStepVariant,
   duplicateStepVariant,
@@ -1115,14 +1115,16 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                     };
                   }
                   if (newType === 'strip') {
+                    const nextStripType =
+                      step.strip?.stripType === 'sacrificial-release'
+                        ? 'sacrificial-release'
+                        : 'resist-strip';
                     patch.strip = {
                       solvent: step.strip?.solvent || 'O₂ Plasma Ashing',
                       ...step.strip,
-                      stripType:
-                        step.strip?.stripType === 'sacrificial-release'
-                          ? 'sacrificial-release'
-                          : 'resist-strip',
+                      stripType: nextStripType,
                     };
+                    patch.title = getStripActionTitle(nextStripType);
                   }
                   if (newType === 'liftoff') {
                     patch.strip = {
@@ -1130,6 +1132,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                       ...step.strip,
                       stripType: 'metal-liftoff',
                     };
+                    patch.title = getStripActionTitle('metal-liftoff');
                   }
                   if (newType === 'cmp' && !step.cmp) {
                     patch.cmp = {
@@ -4223,14 +4226,16 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                   </label>
                   <select
                     value={step.strip?.stripType || (step.type === 'liftoff' ? 'metal-liftoff' : 'resist-strip')}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextStripType = e.target.value as NonNullable<ProcessStep['strip']>['stripType'];
                       handleUpdate({
+                        title: getStripActionTitle(nextStripType),
                         strip: {
                           ...(step.strip || { solvent: 'Acetone / Plasma' }),
-                          stripType: e.target.value as any,
+                          stripType: nextStripType,
                         },
-                      })
-                    }
+                      });
+                    }}
                     className="w-full px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[11px] focus:outline-none focus:border-sky-500"
                   >
                     <option value="resist-strip">Standard Resist Strip (Dissolves PR only)</option>
