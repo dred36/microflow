@@ -33,6 +33,8 @@ interface BatchExportModalProps {
   flow: ProcessFlow;
   thicknessUnit?: ThicknessUnit;
   initialTheme?: 'paper' | 'dark';
+  initialRenderMode?: 'hatch' | 'solid';
+  initialShowOutlines?: boolean;
   onClose: () => void;
 }
 
@@ -40,14 +42,16 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
   flow,
   thicknessUnit = 'nm',
   initialTheme = 'paper',
+  initialRenderMode = 'hatch',
+  initialShowOutlines = true,
   onClose,
 }) => {
   const [format, setFormat] = useState<'svg' | 'png'>('svg');
   const [pngScale, setPngScale] = useState<1 | 2 | 3>(2);
   const [delivery, setDelivery] = useState<'zip' | 'individual'>('zip');
   const [theme, setTheme] = useState<'paper' | 'dark'>(initialTheme);
-  const [renderMode, setRenderMode] = useState<'hatch' | 'solid'>('hatch');
-  const [showOutlines, setShowOutlines] = useState<boolean>(true);
+  const [renderMode, setRenderMode] = useState<'hatch' | 'solid'>(initialRenderMode);
+  const [showOutlines, setShowOutlines] = useState<boolean>(initialShowOutlines);
   const [showHeader, setShowHeader] = useState<boolean>(true);
   const [showAxes, setShowAxes] = useState<boolean>(true);
   const [showLegend, setShowLegend] = useState<boolean>(true);

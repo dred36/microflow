@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useRef, useState, useMemo, useCallback, useEffect, useLayoutEffect } from 'react';
+import React, { useRef, useState, useMemo, useCallback, useEffect, useLayoutEffect, memo } from 'react';
 import {
   ProcessFlow,
   ProcessStep,
@@ -108,6 +108,80 @@ interface InsetStepOption {
   title: string;
 }
 
+interface WaferPolygonPathItem {
+  poly: RenderedPolygon;
+  mat: Material;
+  pathStr: string;
+}
+
+interface WaferLayersGroupProps {
+  items: WaferPolygonPathItem[];
+  renderMode: 'hatch' | 'solid';
+  showOutlines: boolean;
+  pickReleaseMode: boolean;
+  onHoverPolygon: (poly: RenderedPolygon | null, clientX?: number, clientY?: number) => void;
+}
+
+const WaferLayersGroup = memo<WaferLayersGroupProps>(
+  ({ items, renderMode, showOutlines, pickReleaseMode, onHoverPolygon }) => (
+    <g id="wafer-layers">
+      {items.map(({ poly, mat, pathStr }) => {
+        const fillRef =
+          renderMode === 'hatch'
+            ? `url(#mat-fill-${mat.id})`
+            : mat.color;
+        return (
+          <path
+            key={poly.id}
+            d={pathStr}
+            fill={fillRef}
+            fillOpacity={pickReleaseMode ? 0.65 : 1}
+            stroke={showOutlines ? mat.strokeColor || '#1e293b' : 'none'}
+            strokeWidth={showOutlines ? 1.2 : 0}
+            className="cursor-pointer"
+            onMouseEnter={(e) => onHoverPolygon(poly, e.clientX, e.clientY)}
+            onMouseLeave={() => onHoverPolygon(null)}
+          />
+        );
+      })}
+    </g>
+  )
+);
+
+interface GhostPolygonPathItem {
+  poly: RenderedPolygon;
+  pathStr: string;
+}
+
+interface GhostLayersGroupProps {
+  items: GhostPolygonPathItem[];
+  hoveredGhostId?: string;
+  onHoverGhostPolygon: (poly: RenderedPolygon | null, clientX?: number, clientY?: number) => void;
+}
+
+const GhostLayersGroup = memo<GhostLayersGroupProps>(
+  ({ items, hoveredGhostId, onHoverGhostPolygon }) => (
+    <g id="sacrificial-release-ghosts">
+      {items.map(({ poly, pathStr }) => {
+        const isGhostHovered = hoveredGhostId === poly.id;
+        return (
+          <path
+            key={`ghost_${poly.id}`}
+            d={pathStr}
+            fill={isGhostHovered ? 'rgba(16, 185, 129, 0.28)' : 'rgba(251, 191, 36, 0.14)'}
+            stroke={isGhostHovered ? '#34d399' : '#fbbf24'}
+            strokeWidth={isGhostHovered ? 2.5 : 1.6}
+            strokeDasharray="4 3"
+            className="cursor-crosshair"
+            onMouseEnter={(e) => onHoverGhostPolygon(poly, e.clientX, e.clientY)}
+            onMouseLeave={() => onHoverGhostPolygon(null)}
+          />
+        );
+      })}
+    </g>
+  )
+);
+
 interface CrossSectionCanvasProps {
   mesh: CrossSectionMesh;
   polygons: RenderedPolygon[];
@@ -134,6 +208,7 @@ interface CrossSectionCanvasProps {
   activeStepTitle?: string;
   activeStepSide?: ProcessSide;
   activeStepType?: ProcessStepType;
+  activeStepDisabled?: boolean;
   activeStepNotes?: string;
   activeLithography?: LithographyConfig;
   alignmentMarks?: GlobalAlignmentMark[];
@@ -216,6 +291,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   activeStepTitle,
   activeStepSide,
   activeStepType,
+  activeStepDisabled = false,
   activeStepNotes,
   activeLithography,
   alignmentMarks = [],
@@ -401,6 +477,23 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   const [mousePos, setMousePos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [hoverWorldPos, setHoverWorldPos] = useState<{ x: number; y: number } | null>(null);
   const [hoverSvgPos, setHoverSvgPos] = useState<{ x: number; y: number } | null>(null);
+
+  const hoveredPolygonRef = useRef<RenderedPolygon | null>(null);
+  hoveredPolygonRef.current = hoveredPolygon;
+  const hoveredGhostPolygonRef = useRef<RenderedPolygon | null>(null);
+  hoveredGhostPolygonRef.current = hoveredGhostPolygon;
+  const latestPointerClientRef = useRef<{ clientX: number; clientY: number } | null>(null);
+  const pointerMoveRafRef = useRef<number | null>(null);
+  const latestMoveHandlerRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    return () => {
+      if (pointerMoveRafRef.current !== null) {
+        window.cancelAnimationFrame(pointerMoveRafRef.current);
+        pointerMoveRafRef.current = null;
+      }
+    };
+  }, []);
 
   // Display toggles
   const [showOutlines, setShowOutlines] = useState<boolean>(
@@ -920,17 +1013,182 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   );
 
   // Convert polygon points to SVG path with Z-scale
-  const getTransformedPath = (pts: { x: number; y: number }[]) => {
-    if (pts.length < 3) return '';
-    const first = toScreen(pts[0].x, pts[0].y);
-    let d = `M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`;
-    for (let i = 1; i < pts.length; i++) {
-      const p = toScreen(pts[i].x, pts[i].y);
-      d += ` L ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+  const getTransformedPath = useCallback(
+    (pts: { x: number; y: number }[]) => {
+      if (pts.length < 3) return '';
+      const first = toScreen(pts[0].x, pts[0].y);
+      let d = `M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`;
+      for (let i = 1; i < pts.length; i++) {
+        const p = toScreen(pts[i].x, pts[i].y);
+        d += ` L ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+      }
+      d += ' Z';
+      return d;
+    },
+    [toScreen]
+  );
+
+  // Memoized SVG paths for main wafer layers so hover/pan/zoom do not rebuild strings
+  const waferPolygonPaths = useMemo<WaferPolygonPathItem[]>(
+    () =>
+      subdividedPolygons.map((poly) => ({
+        poly,
+        mat: getMaterialById(materials, poly.materialId),
+        pathStr: getTransformedPath(poly.points),
+      })),
+    [subdividedPolygons, materials, getTransformedPath]
+  );
+
+  const waferPolygonPathById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of waferPolygonPaths) {
+      map.set(item.poly.id, item.pathStr);
     }
-    d += ' Z';
-    return d;
-  };
+    return map;
+  }, [waferPolygonPaths]);
+
+  // Memoized geometry & SVG paths for the optional Final Step Inset preview
+  const finalInsetData = useMemo(() => {
+    if (
+      !showFinalInset ||
+      !finalMesh ||
+      !finalPolygons ||
+      finalPolygons.length === 0 ||
+      finalStepNumber === undefined ||
+      stepNumber === undefined ||
+      stepNumber >= finalStepNumber
+    ) {
+      return null;
+    }
+
+    const insetVbW = 320;
+    const insetVbH = 176;
+    const padX = 14;
+    const padY = 14;
+    const availW = insetVbW - padX * 2;
+    const availH = insetVbH - padY * 2;
+
+    let fMinX = 0;
+    let fMaxX = waferWidth;
+    let fMinY = finalMesh.minY ?? 0;
+    let fMaxY = Math.max(finalMesh.maxY ?? 3000, 2500);
+    for (const poly of finalPolygons) {
+      if (poly.xMin < fMinX) fMinX = poly.xMin;
+      if (poly.xMax > fMaxX) fMaxX = poly.xMax;
+      if (poly.yMin < fMinY) fMinY = poly.yMin;
+      if (poly.yMax > fMaxY) fMaxY = poly.yMax;
+      for (const p of poly.points) {
+        if (p.x < fMinX) fMinX = p.x;
+        if (p.x > fMaxX) fMaxX = p.x;
+        if (p.y < fMinY) fMinY = p.y;
+        if (p.y > fMaxY) fMaxY = p.y;
+      }
+    }
+
+    const fSpanX = Math.max(100, fMaxX - fMinX);
+    const fSpanY = Math.max(300, fMaxY - fMinY);
+    const rawSx = availW / fSpanX;
+    const rawSy = zAspect1to1
+      ? rawSx
+      : (availH * 0.65 * (zScale / 2.0)) / fSpanY;
+    const rawWaferH = fSpanY * rawSy;
+    const fitFactor = rawWaferH > availH ? availH / rawWaferH : 1;
+    const insetSx = rawSx * fitFactor;
+    const insetSy = rawSy * fitFactor;
+    const insetOffsetX = (insetVbW - fSpanX * insetSx) / 2 - fMinX * insetSx;
+    const insetCenterY = insetVbH / 2 + (fSpanY * insetSy) / 2;
+
+    const insetZTransform = computePiecewiseZTransform({
+      mode: piecewiseMode,
+      polygons: finalPolygons,
+      rawMinY: fMinY,
+      rawMaxY: fMaxY,
+      waferWidth,
+      autoCompression,
+      customConfig: customZConfig,
+    });
+
+    const toInset = (x: number, y: number) => ({
+      x: insetOffsetX + x * insetSx,
+      y: insetCenterY - (insetZTransform.mapY(y) - fMinY) * insetSy,
+    });
+
+    const hasBreaks =
+      insetZTransform.isActive && insetZTransform.breakpoints.length > 0;
+
+    const polygonItems: {
+      id: string;
+      d: string;
+      matId: string;
+      matColor: string;
+      strokeColor: string;
+    }[] = [];
+
+    for (const poly of finalPolygons) {
+      const subPts = hasBreaks
+        ? subdividePolygonAtBreakpoints(poly.points, insetZTransform.breakpoints)
+        : poly.points;
+      if (subPts.length < 3) continue;
+      const first = toInset(subPts[0].x, subPts[0].y);
+      let d = `M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`;
+      for (let i = 1; i < subPts.length; i++) {
+        const pt = toInset(subPts[i].x, subPts[i].y);
+        d += ` L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`;
+      }
+      d += ' Z';
+      const mat = getMaterialById(materials, poly.materialId);
+      polygonItems.push({
+        id: poly.id,
+        d,
+        matId: mat.id,
+        matColor: mat.color,
+        strokeColor: mat.strokeColor || '#1e293b',
+      });
+    }
+
+    const frameRects = (finalMesh.mountedFrames || []).map((frame, fIdx) => {
+      const leftX = toInset(0, 0).x;
+      const rightX = toInset(waferWidth, 0).x;
+      const yTopPx = toInset(0, frame.yTop).y;
+      const yBotPx = toInset(0, frame.yBottom).y;
+      return {
+        key: `inset_frame_${fIdx}_${frame.side}`,
+        leftX: leftX - 8,
+        rightX,
+        yMinPx: Math.min(yTopPx, yBotPx),
+        clampH: Math.max(3, Math.abs(yBotPx - yTopPx)),
+      };
+    });
+
+    return {
+      insetVbW,
+      insetVbH,
+      fMinX,
+      fMaxX,
+      fMinY,
+      fMaxY,
+      fSpanX,
+      fSpanY,
+      toInset,
+      polygonItems,
+      frameRects,
+      datumLeft: toInset(fMinX, fMinY),
+      datumRight: toInset(fMaxX, fMinY),
+    };
+  }, [
+    showFinalInset,
+    finalMesh,
+    finalPolygons,
+    finalStepNumber,
+    stepNumber,
+    waferWidth,
+    zAspect1to1,
+    zScale,
+    piecewiseMode,
+    autoCompression,
+    customZConfig,
+    materials,
+  ]);
 
   // Intelligent Fit to Screen: centers the entire wafer bounding box into the viewport with 100% visibility
   const fitToScreen = useCallback(() => {
@@ -1552,6 +1810,14 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       points: subdividePolygonAtBreakpoints(poly.points, zTransform.breakpoints),
     }));
   }, [pickReleaseMode, pickablePolygonIds, releaseSourcePolygons, zTransform]);
+
+  const pickableGhostPaths = useMemo<GhostPolygonPathItem[]>(() => {
+    if (!pickReleaseMode || subdividedPickableGhostPolygons.length === 0) return [];
+    return subdividedPickableGhostPolygons.map((poly) => ({
+      poly,
+      pathStr: getTransformedPath(poly.points),
+    }));
+  }, [pickReleaseMode, subdividedPickableGhostPolygons, getTransformedPath]);
 
   const hasMultipleStackedTargetSegments = useCallback(
     (xStart: number, xEnd: number, targetMaterialId: string, side: ProcessSide) => {
@@ -2252,6 +2518,135 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     setPanStart({ x: e.clientX - pan.x, y: e.clientY - pan.y });
   };
 
+  const syncHoverPointerAtClient = useCallback(
+    (clientX: number, clientY: number) => {
+      latestPointerClientRef.current = { clientX, clientY };
+      const svgEl = svgRef.current;
+      if (svgEl) {
+        const rect = svgEl.getBoundingClientRect();
+        setMousePos({ x: clientX - rect.left, y: clientY - rect.top });
+      }
+      const svgP = clientToSvg(clientX, clientY);
+      if (svgP) {
+        const unscaledX = (svgP.x - pan.x) / zoom;
+        const unscaledY = (svgP.y - pan.y) / zoom;
+        setHoverWorldPos(toWorld(unscaledX, unscaledY));
+      }
+    },
+    [clientToSvg, pan.x, pan.y, zoom, toWorld]
+  );
+
+  const handleHoverPolygon = useCallback(
+    (poly: RenderedPolygon | null, clientX?: number, clientY?: number) => {
+      hoveredPolygonRef.current = poly;
+      setHoveredPolygon(poly);
+      if (poly) {
+        const coords =
+          clientX !== undefined && clientY !== undefined
+            ? { clientX, clientY }
+            : latestPointerClientRef.current;
+        if (coords) {
+          syncHoverPointerAtClient(coords.clientX, coords.clientY);
+        }
+      }
+    },
+    [syncHoverPointerAtClient]
+  );
+
+  const handleHoverGhostPolygon = useCallback(
+    (poly: RenderedPolygon | null, clientX?: number, clientY?: number) => {
+      hoveredGhostPolygonRef.current = poly;
+      setHoveredGhostPolygon(poly);
+      if (poly) {
+        const coords =
+          clientX !== undefined && clientY !== undefined
+            ? { clientX, clientY }
+            : latestPointerClientRef.current;
+        if (coords) {
+          syncHoverPointerAtClient(coords.clientX, coords.clientY);
+        }
+      }
+    },
+    [syncHoverPointerAtClient]
+  );
+
+  latestMoveHandlerRef.current = () => {
+    const ptr = latestPointerClientRef.current;
+    const svgEl = svgRef.current;
+    if (!ptr || !svgEl) return;
+
+    const hasHoveredLayer =
+      hoveredPolygonRef.current !== null || hoveredGhostPolygonRef.current !== null;
+    const needsSvgHover =
+      measureMode ||
+      (piecewiseMode === 'custom' &&
+        (customZTool === 'insert-break' ||
+          customZTool === 'select-zone' ||
+          (!isPanning &&
+            draggingBreakpointIdx === null &&
+            zTransform.breakpoints.length > 0)));
+    const needsWorldHover =
+      hasHoveredLayer ||
+      stackProbeMode ||
+      (measureMode && measurePoints.length === 1);
+
+    if (!hasHoveredLayer && !needsSvgHover && !needsWorldHover) {
+      return;
+    }
+
+    if (hasHoveredLayer) {
+      const rect = svgEl.getBoundingClientRect();
+      setMousePos({ x: ptr.clientX - rect.left, y: ptr.clientY - rect.top });
+    }
+
+    const svgP = clientToSvg(ptr.clientX, ptr.clientY);
+    if (!svgP) return;
+    const unscaledX = (svgP.x - pan.x) / zoom;
+    const unscaledY = (svgP.y - pan.y) / zoom;
+
+    if (needsSvgHover) {
+      setHoverSvgPos({ x: unscaledX, y: unscaledY });
+    }
+
+    const worldPt = needsWorldHover || (piecewiseMode === 'custom' && customZTool === 'select-zone')
+      ? toWorld(unscaledX, unscaledY)
+      : null;
+
+    if (needsWorldHover && worldPt) {
+      setHoverWorldPos(worldPt);
+    }
+
+    if (piecewiseMode === 'custom' && !isPanning && draggingBreakpointIdx === null) {
+      if (
+        customZTool !== 'insert-break' &&
+        zTransform.breakpoints.length > 0 &&
+        unscaledX >= effectivePaddingX - 72 / Math.max(0.25, zoom) &&
+        unscaledX <= effectivePaddingX + effectiveContentWidth + 16 / Math.max(0.25, zoom)
+      ) {
+        const bpHitThreshold = 7 / Math.max(0.25, zoom);
+        let closestBpIdx: number | null = null;
+        let closestDist = bpHitThreshold;
+        zTransform.breakpoints.forEach((bp, idx) => {
+          const dist = Math.abs(toScreen(0, bp).y - unscaledY);
+          if (dist < closestDist) {
+            closestDist = dist;
+            closestBpIdx = idx;
+          }
+        });
+        setHoveredBreakpointIdx((prev) => (prev === closestBpIdx ? prev : closestBpIdx));
+      } else if (hoveredBreakpointIdx !== null) {
+        setHoveredBreakpointIdx(null);
+      }
+
+      if (customZTool === 'select-zone' && worldPt) {
+        const zIdx = findZoneIndexAtWorldY(worldPt.y);
+        setHoveredCustomZoneIdx((prev) => (prev === zIdx ? prev : zIdx));
+      }
+    } else if (hoveredBreakpointIdx !== null) {
+      setHoveredBreakpointIdx(null);
+    }
+  };
+
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (activePointersRef.current.has(e.pointerId)) {
       activePointersRef.current.set(e.pointerId, {
@@ -2283,50 +2678,13 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       return;
     }
 
-    const rect = e.currentTarget.getBoundingClientRect();
-    setMousePos({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+    latestPointerClientRef.current = { clientX: e.clientX, clientY: e.clientY };
+
     if (e.shiftKey !== shiftKeyDown) {
       setShiftKeyDown(e.shiftKey);
     }
     if (e.ctrlKey !== ctrlKeyDown) {
       setCtrlKeyDown(e.ctrlKey);
-    }
-    const svgP = clientToSvg(e.clientX, e.clientY);
-    if (svgP) {
-      const unscaledX = (svgP.x - pan.x) / zoom;
-      const unscaledY = (svgP.y - pan.y) / zoom;
-      setHoverSvgPos({ x: unscaledX, y: unscaledY });
-      const worldPt = toWorld(unscaledX, unscaledY);
-      setHoverWorldPos(worldPt);
-
-      if (piecewiseMode === 'custom' && !isPanning && draggingBreakpointIdx === null) {
-        if (
-          customZTool !== 'insert-break' &&
-          zTransform.breakpoints.length > 0 &&
-          unscaledX >= effectivePaddingX - 72 / Math.max(0.25, zoom) &&
-          unscaledX <= effectivePaddingX + effectiveContentWidth + 16 / Math.max(0.25, zoom)
-        ) {
-          const bpHitThreshold = 7 / Math.max(0.25, zoom);
-          let closestBpIdx: number | null = null;
-          let closestDist = bpHitThreshold;
-          zTransform.breakpoints.forEach((bp, idx) => {
-            const dist = Math.abs(toScreen(0, bp).y - unscaledY);
-            if (dist < closestDist) {
-              closestDist = dist;
-              closestBpIdx = idx;
-            }
-          });
-          setHoveredBreakpointIdx(closestBpIdx);
-        } else if (hoveredBreakpointIdx !== null) {
-          setHoveredBreakpointIdx(null);
-        }
-
-        if (customZTool === 'select-zone') {
-          setHoveredCustomZoneIdx(findZoneIndexAtWorldY(worldPt.y));
-        }
-      } else if (hoveredBreakpointIdx !== null) {
-        setHoveredBreakpointIdx(null);
-      }
     }
 
     if (isPanning) {
@@ -2338,6 +2696,22 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       setPan({
         x: nextPanX,
         y: nextPanY,
+      });
+      return;
+    }
+
+    const hasHoveredLayer =
+      hoveredPolygonRef.current !== null || hoveredGhostPolygonRef.current !== null;
+    const needsHoverWork =
+      hasHoveredLayer ||
+      measureMode ||
+      stackProbeMode ||
+      piecewiseMode === 'custom';
+
+    if (needsHoverWork && pointerMoveRafRef.current === null) {
+      pointerMoveRafRef.current = window.requestAnimationFrame(() => {
+        pointerMoveRafRef.current = null;
+        latestMoveHandlerRef.current();
       });
     }
   };
@@ -2499,8 +2873,19 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
             } items-center gap-1.5 min-w-0 flex-1 h-6 overflow-hidden`}
           >
             {activeStepTitle && (
-              <span className="text-sky-400 font-medium truncate text-[11px]">
+              <span
+                className={`font-medium truncate text-[11px] ${
+                  activeStepDisabled
+                    ? 'text-slate-400 line-through'
+                    : 'text-sky-400'
+                }`}
+              >
                 {activeStepTitle}
+              </span>
+            )}
+            {activeStepDisabled && (
+              <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 font-mono text-[9px] font-semibold shrink-0">
+                Disabled
               </span>
             )}
             {title && (
@@ -3074,6 +3459,11 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           onPointerLeave={() => {
+            if (pointerMoveRafRef.current !== null) {
+              window.cancelAnimationFrame(pointerMoveRafRef.current);
+              pointerMoveRafRef.current = null;
+            }
+            latestPointerClientRef.current = null;
             setHoverSvgPos(null);
             setHoverWorldPos(null);
             setHoveredBreakpointIdx(null);
@@ -3110,60 +3500,35 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
               </g>
             )}
 
-            {/* Simulated Material Polygons */}
-            <g id="wafer-layers">
-              {subdividedPolygons.map((poly) => {
-                const mat = getMaterialById(materials, poly.materialId);
-                const isHovered = hoveredPolygon?.id === poly.id;
-                const pathStr = getTransformedPath(poly.points);
-                const fillRef =
-                  renderMode === 'hatch'
-                    ? `url(#mat-fill-${mat.id})`
-                    : mat.color;
-
-                return (
-                  <path
-                    key={poly.id}
-                    d={pathStr}
-                    fill={fillRef}
-                    fillOpacity={pickReleaseMode ? 0.65 : 1}
-                    stroke={
-                      isHovered
-                        ? '#38bdf8'
-                        : showOutlines
-                        ? mat.strokeColor || '#1e293b'
-                        : 'none'
-                    }
-                    strokeWidth={isHovered ? 2.5 : showOutlines ? 1.2 : 0}
-                    className="transition-colors cursor-pointer"
-                    onMouseEnter={() => setHoveredPolygon(poly)}
-                    onMouseLeave={() => setHoveredPolygon(null)}
-                  />
-                );
-              })}
-            </g>
+            {/* Simulated Material Polygons (memoized path strings & group) */}
+            <WaferLayersGroup
+              items={waferPolygonPaths}
+              renderMode={renderMode}
+              showOutlines={showOutlines}
+              pickReleaseMode={pickReleaseMode}
+              onHoverPolygon={handleHoverPolygon}
+            />
+            {hoveredPolygon && (() => {
+              const hoveredPathStr = waferPolygonPathById.get(hoveredPolygon.id);
+              if (!hoveredPathStr) return null;
+              return (
+                <path
+                  d={hoveredPathStr}
+                  fill="none"
+                  stroke="#38bdf8"
+                  strokeWidth={2.5}
+                  pointerEvents="none"
+                />
+              );
+            })()}
 
             {/* Pre-Release Sacrificial Ghost Pockets (clickable to protect / keep unetched) */}
-            {pickReleaseMode && subdividedPickableGhostPolygons.length > 0 && (
-              <g id="sacrificial-release-ghosts">
-                {subdividedPickableGhostPolygons.map((poly) => {
-                  const isGhostHovered = hoveredGhostPolygon?.id === poly.id;
-                  const pathStr = getTransformedPath(poly.points);
-                  return (
-                    <path
-                      key={`ghost_${poly.id}`}
-                      d={pathStr}
-                      fill={isGhostHovered ? 'rgba(16, 185, 129, 0.28)' : 'rgba(251, 191, 36, 0.14)'}
-                      stroke={isGhostHovered ? '#34d399' : '#fbbf24'}
-                      strokeWidth={isGhostHovered ? 2.5 : 1.6}
-                      strokeDasharray="4 3"
-                      className="cursor-crosshair transition-colors"
-                      onMouseEnter={() => setHoveredGhostPolygon(poly)}
-                      onMouseLeave={() => setHoveredGhostPolygon(null)}
-                    />
-                  );
-                })}
-              </g>
+            {pickReleaseMode && pickableGhostPaths.length > 0 && (
+              <GhostLayersGroup
+                items={pickableGhostPaths}
+                hoveredGhostId={hoveredGhostPolygon?.id}
+                onHoverGhostPolygon={handleHoverGhostPolygon}
+              />
             )}
 
             {/* Protected (Non-Etched) Keep Region Overlays */}
@@ -5609,100 +5974,52 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
         </div>
 
         {/* Floating Later Process Step Inset (Top-Right when earlier step is selected) */}
-        {showFinalInset &&
-          finalMesh &&
-          finalPolygons &&
-          finalPolygons.length > 0 &&
-          finalStepNumber !== undefined &&
-          stepNumber !== undefined &&
-          stepNumber < finalStepNumber && (() => {
-            const insetVbW = 320;
-            const insetVbH = 176;
-            const padX = 14;
-            const padY = 14;
-            const availW = insetVbW - padX * 2;
-            const availH = insetVbH - padY * 2;
-
-            let fMinX = 0;
-            let fMaxX = waferWidth;
-            let fMinY = finalMesh.minY ?? 0;
-            let fMaxY = Math.max(finalMesh.maxY ?? 3000, 2500);
-            for (const poly of finalPolygons) {
-              if (poly.xMin < fMinX) fMinX = poly.xMin;
-              if (poly.xMax > fMaxX) fMaxX = poly.xMax;
-              if (poly.yMin < fMinY) fMinY = poly.yMin;
-              if (poly.yMax > fMaxY) fMaxY = poly.yMax;
-              for (const p of poly.points) {
-                if (p.x < fMinX) fMinX = p.x;
-                if (p.x > fMaxX) fMaxX = p.x;
-                if (p.y < fMinY) fMinY = p.y;
-                if (p.y > fMaxY) fMaxY = p.y;
-              }
-            }
-
-            const fSpanX = Math.max(100, fMaxX - fMinX);
-            const fSpanY = Math.max(300, fMaxY - fMinY);
-            const rawSx = availW / fSpanX;
-            const rawSy = zAspect1to1
-              ? rawSx
-              : (availH * 0.65 * (zScale / 2.0)) / fSpanY;
-            const rawWaferH = fSpanY * rawSy;
-            const fitFactor = rawWaferH > availH ? availH / rawWaferH : 1;
-            const insetSx = rawSx * fitFactor;
-            const insetSy = rawSy * fitFactor;
-            const insetOffsetX = (insetVbW - fSpanX * insetSx) / 2 - fMinX * insetSx;
-            const insetCenterY = insetVbH / 2 + (fSpanY * insetSy) / 2;
-
-            const insetZTransform = computePiecewiseZTransform({
-              mode: piecewiseMode,
-              polygons: finalPolygons,
-              rawMinY: fMinY,
-              rawMaxY: fMaxY,
-              waferWidth,
-              autoCompression,
-              customConfig: customZConfig,
-            });
-
-            const toInset = (x: number, y: number) => ({
-              x: insetOffsetX + x * insetSx,
-              y: insetCenterY - (insetZTransform.mapY(y) - fMinY) * insetSy,
-            });
-
-            const buildInsetPath = (pts: { x: number; y: number }[]) => {
-              const subPts =
-                insetZTransform.isActive && insetZTransform.breakpoints.length > 0
-                  ? subdividePolygonAtBreakpoints(pts, insetZTransform.breakpoints)
-                  : pts;
-              if (subPts.length < 3) return '';
-              const first = toInset(subPts[0].x, subPts[0].y);
-              let d = `M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`;
-              for (let i = 1; i < subPts.length; i++) {
-                const pt = toInset(subPts[i].x, subPts[i].y);
-                d += ` L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`;
-              }
-              return d + ' Z';
-            };
+        {finalInsetData && (() => {
+            const {
+              insetVbW,
+              insetVbH,
+              fMinX,
+              fMaxX,
+              fMinY,
+              fMaxY,
+              fSpanX,
+              fSpanY,
+              toInset,
+              polygonItems,
+              frameRects,
+              datumLeft,
+              datumRight,
+            } = finalInsetData;
 
             // Main canvas visible world bounds for zoomed-in ROI indicator
-            const visLeftWx = ((0 - pan.x) / zoom - effectivePaddingX) / scaleX;
-            const visRightWx = ((svgWidth - pan.x) / zoom - effectivePaddingX) / scaleX;
-            const visTopWy = zTransform.unmapY(
-              effectiveMinY + (effectiveDatumScreenY - (0 - pan.y) / zoom) / scaleY
-            );
-            const visBotWy = zTransform.unmapY(
-              effectiveMinY + (effectiveDatumScreenY - (svgHeight - pan.y) / zoom) / scaleY
-            );
-            const showRoiBox =
-              lockedMetrics !== null &&
-              (visRightWx - visLeftWx < fSpanX * 0.88 || visTopWy - visBotWy < fSpanY * 0.88);
-            const roiX1 = Math.max(fMinX, Math.min(fMaxX, visLeftWx));
-            const roiX2 = Math.max(fMinX, Math.min(fMaxX, visRightWx));
-            const roiY1 = Math.max(fMinY, Math.min(fMaxY, visBotWy));
-            const roiY2 = Math.max(fMinY, Math.min(fMaxY, visTopWy));
-            const roiP1 = toInset(roiX1, roiY2);
-            const roiP2 = toInset(roiX2, roiY1);
-            const datumLeft = toInset(fMinX, fMinY);
-            const datumRight = toInset(fMaxX, fMinY);
+            let showRoiBox = false;
+            let roiX1 = 0;
+            let roiX2 = 0;
+            let roiY1 = 0;
+            let roiY2 = 0;
+            let roiP1 = { x: 0, y: 0 };
+            let roiP2 = { x: 0, y: 0 };
+            if (lockedMetrics !== null) {
+              const visLeftWx = ((0 - pan.x) / zoom - effectivePaddingX) / scaleX;
+              const visRightWx = ((svgWidth - pan.x) / zoom - effectivePaddingX) / scaleX;
+              const visTopWy = zTransform.unmapY(
+                effectiveMinY + (effectiveDatumScreenY - (0 - pan.y) / zoom) / scaleY
+              );
+              const visBotWy = zTransform.unmapY(
+                effectiveMinY + (effectiveDatumScreenY - (svgHeight - pan.y) / zoom) / scaleY
+              );
+              showRoiBox =
+                visRightWx - visLeftWx < fSpanX * 0.88 ||
+                visTopWy - visBotWy < fSpanY * 0.88;
+              if (showRoiBox) {
+                roiX1 = Math.max(fMinX, Math.min(fMaxX, visLeftWx));
+                roiX2 = Math.max(fMinX, Math.min(fMaxX, visRightWx));
+                roiY1 = Math.max(fMinY, Math.min(fMaxY, visBotWy));
+                roiY2 = Math.max(fMinY, Math.min(fMaxY, visTopWy));
+                roiP1 = toInset(roiX1, roiY2);
+                roiP2 = toInset(roiX2, roiY1);
+              }
+            }
 
             const options = insetStepOptions ?? [];
             const currentOptionIdx =
@@ -5886,58 +6203,44 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                   >
                     <SvgPatterns materials={materials} idPrefix="final-inset-" />
 
-                    {/* Final step layer polygons */}
+                    {/* Final step layer polygons (memoized SVG paths) */}
                     <g>
-                      {finalPolygons.map((poly) => {
-                        const mat = getMaterialById(materials, poly.materialId);
-                        const d = buildInsetPath(poly.points);
-                        if (!d) return null;
-                        return (
-                          <path
-                            key={poly.id}
-                            d={d}
-                            fill={
-                              renderMode === 'hatch'
-                                ? `url(#final-inset-mat-fill-${mat.id})`
-                                : mat.color
-                            }
-                            stroke={showOutlines ? mat.strokeColor || '#1e293b' : 'none'}
-                            strokeWidth={showOutlines ? '0.9' : '0'}
-                          />
-                        );
-                      })}
+                      {polygonItems.map((item) => (
+                        <path
+                          key={item.id}
+                          d={item.d}
+                          fill={
+                            renderMode === 'hatch'
+                              ? `url(#final-inset-mat-fill-${item.matId})`
+                              : item.matColor
+                          }
+                          stroke={showOutlines ? item.strokeColor : 'none'}
+                          strokeWidth={showOutlines ? '0.9' : '0'}
+                        />
+                      ))}
                     </g>
 
                     {/* Mounted tape frames if present on final step */}
-                    {finalMesh.mountedFrames &&
-                      finalMesh.mountedFrames.map((frame, fIdx) => {
-                        const leftX = toInset(0, 0).x;
-                        const rightX = toInset(waferWidth, 0).x;
-                        const yTopPx = toInset(0, frame.yTop).y;
-                        const yBotPx = toInset(0, frame.yBottom).y;
-                        const yMinPx = Math.min(yTopPx, yBotPx);
-                        const clampH = Math.max(3, Math.abs(yBotPx - yTopPx));
-                        return (
-                          <g key={`inset_frame_${fIdx}_${frame.side}`}>
-                            <rect
-                              x={leftX - 8}
-                              y={yMinPx}
-                              width={8}
-                              height={clampH}
-                              fill="#0284c7"
-                              fillOpacity="0.65"
-                            />
-                            <rect
-                              x={rightX}
-                              y={yMinPx}
-                              width={8}
-                              height={clampH}
-                              fill="#0284c7"
-                              fillOpacity="0.65"
-                            />
-                          </g>
-                        );
-                      })}
+                    {frameRects.map((fr) => (
+                      <g key={fr.key}>
+                        <rect
+                          x={fr.leftX}
+                          y={fr.yMinPx}
+                          width={8}
+                          height={fr.clampH}
+                          fill="#0284c7"
+                          fillOpacity="0.65"
+                        />
+                        <rect
+                          x={fr.rightX}
+                          y={fr.yMinPx}
+                          width={8}
+                          height={fr.clampH}
+                          fill="#0284c7"
+                          fillOpacity="0.65"
+                        />
+                      </g>
+                    ))}
 
                     {/* Datum reference line */}
                     {showAxesAndLabels && (

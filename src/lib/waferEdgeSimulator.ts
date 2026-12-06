@@ -39,6 +39,19 @@ import { getEtchRecipes, getEtchRateNmMin } from './etchRates';
 export interface EdgeFilmSegment {
   materialId: string;
   thicknessNm: number;
+  /** Optional air gap / void beneath this segment (nm), e.g., dry-film tenting, undercut overhang, or unbonded bevel cavity */
+  airGapBelowNm?: number;
+  /** Portion of airGapBelowNm caused by macro wafer bevel drop (scaled with waferCompressScale instead of filmScale) */
+  macroAirGapBelowNm?: number;
+  /** True for macro-scale (>=20 um) bonded wafer core slabs so nanometer films remain legible in visual scaling */
+  isMacroWaferCore?: boolean;
+  /** Sidewall step coverage factor [0..1] for rendering step-wrapping (1.0 = isotropic conformal, 0 = planar/bottom-up) */
+  stepCoverage?: number;
+  /** Groups segments pushed by a bonding step so each bonded wafer unit retains its rigid bevel geometry */
+  bondedGroupStepId?: string;
+  bondedSubRole?: 'mating' | 'core' | 'outer';
+  /** Rigid macro recess (nm) of this bonded wafer core away from its flat mating plane across its bevel */
+  bondedCoreRecessNm?: number;
   stepId?: string;
   isResist?: boolean;
   isEdgeBead?: boolean;
@@ -80,6 +93,7 @@ export interface WaferEdgeColumn {
   hasBevelMetalContamination: boolean;
   hasFrontBevelMetal: boolean;
   hasBackBevelMetal: boolean;
+  isDicedThrough?: boolean;
 }
 
 export type EdgeDiagnosticSeverity = 'nominal' | 'caution' | 'critical';
@@ -336,12 +350,17 @@ function mergeTopLayer(
   stack: EdgeFilmSegment[],
   seg: EdgeFilmSegment
 ): EdgeFilmSegment[] {
-  if (seg.thicknessNm <= 0.1) return stack;
+  if (seg.thicknessNm <= (seg.isMacroWaferCore ? 0.01 : 0.1)) return stack;
   const last = stack[stack.length - 1];
   if (
     last &&
     last.materialId === seg.materialId &&
     last.stepId === seg.stepId &&
+    (last.airGapBelowNm || 0) === 0 &&
+    (seg.airGapBelowNm || 0) === 0 &&
+    last.bondedGroupStepId === seg.bondedGroupStepId &&
+    last.bondedSubRole === seg.bondedSubRole &&
+    Boolean(last.isMacroWaferCore) === Boolean(seg.isMacroWaferCore) &&
     Boolean(last.isEdgeBead) === Boolean(seg.isEdgeBead) &&
     Boolean(last.isDamaged) === Boolean(seg.isDamaged)
   ) {
@@ -366,6 +385,463 @@ function cloneColumns(cols: WaferEdgeColumn[]): WaferEdgeColumn[] {
 
 function sumThicknessNm(layers: EdgeFilmSegment[]): number {
   return layers.reduce((acc, l) => acc + l.thicknessNm, 0);
+}
+
+function sumAirAndFilmsNm(layers: EdgeFilmSegment[]): number {
+  return layers.reduce((acc, l) => acc + l.thicknessNm + (l.airGapBelowNm || 0), 0);
+}
+
+function getColFrontPhysNm(col: WaferEdgeColumn): number {
+  return (
+    col.subTopUm * 1000 +
+    sumThicknessNm(col.upperSubstrateLayers) +
+    sumAirAndFilmsNm(col.frontLayers)
+  );
+}
+
+function getColBackPhysNm(col: WaferEdgeColumn): number {
+  return col.subBotUm * 1000 - sumAirAndFilmsNm(col.backLayers);
+}
+
+function getColFrontMacroPhysNm(col: WaferEdgeColumn): number {
+  let macro = col.subTopUm * 1000;
+  for (const l of col.frontLayers) {
+    if (l.isMacroWaferCore) macro += l.thicknessNm;
+    if (l.macroAirGapBelowNm) {
+      macro += Math.min(l.airGapBelowNm || 0, l.macroAirGapBelowNm);
+    }
+  }
+  return macro;
+}
+
+function getColBackMacroPhysNm(col: WaferEdgeColumn): number {
+  let macro = col.subBotUm * 1000;
+  for (const l of col.backLayers) {
+    if (l.isMacroWaferCore) macro -= l.thicknessNm;
+    if (l.macroAirGapBelowNm) {
+      macro -= Math.min(l.airGapBelowNm || 0, l.macroAirGapBelowNm);
+    }
+  }
+  return macro;
+}
+
+function getColFrontRelNm(col: WaferEdgeColumn): number {
+  return (
+    (col.subTopUm - col.baseTopUm) * 1000 +
+    sumThicknessNm(col.upperSubstrateLayers) +
+    sumAirAndFilmsNm(col.frontLayers)
+  );
+}
+
+function getColBackRelNm(col: WaferEdgeColumn): number {
+  return (col.baseBotUm - col.subBotUm) * 1000 + sumAirAndFilmsNm(col.backLayers);
+}
+
+function gaussianReflectSmooth1D(
+  values: Float64Array,
+  active: Uint8Array,
+  dxMm: number,
+  sigmaMm: number
+): Float64Array {
+  const n = values.length;
+  const out = new Float64Array(n);
+  if (n === 0) return out;
+  const safeDx = Math.max(1e-5, dxMm);
+  const safeSigma = Math.max(safeDx * 0.5, sigmaMm);
+  const radiusCols = Math.max(
+    1,
+    Math.min(n - 1, Math.ceil((2.5 * safeSigma) / safeDx))
+  );
+  const invTwoSigmaSq = 1 / (2 * safeSigma * safeSigma);
+  const kernel = new Float64Array(radiusCols + 1);
+  for (let d = 0; d <= radiusCols; d++) {
+    const dist = d * safeDx;
+    kernel[d] = Math.exp(-(dist * dist) * invTwoSigmaSq);
+  }
+  for (let i = 0; i < n; i++) {
+    if (!active[i]) continue;
+    let sumW = 0;
+    let sumV = 0;
+    for (let off = -radiusCols; off <= radiusCols; off++) {
+      let j = i + off;
+      if (j < 0) j = -j;
+      else if (j >= n) j = 2 * n - 2 - j;
+      j = Math.max(0, Math.min(n - 1, j));
+      if (!active[j]) continue;
+      const w = kernel[Math.abs(off)];
+      sumW += w;
+      sumV += w * values[j];
+    }
+    out[i] = sumW > 0 ? sumV / sumW : values[i];
+  }
+  return out;
+}
+
+/**
+ * Computes added spin-coat film thickness (nm) per column across micro-topography steps/trenches
+ * relative to base wafer bevel while preserving spin edge bead and bevel taper.
+ */
+function computeEdgeSpinPlanarizedAddedNm(
+  relHeightsNm: Float64Array,
+  nominalAddedNm: Float64Array,
+  active: Uint8Array,
+  dxMm: number,
+  planarizationPct: number
+): Float64Array {
+  const n = relHeightsNm.length;
+  const added = new Float64Array(n);
+  if (n === 0) return added;
+  const p = Math.max(0, Math.min(1, planarizationPct / 100));
+
+  let maxH = -Infinity;
+  let minH = Infinity;
+  for (let i = 0; i < n; i++) {
+    if (!active[i]) continue;
+    if (relHeightsNm[i] > maxH) maxH = relHeightsNm[i];
+    if (relHeightsNm[i] < minH) minH = relHeightsNm[i];
+  }
+  // Fast exact path when there is no underlying micro-topography step
+  if (maxH === -Infinity || maxH - minH < 1) {
+    for (let i = 0; i < n; i++) {
+      if (active[i]) added[i] = Math.max(0, nominalAddedNm[i]);
+    }
+    return added;
+  }
+
+  // Capillary leveling radius grows with planarization% (viscosity inverse)
+  const sigmaMm = dxMm * 1.15 + Math.pow(p, 1.35) * 0.85;
+  const smoothedH = gaussianReflectSmooth1D(relHeightsNm, active, dxMm, sigmaMm);
+
+  // Local horizon max within ~1.4 mm so interior steps don't flood infinitely out to wafer bevel apex
+  const localHorizonCols = Math.max(2, Math.round(1.4 / Math.max(1e-5, dxMm)));
+  const localMaxH = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    if (!active[i]) continue;
+    let lMax = relHeightsNm[i];
+    const start = Math.max(0, i - localHorizonCols);
+    const end = Math.min(n - 1, i + localHorizonCols);
+    for (let j = start; j <= end; j++) {
+      if (active[j] && relHeightsNm[j] > lMax) lMax = relHeightsNm[j];
+    }
+    localMaxH[i] = lMax;
+  }
+
+  const globalBlend = Math.pow(p, 1.55);
+  const rawTop = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    if (!active[i]) continue;
+    const meniscusBase = Math.max(relHeightsNm[i], smoothedH[i]);
+    const leveledBase = meniscusBase + (localMaxH[i] - meniscusBase) * globalBlend;
+    rawTop[i] = leveledBase + nominalAddedNm[i];
+  }
+
+  const topSigmaMm = dxMm * 1.2 + p * 0.24;
+  const smoothTop = gaussianReflectSmooth1D(rawTop, active, dxMm, topSigmaMm);
+
+  for (let i = 0; i < n; i++) {
+    if (!active[i]) continue;
+    const nom = Math.max(0, nominalAddedNm[i]);
+    if (nom <= 0.1) continue;
+    const minPeakThick = nom * (1 - 0.35 * p);
+    const finalTop = Math.max(relHeightsNm[i] + minPeakThick, smoothTop[i]);
+    added[i] = Math.max(0, finalTop - relHeightsNm[i]);
+  }
+  return added;
+}
+
+/**
+ * Computes dry-film lamination lower/upper envelope relative to base bevel (tenting & lamination sag).
+ * Supports bridging across edge trenches/steps with sin²(πu) clamped-beam arch sag and cosine terrace drape.
+ */
+function computeEdgeDryFilmProfile(
+  relHeightsNm: Float64Array,
+  active: Uint8Array,
+  dxMm: number,
+  laminationSagPct: number
+): { envBottomNm: Float64Array; hasBridgeCavity: boolean } {
+  const n = relHeightsNm.length;
+  const env = new Float64Array(n);
+  let hasBridgeCavity = false;
+  if (n === 0) return { envBottomNm: env, hasBridgeCavity };
+
+  const s = Math.max(0, Math.min(1, laminationSagPct / 100));
+  let activeSpanCols = 0;
+  let maxH = -Infinity;
+  let minH = Infinity;
+  for (let i = 0; i < n; i++) {
+    if (!active[i]) continue;
+    activeSpanCols += 1;
+    if (relHeightsNm[i] > maxH) maxH = relHeightsNm[i];
+    if (relHeightsNm[i] < minH) minH = relHeightsNm[i];
+  }
+  if (maxH === -Infinity) return { envBottomNm: env, hasBridgeCavity };
+
+  if (maxH - minH < 1) {
+    for (let i = 0; i < n; i++) {
+      if (active[i]) env[i] = relHeightsNm[i];
+    }
+    return { envBottomNm: env, hasBridgeCavity: false };
+  }
+
+  const activeSpanMm = Math.max(dxMm, activeSpanCols * dxMm);
+  if (s <= 0.005) {
+    for (let i = 0; i < n; i++) {
+      if (active[i]) {
+        env[i] = maxH;
+        if (maxH - relHeightsNm[i] > 2) hasBridgeCavity = true;
+      }
+    }
+    return { envBottomNm: env, hasBridgeCavity };
+  }
+
+  // 1. Morphological closing: bridges narrow gaps below 2*bridgeRadius
+  const bridgeRadiusMm = Math.max(dxMm * 1.5, (1 - s) * activeSpanMm * 0.36);
+  const bridgeCols = Math.max(1, Math.round(bridgeRadiusMm / Math.max(1e-5, dxMm)));
+
+  const dilated = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    if (!active[i]) continue;
+    let lMax = -Infinity;
+    const start = Math.max(0, i - bridgeCols);
+    const end = Math.min(n - 1, i + bridgeCols);
+    for (let j = start; j <= end; j++) {
+      if (active[j] && relHeightsNm[j] > lMax) lMax = relHeightsNm[j];
+    }
+    dilated[i] = lMax > -Infinity ? lMax : relHeightsNm[i];
+  }
+
+  const closed = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    if (!active[i]) continue;
+    let lMin = Infinity;
+    const start = Math.max(0, i - bridgeCols);
+    const end = Math.min(n - 1, i + bridgeCols);
+    for (let j = start; j <= end; j++) {
+      if (active[j] && dilated[j] < lMin) lMin = dilated[j];
+    }
+    closed[i] = Math.max(relHeightsNm[i], lMin < Infinity ? lMin : relHeightsNm[i]);
+  }
+
+  // 2. Smooth cosine S-curve drape across step-downs onto lower wide terraces
+  const drapeMm = Math.max(dxMm * 3, (0.35 - 0.2 * s) * activeSpanMm);
+  const drapeCols = Math.max(2, Math.round(drapeMm / Math.max(1e-5, dxMm)));
+  for (let i = 0; i < n; i++) {
+    if (!active[i]) continue;
+    const baseH = closed[i];
+    let best = baseH;
+    const start = Math.max(0, i - drapeCols);
+    const end = Math.min(n - 1, i + drapeCols);
+    for (let j = start; j <= end; j++) {
+      if (!active[j]) continue;
+      const diff = closed[j] - baseH;
+      if (diff <= 0) continue;
+      const dist = Math.abs(i - j) * dxMm;
+      if (dist >= drapeMm) continue;
+      const w = 0.5 * (1 + Math.cos((Math.PI * dist) / drapeMm));
+      const candidate = baseH + diff * w;
+      if (candidate > best) best = candidate;
+    }
+    env[i] = Math.max(relHeightsNm[i], best);
+  }
+
+  // 3. Clamped-beam sin² arch sag across bounded bridged cavities
+  const envBeforeSag = new Float64Array(env);
+  let idx = 0;
+  while (idx < n) {
+    if (!active[idx] || envBeforeSag[idx] <= relHeightsNm[idx] + 2) {
+      idx++;
+      continue;
+    }
+    const spanStart = idx;
+    while (idx < n && active[idx] && envBeforeSag[idx] > relHeightsNm[idx] + 2) {
+      idx++;
+    }
+    const spanEnd = idx - 1;
+    const boundedLeft = spanStart > 0 && active[spanStart - 1];
+    const boundedRight = spanEnd < n - 1 && active[spanEnd + 1];
+    if (!boundedLeft || !boundedRight) continue;
+
+    const spanCount = spanEnd - spanStart + 1;
+    if (spanCount < 3) continue;
+
+    const leftAnchor = envBeforeSag[spanStart - 1];
+    const rightAnchor = envBeforeSag[spanEnd + 1];
+    let minFloor = Infinity;
+    for (let k = spanStart; k <= spanEnd; k++) {
+      if (relHeightsNm[k] < minFloor) minFloor = relHeightsNm[k];
+    }
+    if (leftAnchor <= minFloor + 5 || rightAnchor <= minFloor + 5) continue;
+
+    const spanMm = spanCount * dxMm;
+    let maxClear = 0;
+    for (let k = spanStart; k <= spanEnd; k++) {
+      const t = (k - spanStart + 0.5) / spanCount;
+      const lineY = leftAnchor + (rightAnchor - leftAnchor) * t;
+      const clear = Math.max(0, Math.min(envBeforeSag[k], lineY) - relHeightsNm[k]);
+      if (clear > maxClear) maxClear = clear;
+    }
+    if (maxClear <= 2) continue;
+
+    const spanRatio = Math.min(1.4, spanMm / Math.max(dxMm * 3, activeSpanMm * 0.25));
+    const sagFraction = Math.min(1, s * (0.45 + 0.75 * Math.pow(spanRatio, 1.15)));
+    const sagDepth = maxClear * sagFraction;
+    for (let k = spanStart; k <= spanEnd; k++) {
+      const u = (k - spanStart + 0.5) / spanCount;
+      const arch = Math.pow(Math.sin(Math.PI * u), 2);
+      env[k] = Math.max(relHeightsNm[k], envBeforeSag[k] - sagDepth * arch);
+    }
+  }
+
+  // 4. Light smoothing over suspended regions
+  const passes = Math.max(2, Math.round(4 * s + 2));
+  const tmp = new Float64Array(n);
+  for (let pIdx = 0; pIdx < passes; pIdx++) {
+    tmp.set(env);
+    for (let i = 1; i < n - 1; i++) {
+      if (!active[i] || env[i] <= relHeightsNm[i] + 1) continue;
+      if (!active[i - 1] || !active[i + 1]) continue;
+      tmp[i] = Math.max(relHeightsNm[i], 0.25 * env[i - 1] + 0.5 * env[i] + 0.25 * env[i + 1]);
+    }
+    env.set(tmp);
+  }
+
+  for (let i = 0; i < n; i++) {
+    if (active[i] && env[i] - relHeightsNm[i] > 2) {
+      hasBridgeCavity = true;
+      break;
+    }
+  }
+  return { envBottomNm: env, hasBridgeCavity };
+}
+
+/**
+ * Computes local flux incidence & ray-casting shadow factors for tilted directional deposition (-80°..+80°).
+ * +tiltAngle = beam angled from outer wafer edge inward; -tiltAngle = beam angled from interior outward.
+ */
+function computeDirectionalTiltFactors(
+  cols: WaferEdgeColumn[],
+  targetSide: 'front' | 'back',
+  tiltAngleDeg: number,
+  dxMm: number,
+  stepCovFrac: number,
+  isPureLineOfSight: boolean
+): { factors: Float64Array; shadowedCols: number } {
+  const n = cols.length;
+  const factors = new Float64Array(n);
+  let shadowedCols = 0;
+  if (n === 0) return { factors, shadowedCols };
+
+  const clampedTilt = Math.max(-80, Math.min(80, tiltAngleDeg));
+  const tiltRad = (clampedTilt * Math.PI) / 180;
+  const sinT = Math.sin(tiltRad);
+  const cosT = Math.cos(tiltRad);
+  const dxNm = Math.max(100, dxMm * 1e6);
+
+  const heightsNm = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    heightsNm[i] =
+      targetSide === 'front' ? getColFrontPhysNm(cols[i]) : getColBackPhysNm(cols[i]);
+  }
+
+  // Unit vector pointing FROM surface TOWARD incoming beam source
+  const rx = sinT;
+  const rz = targetSide === 'front' ? cosT : -cosT;
+
+  // Ray-casting shadow horizon / ceiling across radial profile
+  const beamFromRight = clampedTilt > 0;
+  const raySlope = cosT / Math.max(1e-4, Math.abs(sinT));
+  const shadowBound = new Float64Array(n);
+  const hasTilt = Math.abs(clampedTilt) >= 0.5;
+
+  if (hasTilt) {
+    if (targetSide === 'front') {
+      let running = -Infinity;
+      if (beamFromRight) {
+        for (let k = n - 1; k >= 0; k--) {
+          shadowBound[k] = running - raySlope * 0.5 * dxNm;
+          running = Math.max(running - raySlope * dxNm, heightsNm[k]);
+        }
+      } else {
+        for (let k = 0; k < n; k++) {
+          shadowBound[k] = running - raySlope * 0.5 * dxNm;
+          running = Math.max(running - raySlope * dxNm, heightsNm[k]);
+        }
+      }
+    } else {
+      let running = Infinity;
+      if (beamFromRight) {
+        for (let k = n - 1; k >= 0; k--) {
+          shadowBound[k] = running + raySlope * 0.5 * dxNm;
+          running = Math.min(running + raySlope * dxNm, heightsNm[k]);
+        }
+      } else {
+        for (let k = 0; k < n; k++) {
+          shadowBound[k] = running + raySlope * 0.5 * dxNm;
+          running = Math.min(running + raySlope * dxNm, heightsNm[k]);
+        }
+      }
+    }
+  } else {
+    shadowBound.fill(targetSide === 'front' ? -Infinity : Infinity);
+  }
+
+  const tanAbsTilt = Math.abs(Math.tan(tiltRad));
+
+  for (let i = 0; i < n; i++) {
+    if (cols[i].isDicedThrough) {
+      factors[i] = 0;
+      continue;
+    }
+    const leftIdx = Math.max(0, i - 1);
+    const rightIdx = Math.min(n - 1, i + 1);
+    const spanXNm = Math.max(1, (rightIdx - leftIdx) * dxNm);
+    const slope = (heightsNm[rightIdx] - heightsNm[leftIdx]) / spanXNm;
+    const norm = Math.sqrt(1 + slope * slope);
+
+    // Outward normal unit vector (front: upward; back: downward)
+    const nx = targetSide === 'front' ? -slope / norm : slope / norm;
+    const nz = targetSide === 'front' ? 1 / norm : -1 / norm;
+
+    const rawDot = rx * nx + rz * nz;
+    const cosInc = Math.max(0, rawDot);
+
+    const macroShadowed =
+      hasTilt &&
+      (targetSide === 'front'
+        ? shadowBound[i] > heightsNm[i] + 5 || rawDot <= 0.02
+        : shadowBound[i] < heightsNm[i] - 5 || rawDot <= 0.02);
+
+    // Sub-column micro-step shadow next to a raised terrace/EBR edge
+    let stepShadowFrac = 0;
+    if (hasTilt && !macroShadowed) {
+      const upstreamIdx = beamFromRight ? i + 1 : i - 1;
+      if (upstreamIdx >= 0 && upstreamIdx < n) {
+        const stepDropNm =
+          targetSide === 'front'
+            ? heightsNm[upstreamIdx] - heightsNm[i]
+            : heightsNm[i] - heightsNm[upstreamIdx];
+        if (stepDropNm > 40) {
+          const shadowLenNm = stepDropNm * tanAbsTilt;
+          stepShadowFrac = Math.max(0, Math.min(0.88, shadowLenNm / dxNm));
+        }
+      }
+    }
+
+    if (macroShadowed) {
+      shadowedCols += 1;
+      factors[i] = isPureLineOfSight ? 0 : 0.16 * stepCovFrac;
+    } else {
+      const shadeMul = isPureLineOfSight
+        ? 1 - stepShadowFrac
+        : 1 - stepShadowFrac * (1 - 0.35 * stepCovFrac);
+      const baseCos = isPureLineOfSight
+        ? Math.pow(cosInc, 0.95)
+        : Math.max(0.22 * stepCovFrac, Math.pow(cosInc, 1 - 0.65 * stepCovFrac));
+      factors[i] = baseCos * shadeMul;
+    }
+  }
+
+  return { factors, shadowedCols };
 }
 
 function getEffectiveOxideNmAboveSi(
@@ -541,6 +1017,14 @@ export function simulateWaferEdge(
   flow: ProcessFlow,
   overrideConfig?: WaferEdgeConfig
 ): WaferEdgeSimulationResult {
+  return simulateWaferEdgeInternal(flow, overrideConfig, 0);
+}
+
+function simulateWaferEdgeInternal(
+  flow: ProcessFlow,
+  overrideConfig?: WaferEdgeConfig,
+  recursionDepth: number = 0
+): WaferEdgeSimulationResult {
   const config = resolveWaferEdgeConfig(flow, overrideConfig);
   const materials = flow.materials || [];
   const etchRecipes: EtchRecipe[] = getEtchRecipes(flow.etchLibrary);
@@ -677,6 +1161,7 @@ export function simulateWaferEdge(
       hasBevelMetalContamination: false,
       hasFrontBevelMetal: false,
       hasBackBevelMetal: false,
+      isDicedThrough: false,
     });
   }
 
@@ -762,6 +1247,7 @@ export function simulateWaferEdge(
       c.hasBackBevelMetal = false;
     }
 
+    const dxMm = config.viewSpanMm / Math.max(1, cols.length - 1);
     const side = step.side || 'front';
     const stepDiags: WaferEdgeDiagnostic[] = [];
     const hardware: WaferEdgeHardwareOverlay = {
@@ -835,213 +1321,370 @@ export function simulateWaferEdge(
         hardware.shadowShieldWidthMm = shadowShieldWidthMm;
       }
       const stepCov = Math.max(0.1, Math.min(1, (dep.stepCoverage ?? 85) / 100));
+      const tiltAngleDeg = dep.tiltAngle ?? 0;
+      const isDirectionalOrSemi =
+        !isThermalOx && !isSpin && !isDryFilm && !isConformal && !isBottomUp && !(isPlatingMethod && dep.depositionType === 'conformal');
+      const isPureLineOfSight =
+        dep.depositionType === 'directional' || dep.method === 'E-Beam Evaporation';
+      const hasSignificantTilt = isDirectionalOrSemi && Math.abs(tiltAngleDeg) >= 2;
 
-      for (const col of cols) {
-        const d = col.distFromEdgeMm;
-        const onBevel = d < config.bevelWidthMm;
+      let dryFilmFrontCavity = false;
+      let dryFilmBackCavity = false;
+      let shadowedColCount = 0;
 
-        if (isThermalOx) {
-          // Deal-Grove oxidation of exposed silicon (46% Si consumed / 54% added oxide)
-          if (side === 'front' || side === 'both' || onBevel || d <= 2.0) {
-            const existingOxNm = getEffectiveOxideNmAboveSi(col, materials);
-            const dgFactor = existingOxNm > 0 ? 1 / (1 + existingOxNm / Math.max(40, thicknessNm)) : 1;
-            const frontGrowthNm =
-              (side === 'front' || side === 'both' ? thicknessNm * dgFactor : thicknessNm * dgFactor * 0.85);
-            const topSeg = col.frontLayers[col.frontLayers.length - 1];
-            const topUpper = col.upperSubstrateLayers[col.upperSubstrateLayers.length - 1];
-            const topMat = topSeg
-              ? getMaterialById(materials, topSeg.materialId)
-              : topUpper
-              ? getMaterialById(materials, topUpper.materialId)
-              : getMaterialById(materials, baseSubLayer.materialId);
+      if (isSpin) {
+        const planarizationPct = dep.planarization ?? 100;
+        const activeFront = new Uint8Array(cols.length);
+        const activeBack = new Uint8Array(cols.length);
+        const relFrontH = new Float64Array(cols.length);
+        const relBackH = new Float64Array(cols.length);
+        const nomArr = new Float64Array(cols.length);
+        const beadGaussArr = new Float64Array(cols.length);
 
-            // Check if barrier (e.g. Si3N4 or metal, or non-oxidizable upper/core substrate) blocks oxidation
-            const topIsBarrier = topSeg
-              ? !isSiliconOxideMaterial(topMat) &&
-                !isThermalOxidizableSiliconMaterial(topMat)
-              : topUpper
-              ? !isSiliconOxideMaterial(topMat) &&
-                !isThermalOxidizableSiliconMaterial(topMat)
-              : !isThermalOxidizableSiliconMaterial(topMat);
-
-            if (!topIsBarrier) {
-              const consumedSi = frontGrowthNm * 0.46;
-              if (topSeg && isThermalOxidizableSiliconMaterial(topMat)) {
-                const actualConsumed = Math.min(topSeg.thicknessNm, consumedSi);
-                topSeg.thicknessNm -= actualConsumed;
-                const actualOx = actualConsumed / 0.46;
-                col.frontLayers = col.frontLayers.filter((l) => l.thicknessNm > 0.2);
-                col.frontLayers = mergeTopLayer(col.frontLayers, {
-                  materialId: matId,
-                  thicknessNm: actualOx,
-                  stepId: step.id,
-                });
-              } else {
-                col.subTopUm = Math.max(col.subBotUm, col.subTopUm - consumedSi / 1000);
-                col.frontLayers = mergeTopLayer(col.frontLayers, {
-                  materialId: matId,
-                  thicknessNm: frontGrowthNm,
-                  stepId: step.id,
-                });
-              }
-            }
-          }
-
-          // Thermal oxidation also grows on backside/bevel in furnace unless blocked by backside barrier
-          if (side === 'back' || side === 'both' || onBevel || d <= 2.0) {
-            const backTopSeg = col.backLayers[col.backLayers.length - 1];
-            const backTopMat = backTopSeg
-              ? getMaterialById(materials, backTopSeg.materialId)
-              : baseSubMat;
-            const backIsBarrier = backTopSeg
-              ? !isSiliconOxideMaterial(backTopMat) &&
-                !isThermalOxidizableSiliconMaterial(backTopMat)
-              : !isThermalOxidizableSiliconMaterial(backTopMat);
-            if (!backIsBarrier) {
-              const existingBackOxNm = getEffectiveBackOxideNmAboveSi(col, materials);
-              const backDg =
-                existingBackOxNm > 0
-                  ? 1 / (1 + existingBackOxNm / Math.max(40, thicknessNm))
-                  : 1;
-              const backGrowth =
-                (side === 'back' || side === 'both' ? thicknessNm * backDg : thicknessNm * backDg * 0.85);
-              const consumedBackSi = backGrowth * 0.46;
-              if (backTopSeg && isThermalOxidizableSiliconMaterial(backTopMat)) {
-                const actualConsumed = Math.min(backTopSeg.thicknessNm, consumedBackSi);
-                backTopSeg.thicknessNm -= actualConsumed;
-                const actualOx = actualConsumed / 0.46;
-                col.backLayers = col.backLayers.filter((l) => l.thicknessNm > 0.2);
-                col.backLayers = mergeTopLayer(col.backLayers, {
-                  materialId: matId,
-                  thicknessNm: actualOx,
-                  stepId: step.id,
-                });
-              } else {
-                col.subBotUm = Math.min(
-                  col.subTopUm,
-                  col.subBotUm + consumedBackSi / 1000
-                );
-                col.backLayers = mergeTopLayer(col.backLayers, {
-                  materialId: matId,
-                  thicknessNm: backGrowth,
-                  stepId: step.id,
-                });
-              }
-            }
-          }
-        } else if (isSpin) {
-          // Spin-coated polymer/dielectric forms an edge bead hump near ~0.7–1.6 mm
+        for (let ci = 0; ci < cols.length; ci++) {
+          const col = cols[ci];
+          if (col.isDicedThrough) continue;
+          const d = col.distFromEdgeMm;
+          const onBevel = d < config.bevelWidthMm;
           const beadGaussian = Math.exp(-Math.pow((d - 1.05) / 0.42, 2));
           const bevelDrop = onBevel ? Math.max(0.15, d / config.bevelWidthMm) : 1;
-          const localNm = thicknessNm * (1 + 0.34 * beadGaussian) * bevelDrop;
+          beadGaussArr[ci] = beadGaussian;
+          nomArr[ci] = thicknessNm * (1 + 0.34 * beadGaussian) * bevelDrop;
           if (side === 'front' || side === 'both') {
-            col.frontLayers = mergeTopLayer(col.frontLayers, {
-              materialId: matId,
-              thicknessNm: localNm,
-              stepId: step.id,
-              isEdgeBead: beadGaussian > 0.25,
-            });
-            if (beadGaussian > 0.3) col.hasEdgeBead = true;
+            activeFront[ci] = 1;
+            relFrontH[ci] = getColFrontRelNm(col);
           }
           if (side === 'back' || side === 'both') {
+            activeBack[ci] = 1;
+            relBackH[ci] = getColBackRelNm(col);
+          }
+        }
+
+        if (side === 'front' || side === 'both') {
+          const addedFront = computeEdgeSpinPlanarizedAddedNm(
+            relFrontH,
+            nomArr,
+            activeFront,
+            dxMm,
+            planarizationPct
+          );
+          for (let ci = 0; ci < cols.length; ci++) {
+            const col = cols[ci];
+            if (!activeFront[ci] || addedFront[ci] <= 0.1) continue;
+            col.frontLayers = mergeTopLayer(col.frontLayers, {
+              materialId: matId,
+              thicknessNm: addedFront[ci],
+              stepId: step.id,
+              isEdgeBead: beadGaussArr[ci] > 0.25,
+            });
+            if (beadGaussArr[ci] > 0.3) col.hasEdgeBead = true;
+          }
+        }
+
+        if (side === 'back' || side === 'both') {
+          const addedBack = computeEdgeSpinPlanarizedAddedNm(
+            relBackH,
+            nomArr,
+            activeBack,
+            dxMm,
+            planarizationPct
+          );
+          for (let ci = 0; ci < cols.length; ci++) {
+            const col = cols[ci];
+            if (!activeBack[ci] || addedBack[ci] <= 0.1) continue;
             col.backLayers = mergeTopLayer(col.backLayers, {
               materialId: matId,
-              thicknessNm: localNm,
+              thicknessNm: addedBack[ci],
               stepId: step.id,
             });
           }
-        } else if (isDryFilm) {
-          // Dry film lamination stops cleanly ~0.8 mm inside the bevel apex
-          if (d >= 0.8) {
-            const taper = Math.min(1, (d - 0.8) / 0.12);
+        }
+      } else if (isDryFilm) {
+        const sagPct = dep.laminationSag ?? 0;
+        const activeMask = new Uint8Array(cols.length);
+        const relFrontH = new Float64Array(cols.length);
+        const relBackH = new Float64Array(cols.length);
+        for (let ci = 0; ci < cols.length; ci++) {
+          const col = cols[ci];
+          if (col.isDicedThrough) continue;
+          if (col.distFromEdgeMm >= 0.8) {
+            activeMask[ci] = 1;
+            relFrontH[ci] = getColFrontRelNm(col);
+            relBackH[ci] = getColBackRelNm(col);
+          }
+        }
+
+        if (side === 'front' || side === 'both') {
+          const { envBottomNm, hasBridgeCavity } = computeEdgeDryFilmProfile(
+            relFrontH,
+            activeMask,
+            dxMm,
+            sagPct
+          );
+          dryFilmFrontCavity = hasBridgeCavity;
+          for (let ci = 0; ci < cols.length; ci++) {
+            const col = cols[ci];
+            if (!activeMask[ci]) continue;
+            const taper = Math.min(1, (col.distFromEdgeMm - 0.8) / 0.12);
+            const airGap = Math.max(0, envBottomNm[ci] - relFrontH[ci]);
+            col.frontLayers = mergeTopLayer(col.frontLayers, {
+              materialId: matId,
+              thicknessNm: thicknessNm * taper,
+              airGapBelowNm: airGap > 2 ? airGap : undefined,
+              stepId: step.id,
+            });
+          }
+        }
+
+        if (side === 'back' || side === 'both') {
+          const { envBottomNm, hasBridgeCavity } = computeEdgeDryFilmProfile(
+            relBackH,
+            activeMask,
+            dxMm,
+            sagPct
+          );
+          dryFilmBackCavity = hasBridgeCavity;
+          for (let ci = 0; ci < cols.length; ci++) {
+            const col = cols[ci];
+            if (!activeMask[ci]) continue;
+            const taper = Math.min(1, (col.distFromEdgeMm - 0.8) / 0.12);
+            const airGap = Math.max(0, envBottomNm[ci] - relBackH[ci]);
+            col.backLayers = mergeTopLayer(col.backLayers, {
+              materialId: matId,
+              thicknessNm: thicknessNm * taper,
+              airGapBelowNm: airGap > 2 ? airGap : undefined,
+              stepId: step.id,
+            });
+          }
+        }
+      } else {
+        const frontTiltInfo = isDirectionalOrSemi
+          ? computeDirectionalTiltFactors(
+              cols,
+              'front',
+              tiltAngleDeg,
+              dxMm,
+              stepCov,
+              isPureLineOfSight
+            )
+          : null;
+        const backTiltInfo = isDirectionalOrSemi
+          ? computeDirectionalTiltFactors(
+              cols,
+              'back',
+              tiltAngleDeg,
+              dxMm,
+              stepCov,
+              isPureLineOfSight
+            )
+          : null;
+        if (frontTiltInfo && (side === 'front' || side === 'both')) {
+          shadowedColCount += frontTiltInfo.shadowedCols;
+        }
+        if (backTiltInfo && (side === 'back' || side === 'both')) {
+          shadowedColCount += backTiltInfo.shadowedCols;
+        }
+
+        for (let ci = 0; ci < cols.length; ci++) {
+          const col = cols[ci];
+          if (col.isDicedThrough) continue;
+          const d = col.distFromEdgeMm;
+          const onBevel = d < config.bevelWidthMm;
+
+          if (isThermalOx) {
+            // Deal-Grove oxidation of exposed silicon (46% Si consumed / 54% added oxide)
+            if (side === 'front' || side === 'both' || onBevel || d <= 2.0) {
+              const existingOxNm = getEffectiveOxideNmAboveSi(col, materials);
+              const dgFactor = existingOxNm > 0 ? 1 / (1 + existingOxNm / Math.max(40, thicknessNm)) : 1;
+              const frontGrowthNm =
+                side === 'front' || side === 'both' ? thicknessNm * dgFactor : thicknessNm * dgFactor * 0.85;
+              const topSeg = col.frontLayers[col.frontLayers.length - 1];
+              const topUpper = col.upperSubstrateLayers[col.upperSubstrateLayers.length - 1];
+              const topMat = topSeg
+                ? getMaterialById(materials, topSeg.materialId)
+                : topUpper
+                ? getMaterialById(materials, topUpper.materialId)
+                : getMaterialById(materials, baseSubLayer.materialId);
+
+              const topIsBarrier = topSeg
+                ? !isSiliconOxideMaterial(topMat) &&
+                  !isThermalOxidizableSiliconMaterial(topMat)
+                : topUpper
+                ? !isSiliconOxideMaterial(topMat) &&
+                  !isThermalOxidizableSiliconMaterial(topMat)
+                : !isThermalOxidizableSiliconMaterial(topMat);
+
+              if (!topIsBarrier) {
+                const consumedSi = frontGrowthNm * 0.46;
+                if (topSeg && isThermalOxidizableSiliconMaterial(topMat)) {
+                  const actualConsumed = Math.min(topSeg.thicknessNm, consumedSi);
+                  topSeg.thicknessNm -= actualConsumed;
+                  const actualOx = actualConsumed / 0.46;
+                  col.frontLayers = col.frontLayers.filter(
+                    (l) => l.thicknessNm > (l.isMacroWaferCore ? 0.01 : 0.2)
+                  );
+                  col.frontLayers = mergeTopLayer(col.frontLayers, {
+                    materialId: matId,
+                    thicknessNm: actualOx,
+                    stepId: step.id,
+                    stepCoverage: 1.0,
+                  });
+                } else {
+                  col.subTopUm = Math.max(col.subBotUm, col.subTopUm - consumedSi / 1000);
+                  col.frontLayers = mergeTopLayer(col.frontLayers, {
+                    materialId: matId,
+                    thicknessNm: frontGrowthNm,
+                    stepId: step.id,
+                    stepCoverage: 1.0,
+                  });
+                }
+              }
+            }
+
+            // Thermal oxidation also grows on backside/bevel in furnace unless blocked by backside barrier
+            if (side === 'back' || side === 'both' || onBevel || d <= 2.0) {
+              const backTopSeg = col.backLayers[col.backLayers.length - 1];
+              const backTopMat = backTopSeg
+                ? getMaterialById(materials, backTopSeg.materialId)
+                : baseSubMat;
+              const backIsBarrier = backTopSeg
+                ? !isSiliconOxideMaterial(backTopMat) &&
+                  !isThermalOxidizableSiliconMaterial(backTopMat)
+                : !isThermalOxidizableSiliconMaterial(backTopMat);
+              if (!backIsBarrier) {
+                const existingBackOxNm = getEffectiveBackOxideNmAboveSi(col, materials);
+                const backDg =
+                  existingBackOxNm > 0
+                    ? 1 / (1 + existingBackOxNm / Math.max(40, thicknessNm))
+                    : 1;
+                const backGrowth =
+                  side === 'back' || side === 'both' ? thicknessNm * backDg : thicknessNm * backDg * 0.85;
+                const consumedBackSi = backGrowth * 0.46;
+                if (backTopSeg && isThermalOxidizableSiliconMaterial(backTopMat)) {
+                  const actualConsumed = Math.min(backTopSeg.thicknessNm, consumedBackSi);
+                  backTopSeg.thicknessNm -= actualConsumed;
+                  const actualOx = actualConsumed / 0.46;
+                  col.backLayers = col.backLayers.filter(
+                    (l) => l.thicknessNm > (l.isMacroWaferCore ? 0.01 : 0.2)
+                  );
+                  col.backLayers = mergeTopLayer(col.backLayers, {
+                    materialId: matId,
+                    thicknessNm: actualOx,
+                    stepId: step.id,
+                    stepCoverage: 1.0,
+                  });
+                } else {
+                  col.subBotUm = Math.min(
+                    col.subTopUm,
+                    col.subBotUm + consumedBackSi / 1000
+                  );
+                  col.backLayers = mergeTopLayer(col.backLayers, {
+                    materialId: matId,
+                    thicknessNm: backGrowth,
+                    stepId: step.id,
+                    stepCoverage: 1.0,
+                  });
+                }
+              }
+            }
+          } else if (isConformal) {
+            // Conformal deposition maintains uniform layer thickness across both flat shoulder, step walls, and wafer bevel
             if (side === 'front' || side === 'both') {
               col.frontLayers = mergeTopLayer(col.frontLayers, {
                 materialId: matId,
-                thicknessNm: thicknessNm * taper,
+                thicknessNm,
                 stepId: step.id,
+                stepCoverage: 1.0,
               });
+            } else if (d <= 1.4) {
+              const wrapFactor = Math.max(0, 1 - d / 1.4) * 0.72;
+              if (wrapFactor > 0.05) {
+                col.frontLayers = mergeTopLayer(col.frontLayers, {
+                  materialId: matId,
+                  thicknessNm: thicknessNm * wrapFactor,
+                  stepId: step.id,
+                  stepCoverage: 1.0,
+                });
+              }
             }
             if (side === 'back' || side === 'both') {
               col.backLayers = mergeTopLayer(col.backLayers, {
                 materialId: matId,
-                thicknessNm: thicknessNm * taper,
+                thicknessNm,
                 stepId: step.id,
+                stepCoverage: 1.0,
               });
+            } else if (d <= 1.4) {
+              const wrapFactor = Math.max(0, 1 - d / 1.4) * 0.72;
+              if (wrapFactor > 0.05) {
+                col.backLayers = mergeTopLayer(col.backLayers, {
+                  materialId: matId,
+                  thicknessNm: thicknessNm * wrapFactor,
+                  stepId: step.id,
+                  stepCoverage: 1.0,
+                });
+              }
             }
-          }
-        } else if (isConformal) {
-          // Conformal deposition maintains uniform layer thickness across both flat shoulder and wafer bevel
-          if (side === 'front' || side === 'both') {
-            col.frontLayers = mergeTopLayer(col.frontLayers, {
-              materialId: matId,
-              thicknessNm,
-              stepId: step.id,
-            });
-          } else if (d <= 1.4) {
-            // Frontside bevel wraparound when conformal deposition is run on backside
-            const wrapFactor = Math.max(0, 1 - d / 1.4) * 0.72;
-            if (wrapFactor > 0.05) {
-              col.frontLayers = mergeTopLayer(col.frontLayers, {
-                materialId: matId,
-                thicknessNm: thicknessNm * wrapFactor,
-                stepId: step.id,
-              });
-            }
-          }
-          if (side === 'back' || side === 'both') {
-            col.backLayers = mergeTopLayer(col.backLayers, {
-              materialId: matId,
-              thicknessNm,
-              stepId: step.id,
-            });
-          } else if (d <= 1.4) {
-            // Backside bevel wraparound typical in tubular LPCVD / ALD reactors
-            const wrapFactor = Math.max(0, 1 - d / 1.4) * 0.72;
-            if (wrapFactor > 0.05) {
-              col.backLayers = mergeTopLayer(col.backLayers, {
-                materialId: matId,
-                thicknessNm: thicknessNm * wrapFactor,
-                stepId: step.id,
-              });
-            }
-          }
-        } else {
-          // Bottom-up vertical growth, plating, or directional/semi-conformal deposition
-          const dirFactor = isBottomUp
-            ? !onBevel || (col.slopeCos >= 0.995 && col.bevelNormZ >= 0.995)
+          } else {
+            // Bottom-up vertical growth, plating, or directional/semi-conformal deposition (with tilt & ray shadowing)
+            const baseFrontDirFactor = isBottomUp
+              ? !onBevel || (col.slopeCos >= 0.995 && col.bevelNormZ >= 0.995)
+                ? 1.0
+                : Math.pow(col.slopeCos, 2) * Math.pow(col.bevelNormZ, 2.5)
+              : isPlatingMethod && dep.depositionType === 'conformal'
               ? 1.0
-              : Math.pow(col.slopeCos, 2) * Math.pow(col.bevelNormZ, 2.5)
-            : isPlatingMethod && dep.depositionType === 'conformal'
-            ? 1.0
-            : dep.method === 'Sputter'
-            ? Math.max(0.22, Math.pow(col.slopeCos, 0.72))
-            : dep.depositionType === 'directional'
-            ? Math.pow(col.slopeCos, 0.95)
-            : Math.pow(col.slopeCos, 1 - 0.65 * stepCov);
+              : frontTiltInfo
+              ? frontTiltInfo.factors[ci]
+              : dep.method === 'Sputter'
+              ? Math.max(0.22, Math.pow(col.slopeCos, 0.72))
+              : dep.depositionType === 'directional'
+              ? Math.pow(col.slopeCos, 0.95)
+              : Math.pow(col.slopeCos, 1 - 0.65 * stepCov);
 
-          // Edge Shadow Shield exclusion for Sputter or E-Beam Evaporation
-          let shieldMask = 1.0;
-          if (shadowShieldEnabled) {
-            const penumbraHalfMm = dep.method === 'Sputter' ? 0.14 : 0.06;
-            if (d <= shadowShieldWidthMm - penumbraHalfMm) {
-              shieldMask = 0;
-            } else if (d < shadowShieldWidthMm + penumbraHalfMm) {
-              shieldMask =
-                (d - (shadowShieldWidthMm - penumbraHalfMm)) /
-                (2 * penumbraHalfMm);
+            const baseBackDirFactor = isBottomUp
+              ? !onBevel || (col.slopeCos >= 0.995 && col.bevelNormZ >= 0.995)
+                ? 1.0
+                : Math.pow(col.slopeCos, 2) * Math.pow(col.bevelNormZ, 2.5)
+              : isPlatingMethod && dep.depositionType === 'conformal'
+              ? 1.0
+              : backTiltInfo
+              ? backTiltInfo.factors[ci]
+              : baseFrontDirFactor;
+
+            // Edge Shadow Shield exclusion for Sputter or E-Beam Evaporation
+            let shieldMask = 1.0;
+            if (shadowShieldEnabled) {
+              const penumbraHalfMm = dep.method === 'Sputter' ? 0.14 : 0.06;
+              if (d <= shadowShieldWidthMm - penumbraHalfMm) {
+                shieldMask = 0;
+              } else if (d < shadowShieldWidthMm + penumbraHalfMm) {
+                shieldMask =
+                  (d - (shadowShieldWidthMm - penumbraHalfMm)) /
+                  (2 * penumbraHalfMm);
+              }
             }
-          }
 
-          const localNm = thicknessNm * dirFactor * shieldMask;
-          if (localNm > 0.5) {
-            if (side === 'front' || side === 'both') {
+            const frontLocalNm = thicknessNm * baseFrontDirFactor * shieldMask;
+            const backLocalNm = thicknessNm * baseBackDirFactor * shieldMask;
+            const segStepCov = isBottomUp
+              ? 0
+              : isPlatingMethod && dep.depositionType === 'conformal'
+              ? 1.0
+              : isPureLineOfSight
+              ? 0.05
+              : dep.method === 'Sputter'
+              ? Math.max(0.22, stepCov * 0.45)
+              : stepCov;
+
+            if ((side === 'front' || side === 'both') && frontLocalNm > 0.5) {
               const frontSeeded =
                 !isPlatingMethod || hasExposedSeedOnSide(col, 'front');
               if (frontSeeded) {
                 col.frontLayers = mergeTopLayer(col.frontLayers, {
                   materialId: matId,
-                  thicknessNm: localNm,
+                  thicknessNm: frontLocalNm,
                   stepId: step.id,
+                  stepCoverage: segStepCov,
                 });
                 if (isPlatingMethod) {
                   platedColCount += 1;
@@ -1051,14 +1694,15 @@ export function simulateWaferEdge(
                 skippedNoSeedColCount += 1;
               }
             }
-            if (side === 'back' || side === 'both') {
+            if ((side === 'back' || side === 'both') && backLocalNm > 0.5) {
               const backSeeded =
                 !isPlatingMethod || hasExposedSeedOnSide(col, 'back');
               if (backSeeded) {
                 col.backLayers = mergeTopLayer(col.backLayers, {
                   materialId: matId,
-                  thicknessNm: localNm,
+                  thicknessNm: backLocalNm,
                   stepId: step.id,
+                  stepCoverage: segStepCov,
                 });
                 if (isPlatingMethod) {
                   platedColCount += 1;
@@ -1099,12 +1743,27 @@ export function simulateWaferEdge(
           stepIndex: idx,
         });
       } else if (isSpin) {
+        const planPct = Math.round(dep.planarization ?? 100);
         stepDiags.push({
           id: `dep_spin_${step.id}`,
           severity: 'caution',
-          title: 'Spin-Coated Film Edge Bead (~1.0 mm)',
-          detail: `Centrifugal surface tension leaves a +34% ${depMat.formula} thickness hump near ~1.0 mm from the bevel.`,
+          title: `Spin-Coated Film Edge Bead (~1.0 mm · ${planPct}% Leveling)`,
+          detail: `Centrifugal surface tension leaves a +34% ${depMat.formula} edge bead near ~1.0 mm while ${planPct}% planarization levels underlying shoulder steps/trenches.`,
           zoneMm: [0.3, 1.8],
+          stepIndex: idx,
+        });
+      } else if (isDryFilm) {
+        const sagPct = Math.round(dep.laminationSag ?? 0);
+        const hasCav = dryFilmFrontCavity || dryFilmBackCavity;
+        stepDiags.push({
+          id: `dep_dfr_${step.id}`,
+          severity: hasCav ? 'caution' : 'nominal',
+          title: hasCav
+            ? `Dry-Film Lamination Tenting (Sag ${sagPct}%)`
+            : `Dry-Film Laminated Edge Stop (0.80 mm)`,
+          detail: hasCav
+            ? `${depMat.formula} stops cleanly 0.80 mm from bevel and bridges across recessed edge steps/trenches with ${sagPct}% lamination sag.`
+            : `${depMat.name} laminates cleanly onto flat shoulder and stops 0.80 mm inside the bevel apex.`,
           stepIndex: idx,
         });
       } else if (shadowShieldEnabled) {
@@ -1169,8 +1828,12 @@ export function simulateWaferEdge(
         stepDiags.push({
           id: `dep_dir_${step.id}`,
           severity: 'nominal',
-          title: `${dep.method} Edge Coverage Profile`,
-          detail: `${depMat.name} deposits across the flat shoulder and tapers along the bevel angle.`,
+          title: hasSignificantTilt
+            ? `${dep.method} Tilted Coverage (${tiltAngleDeg > 0 ? '+' : ''}${Math.round(tiltAngleDeg)}°)`
+            : `${dep.method} Edge Coverage Profile`,
+          detail: hasSignificantTilt
+            ? `${depMat.name} arrives at ${tiltAngleDeg > 0 ? `+${Math.round(tiltAngleDeg)}° from edge inward` : `${Math.round(tiltAngleDeg)}° from center outward`}, modulating bevel flux${shadowedColCount > 0 ? ` and casting ray shadows across ${shadowedColCount} beveled/step-adjacent zone(s)` : ''}.`
+            : `${depMat.name} deposits across the flat shoulder and tapers along the bevel angle.`,
           stepIndex: idx,
         });
       }
@@ -1182,6 +1845,8 @@ export function simulateWaferEdge(
       const lorThickNm =
         coatMethod === 'lor-bilayer' ? Math.max(50, litho.lorThickness ?? 400) : 0;
       const lorMatId = litho.lorMaterialId || 'mat_pr_lor';
+      const planarizationPct = litho.planarization ?? 100;
+      const laminationSagPct = litho.laminationSag ?? 0;
 
       const ebrEnabled = Boolean(litho.ebrEnabled);
       const ebrWidthMm = Math.max(0.3, Math.min(6.0, litho.ebrWidthMm ?? 2.0));
@@ -1203,142 +1868,247 @@ export function simulateWaferEdge(
         lastBackEbrWidthMm = ebrEnabled ? ebrWidthMm : null;
       }
 
-      for (const col of cols) {
-        const d = col.distFromEdgeMm;
-        const onBevel = d < config.bevelWidthMm;
+      let dfrHasBridge = false;
 
-        if (coatMethod === 'dry-film') {
-          // Dry-film resist sheet stops cleanly ~0.8 mm from bevel unless EBR strips further
-          const cutoff = ebrEnabled ? Math.max(0.8, ebrWidthMm) : 0.8;
-          if (d >= cutoff) {
-            const taper = Math.min(1, (d - cutoff) / 0.12);
-            if (coatFront) {
-              col.frontLayers = mergeTopLayer(col.frontLayers, {
-                materialId: prMatId,
-                thicknessNm: prThickNm * taper,
-                stepId: step.id,
-                isResist: true,
-              });
-            }
-            if (coatBack) {
-              col.backLayers = mergeTopLayer(col.backLayers, {
-                materialId: prMatId,
-                thicknessNm: prThickNm * taper,
-                stepId: step.id,
-                isResist: true,
-              });
-            }
-          }
-          continue;
-        }
-
-        // Spin-coated resist + edge bead profile
-        const beadCenterMm = 0.95;
-        const beadPeak = Math.exp(-Math.pow((d - beadCenterMm) / 0.45, 2));
-        const bevelFactor = onBevel
-          ? Math.max(0.22, 0.22 + 0.78 * (d / config.bevelWidthMm))
-          : 1.0;
-
-        // Tapered meniscus transition at EBR cut boundary
-        let ebrKeepFactor = 1.0;
-        if (ebrEnabled) {
-          if (d <= ebrWidthMm - 0.08) {
-            ebrKeepFactor = 0;
-          } else if (d < ebrWidthMm + 0.08) {
-            ebrKeepFactor = (d - (ebrWidthMm - 0.08)) / 0.16;
+      if (coatMethod === 'dry-film') {
+        const cutoff = ebrEnabled ? Math.max(0.8, ebrWidthMm) : 0.8;
+        const activeMask = new Uint8Array(cols.length);
+        const relFrontH = new Float64Array(cols.length);
+        const relBackH = new Float64Array(cols.length);
+        for (let ci = 0; ci < cols.length; ci++) {
+          const col = cols[ci];
+          if (col.isDicedThrough) continue;
+          if (col.distFromEdgeMm >= cutoff) {
+            activeMask[ci] = 1;
+            relFrontH[ci] = getColFrontRelNm(col);
+            relBackH[ci] = getColBackRelNm(col);
           }
         }
-
-        // For negative resist with EBR OFF, unexposed interior develops away inside ~1.5 mm, leaving tacky edge-bead/bevel skin
-        const toneFactor =
-          litho.polarity === 'negative' && !ebrEnabled
-            ? d < 1.35
-              ? Math.max(0.35, 1 - Math.max(0, d - 0.8) / 0.65)
-              : 0.92
-            : 1.0;
-
-        const localPrNm = prThickNm * (1 + 0.36 * beadPeak) * bevelFactor * ebrKeepFactor * toneFactor;
-        const localLorNm = lorThickNm * (1 + 0.25 * beadPeak) * bevelFactor * ebrKeepFactor;
-        const isBeadHere = !ebrEnabled && (beadPeak > 0.2 || d < config.bevelWidthMm + 0.8);
-
-        if (coatBack) {
-          if (localLorNm > 2) {
-            col.backLayers = mergeTopLayer(col.backLayers, {
-              materialId: lorMatId,
-              thicknessNm: localLorNm,
+        if (coatFront) {
+          const { envBottomNm, hasBridgeCavity } = computeEdgeDryFilmProfile(
+            relFrontH,
+            activeMask,
+            dxMm,
+            laminationSagPct
+          );
+          if (hasBridgeCavity) dfrHasBridge = true;
+          for (let ci = 0; ci < cols.length; ci++) {
+            const col = cols[ci];
+            if (!activeMask[ci]) continue;
+            const taper = Math.min(1, (col.distFromEdgeMm - cutoff) / 0.12);
+            const airGap = Math.max(0, envBottomNm[ci] - relFrontH[ci]);
+            col.frontLayers = mergeTopLayer(col.frontLayers, {
+              materialId: prMatId,
+              thicknessNm: prThickNm * taper,
+              airGapBelowNm: airGap > 2 ? airGap : undefined,
               stepId: step.id,
               isResist: true,
-              isEdgeBead: isBeadHere,
             });
           }
-          if (localPrNm > 2) {
+        }
+        if (coatBack) {
+          const { envBottomNm, hasBridgeCavity } = computeEdgeDryFilmProfile(
+            relBackH,
+            activeMask,
+            dxMm,
+            laminationSagPct
+          );
+          if (hasBridgeCavity) dfrHasBridge = true;
+          for (let ci = 0; ci < cols.length; ci++) {
+            const col = cols[ci];
+            if (!activeMask[ci]) continue;
+            const taper = Math.min(1, (col.distFromEdgeMm - cutoff) / 0.12);
+            const airGap = Math.max(0, envBottomNm[ci] - relBackH[ci]);
             col.backLayers = mergeTopLayer(col.backLayers, {
               materialId: prMatId,
-              thicknessNm: localPrNm,
+              thicknessNm: prThickNm * taper,
+              airGapBelowNm: airGap > 2 ? airGap : undefined,
               stepId: step.id,
               isResist: true,
-              isEdgeBead: isBeadHere,
             });
           }
-          // Frontside wrap-around resist droplet lip if EBR or backside rinse is OFF (and frontside wasn't already coated)
-          if (!coatFront && (!ebrEnabled || !ebrBacksideRinse) && d <= 0.75) {
-            const frontWrapNm = prThickNm * 0.28 * Math.max(0, 1 - d / 0.75);
-            if (frontWrapNm > 5) {
-              col.frontLayers = mergeTopLayer(col.frontLayers, {
-                materialId: prMatId,
-                thicknessNm: frontWrapNm,
-                stepId: step.id,
-                isResist: true,
-                isEdgeBead: true,
-              });
+        }
+      } else {
+        // Spin-coated resist (+ optional LOR bilayer) with planarization% + edge bead + EBR cut
+        const nCols = cols.length;
+        const activeCoated = new Uint8Array(nCols);
+        const ebrKeepArr = new Float64Array(nCols);
+        const nomPrArr = new Float64Array(nCols);
+        const nomLorArr = new Float64Array(nCols);
+        const isBeadArr = new Uint8Array(nCols);
+
+        for (let ci = 0; ci < nCols; ci++) {
+          const col = cols[ci];
+          if (col.isDicedThrough) continue;
+          const d = col.distFromEdgeMm;
+          const onBevel = d < config.bevelWidthMm;
+          const beadCenterMm = 0.95;
+          const beadPeak = Math.exp(-Math.pow((d - beadCenterMm) / 0.45, 2));
+          const bevelFactor = onBevel
+            ? Math.max(0.22, 0.22 + 0.78 * (d / config.bevelWidthMm))
+            : 1.0;
+
+          let ebrKeepFactor = 1.0;
+          if (ebrEnabled) {
+            if (d <= ebrWidthMm - 0.08) {
+              ebrKeepFactor = 0;
+            } else if (d < ebrWidthMm + 0.08) {
+              ebrKeepFactor = (d - (ebrWidthMm - 0.08)) / 0.16;
+            }
+          }
+
+          const toneFactor =
+            litho.polarity === 'negative' && !ebrEnabled
+              ? d < 1.35
+                ? Math.max(0.35, 1 - Math.max(0, d - 0.8) / 0.65)
+                : 0.92
+              : 1.0;
+
+          activeCoated[ci] = 1;
+          ebrKeepArr[ci] = ebrKeepFactor;
+          nomPrArr[ci] = prThickNm * (1 + 0.36 * beadPeak) * bevelFactor * toneFactor;
+          nomLorArr[ci] = lorThickNm * (1 + 0.25 * beadPeak) * bevelFactor;
+          isBeadArr[ci] = !ebrEnabled && (beadPeak > 0.2 || d < config.bevelWidthMm + 0.8) ? 1 : 0;
+        }
+
+        const applySpinResistSide = (targetCoatSide: 'front' | 'back') => {
+          const relH = new Float64Array(nCols);
+          for (let ci = 0; ci < nCols; ci++) {
+            if (!activeCoated[ci]) continue;
+            relH[ci] =
+              targetCoatSide === 'front'
+                ? getColFrontRelNm(cols[ci])
+                : getColBackRelNm(cols[ci]);
+          }
+          let addedLor: Float64Array | null = null;
+          const relAfterLor = new Float64Array(relH);
+          if (lorThickNm > 0) {
+            addedLor = computeEdgeSpinPlanarizedAddedNm(
+              relH,
+              nomLorArr,
+              activeCoated,
+              dxMm,
+              planarizationPct
+            );
+            for (let ci = 0; ci < nCols; ci++) {
+              relAfterLor[ci] += addedLor[ci] * ebrKeepArr[ci];
+            }
+          }
+          const addedPr = computeEdgeSpinPlanarizedAddedNm(
+            relAfterLor,
+            nomPrArr,
+            activeCoated,
+            dxMm,
+            planarizationPct
+          );
+
+          for (let ci = 0; ci < nCols; ci++) {
+            const col = cols[ci];
+            if (!activeCoated[ci]) continue;
+            const localLorNm = addedLor ? addedLor[ci] * ebrKeepArr[ci] : 0;
+            const localPrNm = addedPr[ci] * ebrKeepArr[ci];
+            const isBeadHere = Boolean(isBeadArr[ci]);
+
+            if (targetCoatSide === 'back') {
+              if (localLorNm > 2) {
+                col.backLayers = mergeTopLayer(col.backLayers, {
+                  materialId: lorMatId,
+                  thicknessNm: localLorNm,
+                  stepId: step.id,
+                  isResist: true,
+                  isEdgeBead: isBeadHere,
+                });
+              }
+              if (localPrNm > 2) {
+                col.backLayers = mergeTopLayer(col.backLayers, {
+                  materialId: prMatId,
+                  thicknessNm: localPrNm,
+                  stepId: step.id,
+                  isResist: true,
+                  isEdgeBead: isBeadHere,
+                });
+              }
+            } else {
+              if (localLorNm > 2) {
+                col.frontLayers = mergeTopLayer(col.frontLayers, {
+                  materialId: lorMatId,
+                  thicknessNm: localLorNm,
+                  stepId: step.id,
+                  isResist: true,
+                  isEdgeBead: isBeadHere,
+                });
+              }
+              if (localPrNm > 2) {
+                col.frontLayers = mergeTopLayer(col.frontLayers, {
+                  materialId: prMatId,
+                  thicknessNm: localPrNm,
+                  stepId: step.id,
+                  isResist: true,
+                  isEdgeBead: isBeadHere,
+                });
+              }
+            }
+            if (isBeadHere && localPrNm > 2) {
+              col.hasEdgeBead = true;
+            }
+          }
+        };
+
+        if (coatBack) {
+          applySpinResistSide('back');
+          if (!coatFront && (!ebrEnabled || !ebrBacksideRinse)) {
+            for (const col of cols) {
+              if (col.isDicedThrough) continue;
+              const d = col.distFromEdgeMm;
+              if (d <= 0.75) {
+                const frontWrapNm = prThickNm * 0.28 * Math.max(0, 1 - d / 0.75);
+                if (frontWrapNm > 5) {
+                  col.frontLayers = mergeTopLayer(col.frontLayers, {
+                    materialId: prMatId,
+                    thicknessNm: frontWrapNm,
+                    stepId: step.id,
+                    isResist: true,
+                    isEdgeBead: true,
+                  });
+                }
+              }
             }
           }
         }
         if (coatFront) {
-          if (localLorNm > 2) {
-            col.frontLayers = mergeTopLayer(col.frontLayers, {
-              materialId: lorMatId,
-              thicknessNm: localLorNm,
-              stepId: step.id,
-              isResist: true,
-              isEdgeBead: isBeadHere,
-            });
-          }
-          if (localPrNm > 2) {
-            col.frontLayers = mergeTopLayer(col.frontLayers, {
-              materialId: prMatId,
-              thicknessNm: localPrNm,
-              stepId: step.id,
-              isResist: true,
-              isEdgeBead: isBeadHere,
-            });
-          }
-          // Backside wrap-around resist droplet lip if EBR or backside rinse is OFF (and backside wasn't already coated)
-          if (!coatBack && (!ebrEnabled || !ebrBacksideRinse) && d <= 0.75) {
-            const backWrapNm = prThickNm * 0.28 * Math.max(0, 1 - d / 0.75);
-            if (backWrapNm > 5) {
-              col.backLayers = mergeTopLayer(col.backLayers, {
-                materialId: prMatId,
-                thicknessNm: backWrapNm,
-                stepId: step.id,
-                isResist: true,
-                isEdgeBead: true,
-              });
+          applySpinResistSide('front');
+          if (!coatBack && (!ebrEnabled || !ebrBacksideRinse)) {
+            for (const col of cols) {
+              if (col.isDicedThrough) continue;
+              const d = col.distFromEdgeMm;
+              if (d <= 0.75) {
+                const backWrapNm = prThickNm * 0.28 * Math.max(0, 1 - d / 0.75);
+                if (backWrapNm > 5) {
+                  col.backLayers = mergeTopLayer(col.backLayers, {
+                    materialId: prMatId,
+                    thicknessNm: backWrapNm,
+                    stepId: step.id,
+                    isResist: true,
+                    isEdgeBead: true,
+                  });
+                }
+              }
             }
           }
-        }
-
-        if (isBeadHere && localPrNm > 2) {
-          col.hasEdgeBead = true;
         }
       }
 
       if (coatMethod === 'dry-film') {
+        const cutoffDesc = ebrEnabled ? `${ebrWidthMm.toFixed(2)} mm` : '0.80 mm';
         stepDiags.push({
           id: `litho_dfr_${step.id}`,
-          severity: 'nominal',
-          title: 'Dry-Film Laminated Resist Edge',
-          detail: `Dry film stops cleanly ${ebrEnabled ? `${ebrWidthMm.toFixed(2)} mm` : '0.80 mm'} from wafer edge with no spin edge bead.`,
+          severity: dfrHasBridge ? 'caution' : 'nominal',
+          title: dfrHasBridge
+            ? `Dry-Film Resist Tenting (Sag ${Math.round(laminationSagPct)}%)`
+            : 'Dry-Film Laminated Resist Edge',
+          detail: dfrHasBridge
+            ? `Dry film stops cleanly ${cutoffDesc} from wafer edge and bridges across underlying steps/trenches with ${Math.round(laminationSagPct)}% lamination sag.`
+            : `Dry film stops cleanly ${cutoffDesc} from wafer edge with no spin edge bead.`,
           stepIndex: idx,
         });
         lastLithoHadResidue = false;
@@ -1349,7 +2119,7 @@ export function simulateWaferEdge(
           severity: ebrBacksideRinse ? 'nominal' : 'caution',
           title: `EBR Active (${ebrWidthMm.toFixed(2)} mm Edge Cut)`,
           detail: ebrBacksideRinse
-            ? `Top solvent nozzle & backside rinse cleanly strip photoresist and edge bead from 0.00–${ebrWidthMm.toFixed(2)} mm.`
+            ? `Top solvent nozzle & backside rinse cleanly strip photoresist and edge bead from 0.00–${ebrWidthMm.toFixed(2)} mm (${Math.round(planarizationPct)}% spin leveling).`
             : side === 'back'
             ? `Backside EBR clears 0.00–${ebrWidthMm.toFixed(2)} mm, but opposite-side Rinse is OFF leaving resist lip wrap on the frontside bevel.`
             : `Top EBR clears 0.00–${ebrWidthMm.toFixed(2)} mm, but Backside Rinse is OFF leaving resist lip wrap on the underside bevel.`,
@@ -1362,7 +2132,7 @@ export function simulateWaferEdge(
           id: `litho_ebr_off_${step.id}`,
           severity: 'caution',
           title: 'No EBR — Resist Edge Bead & Bevel Wrap Present',
-          detail: `Thick spin-coat edge bead (+36% around ~0.95 mm) and bevel wrap remain unstripped. High risk of chuck contamination, flaking under clamp rings, or peeling.`,
+          detail: `Thick spin-coat edge bead (+36% around ~0.95 mm, ${Math.round(planarizationPct)}% leveling) and bevel wrap remain unstripped. High risk of chuck contamination, flaking under clamp rings, or peeling.`,
           zoneMm: [0, 1.8],
           stepIndex: idx,
         });
@@ -1391,6 +2161,16 @@ export function simulateWaferEdge(
       hardware.edgeRingExclusionMm = edgeRingEnabled ? edgeRingExclusionMm : undefined;
       hardware.edgeRingType = edgeRingEnabled ? edgeRingType : undefined;
 
+      // Isotropic lateral undercut factor (matches simulationEngine.ts behavior)
+      const lateralFrac =
+        etch.etchType === 'wet-isotropic'
+          ? Math.max(0.85, etch.isotropy ?? 0.95)
+          : etch.etchType === 'wet-koh'
+          ? Math.max(0.15, etch.isotropy ?? 0.25)
+          : etch.etchType === 'ashing'
+          ? Math.max(0.55, etch.isotropy ?? 0.65)
+          : Math.max(0, etch.isotropy ?? 0);
+
       // Determine reference rate if linked recipe is present
       const refMatId =
         etch.referenceMaterialId ||
@@ -1409,13 +2189,30 @@ export function simulateWaferEdge(
       let frontBevelMaxDepthNm = 0;
       let backBevelEtchedCount = 0;
       let backBevelMaxDepthNm = 0;
+      let maxLateralUndercutNm = 0;
+      let undercutColumnCount = 0;
 
-      for (const col of cols) {
-        const d = col.distFromEdgeMm;
-        const onBevel = d < config.bevelWidthMm;
-        const shielded = edgeRingEnabled && d <= edgeRingExclusionMm;
+      const isTargetableMat = (matId: string): boolean => {
+        if (stopMatId && matId === stopMatId) return false;
+        if (targetMatId === 'all' || matId === targetMatId) return true;
+        if (linkedRecipe) {
+          return getEtchRateNmMin(linkedRecipe, matId) > 0;
+        }
+        return false;
+      };
 
-        for (const tSide of targetSides) {
+      for (const tSide of targetSides) {
+        const exposedEtched = new Uint8Array(cols.length);
+        const etchWinLoPhys = new Float64Array(cols.length);
+        const etchWinHiPhys = new Float64Array(cols.length);
+
+        for (let ci = 0; ci < cols.length; ci++) {
+          const col = cols[ci];
+          if (col.isDicedThrough) continue;
+          const d = col.distFromEdgeMm;
+          const onBevel = d < config.bevelWidthMm;
+          const shielded = edgeRingEnabled && d <= edgeRingExclusionMm;
+
           const sideLayers = tSide === 'back' ? col.backLayers : col.frontLayers;
           const hasResistHere = sideLayers.some(
             (l) => l.isResist && l.thicknessNm > 5
@@ -1437,6 +2234,9 @@ export function simulateWaferEdge(
                 : 0;
             if (bleedFactor === 0) continue;
           }
+
+          const beforeSurfPhysNm =
+            tSide === 'back' ? getColBackPhysNm(col) : getColFrontPhysNm(col);
 
           const isInteriorProtected = hasResistHere;
           let budgetNm = depthNm * (isInteriorProtected ? 1 / selectivityToMask : 1.0);
@@ -1504,9 +2304,9 @@ export function simulateWaferEdge(
           }
 
           if (tSide === 'back') {
-            col.backLayers = sideLayers.filter((l) => l.thicknessNm > 0.5);
+            col.backLayers = sideLayers.filter((l) => l.thicknessNm > (l.isMacroWaferCore ? 0.01 : 0.5));
           } else {
-            col.frontLayers = sideLayers.filter((l) => l.thicknessNm > 0.5);
+            col.frontLayers = sideLayers.filter((l) => l.thicknessNm > (l.isMacroWaferCore ? 0.01 : 0.5));
           }
 
           // Upper substrate layers (front side only)
@@ -1562,6 +2362,24 @@ export function simulateWaferEdge(
             }
           }
 
+          const afterSurfPhysNm =
+            tSide === 'back' ? getColBackPhysNm(col) : getColFrontPhysNm(col);
+
+          const totalEtchedSpanNm =
+            tSide === 'back'
+              ? afterSurfPhysNm - beforeSurfPhysNm
+              : beforeSurfPhysNm - afterSurfPhysNm;
+          if (!shielded && !isInteriorProtected && totalEtchedSpanNm > 5) {
+            exposedEtched[ci] = 1;
+            if (tSide === 'back') {
+              etchWinLoPhys[ci] = beforeSurfPhysNm;
+              etchWinHiPhys[ci] = afterSurfPhysNm;
+            } else {
+              etchWinLoPhys[ci] = afterSurfPhysNm;
+              etchWinHiPhys[ci] = beforeSurfPhysNm;
+            }
+          }
+
           if (inExposedEbrZone && actualRemovedSubstrateOrFilm > 5) {
             col.hasExposedGapEtch = true;
             if (tSide === 'back') {
@@ -1583,6 +2401,216 @@ export function simulateWaferEdge(
             }
           }
         }
+
+        // Isotropic 2D lateral undercut wavefront beneath photoresist, hard masks, EBR edges & focus rings
+        const lateralReachNm = depthNm * lateralFrac;
+        if (lateralFrac > 0.05 && lateralReachNm > 20) {
+          const lateralReachMm = lateralReachNm / 1e6;
+          const reachCols = Math.ceil(lateralReachMm / Math.max(1e-6, dxMm));
+
+          for (let ci = 0; ci < cols.length; ci++) {
+            const col = cols[ci];
+            if (col.isDicedThrough || exposedEtched[ci]) continue;
+            const d = col.distFromEdgeMm;
+            const shielded = edgeRingEnabled && d <= edgeRingExclusionMm;
+            if (shielded && edgeRingType === 'clamp-ring') continue;
+
+            // Check nearest open exposed etched pocket
+            let bestWindowLo = Infinity;
+            let bestWindowHi = -Infinity;
+            let minDrMm = Infinity;
+            const scanMin = Math.max(0, ci - Math.max(1, reachCols));
+            const scanMax = Math.min(cols.length - 1, ci + Math.max(1, reachCols));
+
+            for (let ei = scanMin; ei <= scanMax; ei++) {
+              if (!exposedEtched[ei]) continue;
+              const drMm = Math.abs(col.xMm - cols[ei].xMm);
+              if (drMm === 0) continue;
+
+              const isImmediateEdge = Math.abs(ei - ci) === 1;
+              if (drMm <= lateralReachMm) {
+                const radialFrac = Math.sqrt(
+                  Math.max(0, 1 - Math.pow(drMm / Math.max(1e-6, lateralReachMm), 2))
+                );
+                const midZ = 0.5 * (etchWinLoPhys[ei] + etchWinHiPhys[ei]);
+                const halfH = 0.5 * (etchWinHiPhys[ei] - etchWinLoPhys[ei]) * radialFrac;
+                if (halfH > 4) {
+                  bestWindowLo = Math.min(bestWindowLo, midZ - halfH);
+                  bestWindowHi = Math.max(bestWindowHi, midZ + halfH);
+                  minDrMm = Math.min(minDrMm, drMm);
+                }
+              } else if (isImmediateEdge && lateralReachNm >= 250) {
+                // Sub-column undercut transition (< 1 radial column pitch) at exposed mask/EBR edge
+                const subReachFrac = Math.min(
+                  0.85,
+                  lateralReachNm / Math.max(1, dxMm * 1e6)
+                );
+                const midZ = 0.5 * (etchWinLoPhys[ei] + etchWinHiPhys[ei]);
+                const halfH =
+                  0.5 * (etchWinHiPhys[ei] - etchWinLoPhys[ei]) * Math.max(0.25, subReachFrac);
+                if (halfH > 8) {
+                  bestWindowLo = Math.min(bestWindowLo, midZ - halfH);
+                  bestWindowHi = Math.max(bestWindowHi, midZ + halfH);
+                  minDrMm = Math.min(minDrMm, lateralReachMm);
+                }
+              }
+            }
+
+            if (!(bestWindowHi > bestWindowLo)) continue;
+
+            const sideLayers = tSide === 'back' ? col.backLayers : col.frontLayers;
+            const hasOverlyingCap = sideLayers.some(
+              (l) => l.isResist || !isTargetableMat(l.materialId)
+            );
+            const isAsh = etch.etchType === 'ashing';
+            let undercutRemovedHere = 0;
+
+            if (tSide === 'front') {
+              let zCursor =
+                col.subTopUm * 1000 + sumThicknessNm(col.upperSubstrateLayers);
+              const nextFront: EdgeFilmSegment[] = [];
+              let pendingGapNm = 0;
+
+              for (let li = 0; li < col.frontLayers.length; li++) {
+                const seg = col.frontLayers[li];
+                const gapBelow = seg.airGapBelowNm || 0;
+                const segBot = zCursor + gapBelow;
+                const segTop = segBot + seg.thicknessNm;
+                zCursor = segTop;
+
+                const canEtchThisSeg = isAsh
+                  ? seg.isResist || isTargetableMat(seg.materialId)
+                  : !seg.isResist && isTargetableMat(seg.materialId);
+
+                if (canEtchThisSeg && segTop > bestWindowLo && segBot < bestWindowHi) {
+                  const overlapLo = Math.max(segBot, bestWindowLo);
+                  const overlapHi = Math.min(segTop, bestWindowHi);
+                  const overlapNm = Math.max(0, overlapHi - overlapLo);
+                  const cut = Math.min(seg.thicknessNm, overlapNm);
+                  const remain = seg.thicknessNm - cut;
+                  undercutRemovedHere += cut;
+
+                  if (remain > 0.5) {
+                    const overhangCapAbove = li < col.frontLayers.length - 1 || remain > 1;
+                    nextFront.push({
+                      ...seg,
+                      thicknessNm: remain,
+                      airGapBelowNm:
+                        gapBelow + pendingGapNm + (overhangCapAbove && hasOverlyingCap ? cut : 0),
+                    });
+                    pendingGapNm = 0;
+                  } else {
+                    pendingGapNm += gapBelow + cut;
+                  }
+                } else {
+                  nextFront.push({
+                    ...seg,
+                    airGapBelowNm: gapBelow + pendingGapNm,
+                  });
+                  pendingGapNm = 0;
+                }
+              }
+              col.frontLayers = nextFront;
+
+              // Check buried upperSubstrateLayers undercut if window reaches them
+              if (col.upperSubstrateLayers.length > 0) {
+                let uCursor = col.subTopUm * 1000;
+                for (let ui = 0; ui < col.upperSubstrateLayers.length; ui++) {
+                  const seg = col.upperSubstrateLayers[ui];
+                  const segBot = uCursor;
+                  const segTop = uCursor + seg.thicknessNm;
+                  uCursor = segTop;
+                  if (isTargetableMat(seg.materialId) && segTop > bestWindowLo && segBot < bestWindowHi) {
+                    const cut = Math.min(
+                      seg.thicknessNm,
+                      Math.max(0, Math.min(segTop, bestWindowHi) - Math.max(segBot, bestWindowLo))
+                    );
+                    if (cut > 1) {
+                      seg.thicknessNm -= cut;
+                      undercutRemovedHere += cut;
+                      if (col.frontLayers.length > 0) {
+                        col.frontLayers[0].airGapBelowNm =
+                          (col.frontLayers[0].airGapBelowNm || 0) + cut;
+                      }
+                    }
+                  }
+                }
+                col.upperSubstrateLayers = col.upperSubstrateLayers.filter(
+                  (l) => l.thicknessNm > 0.5
+                );
+              }
+            } else {
+              // Backside lateral undercut (stacking outward downward from col.subBotUm * 1000)
+              let zCursor = col.subBotUm * 1000;
+              const nextBack: EdgeFilmSegment[] = [];
+              let pendingGapNm = 0;
+
+              for (let li = 0; li < col.backLayers.length; li++) {
+                const seg = col.backLayers[li];
+                const gapAbove = seg.airGapBelowNm || 0;
+                const segTop = zCursor - gapAbove;
+                const segBot = segTop - seg.thicknessNm;
+                zCursor = segBot;
+
+                const canEtchThisSeg = isAsh
+                  ? seg.isResist || isTargetableMat(seg.materialId)
+                  : !seg.isResist && isTargetableMat(seg.materialId);
+
+                if (canEtchThisSeg && segTop > bestWindowLo && segBot < bestWindowHi) {
+                  const overlapLo = Math.max(segBot, bestWindowLo);
+                  const overlapHi = Math.min(segTop, bestWindowHi);
+                  const overlapNm = Math.max(0, overlapHi - overlapLo);
+                  const cut = Math.min(seg.thicknessNm, overlapNm);
+                  const remain = seg.thicknessNm - cut;
+                  undercutRemovedHere += cut;
+
+                  if (remain > 0.5) {
+                    nextBack.push({
+                      ...seg,
+                      thicknessNm: remain,
+                      airGapBelowNm: gapAbove + pendingGapNm + (hasOverlyingCap ? cut : 0),
+                    });
+                    pendingGapNm = 0;
+                  } else {
+                    pendingGapNm += gapAbove + cut;
+                  }
+                } else {
+                  nextBack.push({
+                    ...seg,
+                    airGapBelowNm: gapAbove + pendingGapNm,
+                  });
+                  pendingGapNm = 0;
+                }
+              }
+              col.backLayers = nextBack;
+            }
+
+            if (undercutRemovedHere > 1) {
+              undercutColumnCount += 1;
+              maxLateralUndercutNm = Math.max(maxLateralUndercutNm, lateralReachNm, minDrMm * 1e6);
+              if (d < config.bevelWidthMm + 0.5) {
+                if (tSide === 'back') col.hasBackBevelAttack = true;
+                else col.hasBevelAttack = true;
+              }
+            }
+          }
+
+          // Also report sub-column isotropic boundary undercut along exposed/masked mask boundaries
+          if (maxLateralUndercutNm === 0) {
+            for (let ci = 1; ci < cols.length - 1; ci++) {
+              const hasBoundary =
+                (!exposedEtched[ci] && (exposedEtched[ci - 1] || exposedEtched[ci + 1])) &&
+                !cols[ci].isDicedThrough;
+              if (hasBoundary) {
+                const sideLayers = tSide === 'back' ? cols[ci].backLayers : cols[ci].frontLayers;
+                if (sideLayers.some((l) => l.isResist || isTargetableMat(l.materialId))) {
+                  maxLateralUndercutNm = Math.max(maxLateralUndercutNm, lateralReachNm);
+                  break;
+                }
+              }
+            }
+          }
+        }
       }
 
       const sideDesc =
@@ -1591,6 +2619,10 @@ export function simulateWaferEdge(
       const gapMaxDepthNm = Math.max(frontGapMaxDepthNm, backGapMaxDepthNm);
       const totalBevelCount = frontBevelEtchedCount + backBevelEtchedCount;
       const bevelMaxDepthNm = Math.max(frontBevelMaxDepthNm, backBevelMaxDepthNm);
+      const undercutLabel =
+        maxLateralUndercutNm >= 1000
+          ? `${+(maxLateralUndercutNm / 1000).toFixed(2)} µm`
+          : `${Math.round(maxLateralUndercutNm)} nm`;
 
       // Generate diagnostic summary for this etch step
       if (isWet) {
@@ -1599,12 +2631,12 @@ export function simulateWaferEdge(
             ? 'Wet KOH/TMAH Etch'
             : 'Wet Chemical Etch (Isotropic)';
         const wetAttackPeak = Math.max(gapMaxDepthNm, bevelMaxDepthNm);
-        if (wetAttackPeak > 5) {
+        if (wetAttackPeak > 5 || maxLateralUndercutNm > 20) {
           stepDiags.push({
             id: `etch_wet_bevel_${step.id}`,
-            severity: wetAttackPeak > 200 ? 'critical' : 'caution',
-            title: `${wetLabel} Attacks Exposed Bevel (${sideDesc})`,
-            detail: `Wet chemical etching has no edge ring hardware: etchant attacks ~${Math.round(wetAttackPeak)} nm across exposed ${sideDesc}${lastEbrActive ? ` and the 0.00–${lastEbrWidthMm?.toFixed(2)} mm EBR-cleared perimeter` : ' and wafer bevel'}.`,
+            severity: wetAttackPeak > 200 || undercutColumnCount > 0 ? 'critical' : 'caution',
+            title: `${wetLabel} Attacks Exposed Bevel (${sideDesc})${maxLateralUndercutNm > 20 ? ` · ~${undercutLabel} Lateral Undercut` : ''}`,
+            detail: `Wet chemical etching has no edge ring hardware: etchant attacks ~${Math.round(wetAttackPeak)} nm across exposed ${sideDesc}${lastEbrActive ? ` and the 0.00–${lastEbrWidthMm?.toFixed(2)} mm EBR-cleared perimeter` : ' and wafer bevel'}${maxLateralUndercutNm > 20 ? `, driving ~${undercutLabel} isotropic lateral undercut beneath adjacent resist/mask edges.` : '.'}`,
             zoneMm: [0, lastEbrWidthMm ?? config.bevelWidthMm],
             stepIndex: idx,
           });
@@ -1642,7 +2674,7 @@ export function simulateWaferEdge(
             id: `etch_ebr_gap_${step.id}`,
             severity: gapMaxDepthNm > 180 ? 'critical' : 'caution',
             title: 'EBR / Edge-Ring Exclusion Mismatch Trench',
-            detail: `EBR cut (${lastEbrWidthMm?.toFixed(2)} mm) extends beyond Edge Ring shield (${edgeRingExclusionMm.toFixed(2)} mm), etching ~${Math.round(gapMaxDepthNm)} nm into bare edge films/Si on ${sideDesc} across ${edgeRingExclusionMm.toFixed(2)}–${lastEbrWidthMm?.toFixed(2)} mm.`,
+            detail: `EBR cut (${lastEbrWidthMm?.toFixed(2)} mm) extends beyond Edge Ring shield (${edgeRingExclusionMm.toFixed(2)} mm), etching ~${Math.round(gapMaxDepthNm)} nm into bare edge films/Si on ${sideDesc} across ${edgeRingExclusionMm.toFixed(2)}–${lastEbrWidthMm?.toFixed(2)} mm${maxLateralUndercutNm > 20 ? ` with ~${undercutLabel} lateral undercut.` : '.'}`,
             zoneMm: [edgeRingExclusionMm, lastEbrWidthMm ?? edgeRingExclusionMm],
             stepIndex: idx,
           });
@@ -1667,8 +2699,8 @@ export function simulateWaferEdge(
           });
         }
       } else {
-        // Dry etch with Edge Ring OFF
-        if (totalGapCount > 0 || totalBevelCount > 0) {
+        // Dry etch / ashing with Edge Ring OFF
+        if (totalGapCount > 0 || totalBevelCount > 0 || maxLateralUndercutNm > 20) {
           const peakAttack = Math.max(gapMaxDepthNm, bevelMaxDepthNm);
           const attackedSidesLabel =
             frontBevelEtchedCount + frontGapEtchedCount > 0 &&
@@ -1683,10 +2715,10 @@ export function simulateWaferEdge(
             title:
               etch.etchType === 'drie-bosch'
                 ? `Unprotected Bevel (${attackedSidesLabel}) — Silicon Grass & Edge Trenching Risk`
-                : `No Edge Ring — Exposed Bevel & Perimeter Etched (${attackedSidesLabel})`,
+                : `No Edge Ring — Exposed Bevel & Perimeter Etched (${attackedSidesLabel})${maxLateralUndercutNm > 20 ? ` · ~${undercutLabel} Undercut` : ''}`,
             detail: lastEbrActive
-              ? `Dry Edge Ring is OFF: EBR-cleared zone (0.00–${lastEbrWidthMm?.toFixed(2)} mm) and ${attackedSidesLabel} etched ~${Math.round(peakAttack)} nm without perimeter shielding.`
-              : `Dry Edge Ring is OFF${lastLithoHadResidue ? ' (with unstripped resist edge bead)' : ''}: plasma attacks ~${Math.round(peakAttack)} nm on the ${attackedSidesLabel} & shoulder.`,
+              ? `Dry Edge Ring is OFF: EBR-cleared zone (0.00–${lastEbrWidthMm?.toFixed(2)} mm) and ${attackedSidesLabel} etched ~${Math.round(peakAttack)} nm without perimeter shielding${maxLateralUndercutNm > 20 ? `, producing ~${undercutLabel} lateral mask undercut.` : '.'}`
+              : `Dry Edge Ring is OFF${lastLithoHadResidue ? ' (with unstripped resist edge bead)' : ''}: plasma attacks ~${Math.round(peakAttack)} nm on the ${attackedSidesLabel} & shoulder${maxLateralUndercutNm > 20 ? ` (~${undercutLabel} lateral undercut).` : '.'}`,
             zoneMm: [0, lastEbrWidthMm ?? config.bevelWidthMm],
             stepIndex: idx,
           });
@@ -1700,21 +2732,60 @@ export function simulateWaferEdge(
           });
         }
       }
-    } else if (step.type === 'strip' && step.strip) {
-      const stripType = step.strip.stripType;
-      const targetMatId = step.strip.targetMaterialId;
+    } else if ((step.type === 'strip' && step.strip) || step.type === 'liftoff') {
+      const stripType =
+        step.strip?.stripType ??
+        (step.type === 'liftoff' ? 'metal-liftoff' : 'resist-strip');
+      const targetMatId = step.strip?.targetMaterialId;
       const stripFront = side === 'front' || side === 'both';
       const stripBack = side === 'back' || side === 'both';
+      const isResistSeg = (l: EdgeFilmSegment) =>
+        Boolean(l.isResist || isResistMat(getMaterialById(materials, l.materialId)));
+
+      let liftedOverlyingCols = 0;
+      let directBevelFilmLeftCols = 0;
 
       for (const col of cols) {
+        if (col.isDicedThrough) continue;
         const d = col.distFromEdgeMm;
-        if (stripType === 'resist-strip' || stripType === 'metal-liftoff') {
+        if (stripType === 'metal-liftoff') {
           if (stripFront) {
-            col.frontLayers = col.frontLayers.filter((l) => !l.isResist);
+            const firstResistIdx = col.frontLayers.findIndex(isResistSeg);
+            if (firstResistIdx >= 0) {
+              const liftedNonResistNm = col.frontLayers
+                .slice(firstResistIdx)
+                .filter((l) => !isResistSeg(l))
+                .reduce((acc, l) => acc + l.thicknessNm, 0);
+              if (liftedNonResistNm > 2) liftedOverlyingCols += 1;
+              // Remove photoresist and all overlying layers resting above the resist
+              col.frontLayers = col.frontLayers.slice(0, firstResistIdx);
+              col.hasEdgeBead = false;
+            }
+            if (
+              d <= config.bevelWidthMm + 0.15 &&
+              col.frontLayers.some((l) => !isResistSeg(l) && getMaterialById(materials, l.materialId).category === 'metal')
+            ) {
+              directBevelFilmLeftCols += 1;
+            }
+          }
+          if (stripBack) {
+            const firstBackResistIdx = col.backLayers.findIndex(isResistSeg);
+            if (firstBackResistIdx >= 0) {
+              const liftedNonResistNm = col.backLayers
+                .slice(firstBackResistIdx)
+                .filter((l) => !isResistSeg(l))
+                .reduce((acc, l) => acc + l.thicknessNm, 0);
+              if (liftedNonResistNm > 2) liftedOverlyingCols += 1;
+              col.backLayers = col.backLayers.slice(0, firstBackResistIdx);
+            }
+          }
+        } else if (stripType === 'resist-strip') {
+          if (stripFront) {
+            col.frontLayers = col.frontLayers.filter((l) => !isResistSeg(l));
             col.hasEdgeBead = false;
           }
           if (stripBack) {
-            col.backLayers = col.backLayers.filter((l) => !l.isResist);
+            col.backLayers = col.backLayers.filter((l) => !isResistSeg(l));
           }
         } else if (stripType === 'sacrificial-release' && targetMatId) {
           if (d <= 1.4) {
@@ -1763,13 +2834,22 @@ export function simulateWaferEdge(
         }
         stepDiags.push({
           id: `strip_pr_${step.id}`,
-          severity: 'nominal',
+          severity:
+            stripType === 'metal-liftoff' && directBevelFilmLeftCols > 0
+              ? 'caution'
+              : 'nominal',
           title:
             stripType === 'metal-liftoff'
-              ? 'Resist & Lift-Off Edge Clean'
+              ? liftedOverlyingCols > 0
+                ? 'Metal Lift-Off Lifted Resist & Overlying Films'
+                : 'Metal Lift-Off Perimeter Clean'
               : 'Photoresist & Edge Bead Stripped',
           detail:
-            'Solvent/plasma strip removed residual photoresist and edge bead from the wafer perimeter.',
+            stripType === 'metal-liftoff'
+              ? directBevelFilmLeftCols > 0
+                ? `Solvent dissolved sacrificial photoresist and lifted off overlying films across coated regions, but metal deposited directly onto bare EBR-cleared bevel silicon remains anchored (${directBevelFilmLeftCols} bevel cols).`
+                : 'Solvent dissolved sacrificial photoresist and lifted off overlying layers stacked on top of the resist.'
+              : 'Solvent/plasma strip removed residual photoresist and edge bead from the wafer perimeter.',
           stepIndex: idx,
         });
       } else {
@@ -1799,66 +2879,82 @@ export function simulateWaferEdge(
         0
       );
       const coreSubThickNm = Math.max(0, baseSubLayer.thickness || 0);
-      const getColFrontSimZ = (c: WaferEdgeColumn): number =>
-        lowerSubThickNm +
-        coreSubThickNm +
-        (c.subTopUm - c.baseTopUm) * 1000 +
-        sumThicknessNm(c.upperSubstrateLayers) +
-        sumThicknessNm(c.frontLayers);
-      const getColBackSimZ = (c: WaferEdgeColumn): number =>
-        lowerSubThickNm +
-        (c.subBotUm - c.baseBotUm) * 1000 -
-        sumThicknessNm(c.backLayers);
+      const frontOffsetSimToPhysNm = lowerSubThickNm + coreSubThickNm - halfWaferUm * 1000;
+      const backOffsetSimToPhysNm = lowerSubThickNm + halfWaferUm * 1000;
 
-      const flatCols = cols.filter((c) => c.distFromEdgeMm >= config.bevelWidthMm);
-      const interiorCol = cols[0];
+      const getColFrontSimZ = (c: WaferEdgeColumn): number =>
+        frontOffsetSimToPhysNm + getColFrontPhysNm(c);
+      const getColBackSimZ = (c: WaferEdgeColumn): number =>
+        backOffsetSimToPhysNm + getColBackPhysNm(c);
+
+      const activeCols = cols.filter((c) => !c.isDicedThrough);
+      const flatCols = activeCols.filter((c) => c.distFromEdgeMm >= config.bevelWidthMm);
+      const refScanCols = flatCols.length > 0 ? flatCols : activeCols;
+      const interiorCol = refScanCols[0] ?? cols[0];
       const requestedDepthNm = Math.max(0, cmpCfg.depth ?? step.thickness ?? 300);
 
       // Determine stop-layer target plane in 2D simulation coordinates when mode === 'stop-on-layer'
       let highestFrontStopSimZ = -Infinity;
       let lowestBackStopSimZ = Infinity;
       if (mode === 'stop-on-layer' && cmpCfg.stopMaterialId) {
-        for (const c of flatCols) {
-          let zFront = lowerSubThickNm + coreSubThickNm + (c.subTopUm - c.baseTopUm) * 1000;
-          if (baseSubLayer.materialId === cmpCfg.stopMaterialId) {
-            highestFrontStopSimZ = Math.max(highestFrontStopSimZ, zFront);
-          }
-          for (const seg of c.upperSubstrateLayers) {
-            zFront += seg.thicknessNm;
-            if (seg.materialId === cmpCfg.stopMaterialId) {
+        const scanForStop = (targetList: WaferEdgeColumn[]) => {
+          for (const c of targetList) {
+            let zFront = lowerSubThickNm + coreSubThickNm + (c.subTopUm - c.baseTopUm) * 1000;
+            if (baseSubLayer.materialId === cmpCfg.stopMaterialId) {
               highestFrontStopSimZ = Math.max(highestFrontStopSimZ, zFront);
             }
-          }
-          for (const seg of c.frontLayers) {
-            zFront += seg.thicknessNm;
-            if (seg.materialId === cmpCfg.stopMaterialId) {
-              highestFrontStopSimZ = Math.max(highestFrontStopSimZ, zFront);
+            for (const seg of c.upperSubstrateLayers) {
+              zFront += seg.thicknessNm;
+              if (seg.materialId === cmpCfg.stopMaterialId) {
+                highestFrontStopSimZ = Math.max(highestFrontStopSimZ, zFront);
+              }
             }
-          }
+            for (const seg of c.frontLayers) {
+              zFront += (seg.airGapBelowNm || 0) + seg.thicknessNm;
+              if (seg.materialId === cmpCfg.stopMaterialId) {
+                highestFrontStopSimZ = Math.max(highestFrontStopSimZ, zFront);
+              }
+            }
 
-          let zBack = lowerSubThickNm + (c.subBotUm - c.baseBotUm) * 1000;
-          if (baseSubLayer.materialId === cmpCfg.stopMaterialId) {
-            lowestBackStopSimZ = Math.min(lowestBackStopSimZ, zBack);
-          }
-          for (const seg of c.backLayers) {
-            zBack -= seg.thicknessNm;
-            if (seg.materialId === cmpCfg.stopMaterialId) {
+            let zBack = lowerSubThickNm + (c.subBotUm - c.baseBotUm) * 1000;
+            if (baseSubLayer.materialId === cmpCfg.stopMaterialId) {
               lowestBackStopSimZ = Math.min(lowestBackStopSimZ, zBack);
             }
+            for (const seg of c.backLayers) {
+              zBack -= (seg.airGapBelowNm || 0) + seg.thicknessNm;
+              if (seg.materialId === cmpCfg.stopMaterialId) {
+                lowestBackStopSimZ = Math.min(lowestBackStopSimZ, zBack);
+              }
+            }
           }
+        };
+        scanForStop(refScanCols);
+        if (highestFrontStopSimZ === -Infinity || lowestBackStopSimZ === Infinity) {
+          scanForStop(activeCols);
         }
       }
 
-      const interiorFrontSimZ = interiorCol ? getColFrontSimZ(interiorCol) : 0;
-      const interiorBackSimZ = interiorCol ? getColBackSimZ(interiorCol) : 0;
+      const flatMaxFrontSimZ =
+        refScanCols.length > 0
+          ? Math.max(...refScanCols.map(getColFrontSimZ))
+          : interiorCol
+          ? getColFrontSimZ(interiorCol)
+          : 0;
+      const flatMinBackSimZ =
+        refScanCols.length > 0
+          ? Math.min(...refScanCols.map(getColBackSimZ))
+          : interiorCol
+          ? getColBackSimZ(interiorCol)
+          : 0;
+
       const frontTargetPlaneSimZ =
         mode === 'target-height' && cmpCfg.targetHeight !== undefined
           ? cmpCfg.targetHeight
           : mode === 'stop-on-layer'
           ? highestFrontStopSimZ > -Infinity
             ? highestFrontStopSimZ
-            : interiorFrontSimZ - 200
-          : interiorFrontSimZ - requestedDepthNm;
+            : flatMaxFrontSimZ - 200
+          : flatMaxFrontSimZ - requestedDepthNm;
 
       const backTargetPlaneSimZ =
         mode === 'target-height' && cmpCfg.targetHeight !== undefined
@@ -1866,68 +2962,41 @@ export function simulateWaferEdge(
           : mode === 'stop-on-layer'
           ? lowestBackStopSimZ < Infinity
             ? lowestBackStopSimZ
-            : interiorBackSimZ + 200
-          : interiorBackSimZ + requestedDepthNm;
+            : flatMinBackSimZ + 200
+          : flatMinBackSimZ + requestedDepthNm;
 
-      // For grinding/deep thinning, compute flat core plane in physical bevel µm so bevel protrusions below/above grind wheel also trim
-      const frontFlatCoreCutUm =
-        interiorCol
-          ? interiorCol.subTopUm -
-            Math.max(
-              0,
-              Math.max(0, interiorFrontSimZ - frontTargetPlaneSimZ) -
-                sumThicknessNm(interiorCol.frontLayers) -
-                sumThicknessNm(interiorCol.upperSubstrateLayers)
-            ) /
-              1000
-          : halfWaferUm;
-      const backFlatCoreCutUm =
-        interiorCol
-          ? interiorCol.subBotUm +
-            Math.max(
-              0,
-              Math.max(0, backTargetPlaneSimZ - interiorBackSimZ) -
-                sumThicknessNm(interiorCol.backLayers)
-            ) /
-              1000
-          : -halfWaferUm;
+      const frontStopPhysNm = frontTargetPlaneSimZ - frontOffsetSimToPhysNm;
+      const backStopPhysNm = backTargetPlaneSimZ - backOffsetSimToPhysNm;
 
       const rollZone = Math.max(0.25, 1.6 - config.bevelWidthMm);
       let maxRemovedFrontNm = 0;
       let maxRemovedBackNm = 0;
       let interiorRemovedFrontNm = 0;
       let interiorRemovedBackNm = 0;
+      let bevelRemovedFrontNm = 0;
+      let bevelRemovedBackNm = 0;
       let hitStopFront = false;
       let hitStopBack = false;
 
       for (let ci = 0; ci < cols.length; ci++) {
         const col = cols[ci];
+        if (col.isDicedThrough) continue;
         const d = col.distFromEdgeMm;
         const onBevel = d < config.bevelWidthMm;
 
-        // Soft-pad CMP/polish contacts flat shoulder (d >= bevelWidthMm) with edge roll-off;
-        // rigid grinding contacts any wafer column protruding past the flat grind plane.
+        // Soft-pad CMP/polish has slight edge roll-off on outer flat shoulder (bevelWidth..1.6 mm);
+        // any material (including on the bevel zone) sitting higher than the stop plane is trimmed down to it.
         const rollOffBoost =
-          operation === 'grind'
+          operation === 'grind' || onBevel
             ? 1.0
             : d < 1.6
             ? 1 + 0.22 * Math.max(0, 1 - (d - config.bevelWidthMm) / rollZone)
             : 1.0;
 
         if (polishFront) {
-          let rem = 0;
-          if (onBevel) {
-            if (operation === 'grind' && col.subTopUm > frontFlatCoreCutUm) {
-              rem = (col.subTopUm - frontFlatCoreCutUm) * 1000 + sumThicknessNm(col.frontLayers) + sumThicknessNm(col.upperSubstrateLayers);
-            }
-          } else {
-            const colFrontSimZ = getColFrontSimZ(col);
-            const baseRemoval =
-              mode === 'polish-depth'
-                ? Math.max(requestedDepthNm, colFrontSimZ - frontTargetPlaneSimZ)
-                : Math.max(0, colFrontSimZ - frontTargetPlaneSimZ);
-            rem = baseRemoval * rollOffBoost;
-          }
+          const colFrontPhysNm = getColFrontPhysNm(col);
+          const excessAboveStop = Math.max(0, colFrontPhysNm - frontStopPhysNm);
+          let rem = onBevel ? excessAboveStop : excessAboveStop * rollOffBoost;
 
           if (rem > 0.5) {
             let removedHere = 0;
@@ -1949,8 +3018,16 @@ export function simulateWaferEdge(
               seg.thicknessNm -= cut;
               rem -= cut;
               removedHere += cut;
+              if (seg.thicknessNm <= 0.5 && seg.airGapBelowNm && seg.airGapBelowNm > 0 && rem > 0.5) {
+                const gapCross = Math.min(seg.airGapBelowNm, rem);
+                seg.airGapBelowNm -= gapCross;
+                if (seg.macroAirGapBelowNm !== undefined) {
+                  seg.macroAirGapBelowNm = Math.min(seg.airGapBelowNm, seg.macroAirGapBelowNm);
+                }
+                rem -= gapCross;
+              }
             }
-            col.frontLayers = col.frontLayers.filter((l) => l.thicknessNm > 0.5);
+            col.frontLayers = col.frontLayers.filter((l) => l.thicknessNm > (l.isMacroWaferCore ? 0.01 : 0.5));
 
             if (!stopped && rem > 0.5 && col.upperSubstrateLayers.length > 0) {
               for (
@@ -2001,24 +3078,15 @@ export function simulateWaferEdge(
             }
 
             maxRemovedFrontNm = Math.max(maxRemovedFrontNm, removedHere);
+            if (onBevel) bevelRemovedFrontNm = Math.max(bevelRemovedFrontNm, removedHere);
             if (ci === 0) interiorRemovedFrontNm = removedHere;
           }
         }
 
         if (polishBack) {
-          let rem = 0;
-          if (onBevel) {
-            if (operation === 'grind' && col.subBotUm < backFlatCoreCutUm) {
-              rem = (backFlatCoreCutUm - col.subBotUm) * 1000 + sumThicknessNm(col.backLayers);
-            }
-          } else {
-            const colBackSimZ = getColBackSimZ(col);
-            const baseRemoval =
-              mode === 'polish-depth'
-                ? Math.max(requestedDepthNm, backTargetPlaneSimZ - colBackSimZ)
-                : Math.max(0, backTargetPlaneSimZ - colBackSimZ);
-            rem = baseRemoval * rollOffBoost;
-          }
+          const colBackPhysNm = getColBackPhysNm(col);
+          const excessPastStop = Math.max(0, backStopPhysNm - colBackPhysNm);
+          let rem = onBevel ? excessPastStop : excessPastStop * rollOffBoost;
 
           if (rem > 0.5) {
             let removedHere = 0;
@@ -2040,8 +3108,16 @@ export function simulateWaferEdge(
               seg.thicknessNm -= cut;
               rem -= cut;
               removedHere += cut;
+              if (seg.thicknessNm <= 0.5 && seg.airGapBelowNm && seg.airGapBelowNm > 0 && rem > 0.5) {
+                const gapCross = Math.min(seg.airGapBelowNm, rem);
+                seg.airGapBelowNm -= gapCross;
+                if (seg.macroAirGapBelowNm !== undefined) {
+                  seg.macroAirGapBelowNm = Math.min(seg.airGapBelowNm, seg.macroAirGapBelowNm);
+                }
+                rem -= gapCross;
+              }
             }
-            col.backLayers = col.backLayers.filter((l) => l.thicknessNm > 0.5);
+            col.backLayers = col.backLayers.filter((l) => l.thicknessNm > (l.isMacroWaferCore ? 0.01 : 0.5));
 
             if (!stopped && rem > 0.5) {
               if (
@@ -2065,6 +3141,7 @@ export function simulateWaferEdge(
             }
 
             maxRemovedBackNm = Math.max(maxRemovedBackNm, removedHere);
+            if (onBevel) bevelRemovedBackNm = Math.max(bevelRemovedBackNm, removedHere);
             if (ci === 0) interiorRemovedBackNm = removedHere;
           }
         }
@@ -2086,6 +3163,7 @@ export function simulateWaferEdge(
           : side === 'back'
           ? fmtNm(interiorRemovedBackNm || maxRemovedBackNm)
           : fmtNm(interiorRemovedFrontNm || maxRemovedFrontNm);
+      const bevelRemovedPeakNm = Math.max(bevelRemovedFrontNm, bevelRemovedBackNm);
       const modeDesc =
         mode === 'stop-on-layer' && cmpCfg.stopMaterialId
           ? `Stop on ${getMaterialById(materials, cmpCfg.stopMaterialId).formula}${
@@ -2101,42 +3179,685 @@ export function simulateWaferEdge(
         title:
           operation === 'grind'
             ? `${opLabel} (${sideDesc}, -${removedSummary})`
+            : bevelRemovedPeakNm > 5
+            ? `${opLabel} · Trimmed Bevel Above Stop (${removedSummary} removed)`
             : `${opLabel} · Edge Roll-Off & Bevel Step (${removedSummary} removed)`,
         detail:
           operation === 'grind'
-            ? `${modeDesc} on ${sideDesc}; grinding wheel removed ${removedSummary} across the wafer shoulder and thinned the bevel profile.`
-            : `${modeDesc} on ${sideDesc}; polishing pad removed ${removedSummary} across the flat die field with ~22% edge roll-off near ${config.bevelWidthMm.toFixed(2)}–1.60 mm while leaving unpolished film buildup on the bevel slope.`,
+            ? `${modeDesc} on ${sideDesc}; grinding wheel removed ${removedSummary} across the wafer shoulder${bevelRemovedPeakNm > 5 ? ` and leveled ${fmtNm(bevelRemovedPeakNm)} extending above the stop height on the bevel.` : '.'}`
+            : `${modeDesc} on ${sideDesc}; polishing pad removed ${removedSummary} across the flat die field with ~22% edge roll-off near ${config.bevelWidthMm.toFixed(2)}–1.60 mm${bevelRemovedPeakNm > 5 ? ` and removed up to ${fmtNm(bevelRemovedPeakNm)} from bevel features protruding above the stop plane.` : ' while recessed bevel slopes remained below the pad plane.'}`,
         zoneMm: [0, 1.6],
         stepIndex: idx,
       });
     } else if (step.type === 'bonding' && step.bonding) {
-      // Wafer-to-wafer bonding creates an unbonded edge void (~1.2 mm) due to opposing rounded bevels
-      const voidMm = Math.max(config.bevelWidthMm + 0.5, 1.15);
-      const bondMatId =
-        step.bonding.interfaceLayer?.enabled && step.bonding.interfaceLayer.materialId
-          ? step.bonding.interfaceLayer.materialId
-          : step.bonding.customLayers?.[0]?.materialId || 'mat_si_sub';
-      const bondThickNm = step.bonding.interfaceLayer?.enabled
-        ? Math.max(50, step.bonding.interfaceLayer.thickness)
-        : 1200;
+      const bonding = step.bonding;
+      const targetSide: 'front' | 'back' = side === 'back' ? 'back' : 'front';
+      const incomingFace: 'front' | 'back' = bonding.incomingFace ?? 'front';
+      const activeCols = cols.filter((c) => !c.isDicedThrough);
+      const flatCols = activeCols.filter((c) => c.distFromEdgeMm >= config.bevelWidthMm);
+      const bondRefCols = flatCols.length > 0 ? flatCols : activeCols;
 
-      for (const col of cols) {
-        const d = col.distFromEdgeMm;
-        if (d >= voidMm) {
-          const taper = Math.min(1, (d - voidMm) / 0.2);
-          col.frontLayers = mergeTopLayer(col.frontLayers, {
-            materialId: bondMatId,
-            thicknessNm: bondThickNm * taper,
-            stepId: step.id,
-          });
+      const bondContactPhysNm =
+        bondRefCols.length > 0
+          ? targetSide === 'back'
+            ? Math.min(...bondRefCols.map((c) => getColBackPhysNm(c)))
+            : Math.max(...bondRefCols.map((c) => getColFrontPhysNm(c)))
+          : 0;
+      const bondContactMacroNm =
+        bondRefCols.length > 0
+          ? targetSide === 'back'
+            ? Math.min(...bondRefCols.map((c) => getColBackMacroPhysNm(c)))
+            : Math.max(...bondRefCols.map((c) => getColFrontMacroPhysNm(c)))
+          : 0;
+
+      const ifaceEnabled = Boolean(
+        bonding.interfaceLayer?.enabled &&
+          bonding.interfaceLayer.materialId &&
+          bonding.interfaceLayer.thickness > 0
+      );
+      const ifaceMatId = bonding.interfaceLayer?.materialId || 'mat_sio2';
+      const ifaceThickNm = ifaceEnabled
+        ? Math.max(10, bonding.interfaceLayer!.thickness)
+        : 0;
+      const adhesiveConformNm =
+        bonding.bondingMethod === 'adhesive' && ifaceEnabled
+          ? ifaceThickNm * 0.65
+          : 0;
+
+      let voidMaxMm = 0;
+      let bondedTotalNominalNm = ifaceThickNm;
+      let bondedDescLabel = 'Custom Stack';
+
+      if (
+        bonding.sourceType === 'imported-flow' &&
+        bonding.importedFlow &&
+        recursionDepth < 3
+      ) {
+        const importedEdgeRaw = bonding.importedFlow.waferEdge;
+        const simB = simulateWaferEdgeInternal(
+          bonding.importedFlow,
+          {
+            diameterMm: importedEdgeRaw?.diameterMm ?? config.diameterMm,
+            bevelProfile: importedEdgeRaw?.bevelProfile ?? config.bevelProfile,
+            bevelWidthMm: importedEdgeRaw?.bevelWidthMm ?? config.bevelWidthMm,
+            viewSpanMm: config.viewSpanMm,
+            waferThicknessUm: importedEdgeRaw?.waferThicknessUm,
+            matchSubstrateThickness: importedEdgeRaw?.matchSubstrateThickness,
+            coreLayerId: importedEdgeRaw?.coreLayerId,
+          },
+          recursionDepth + 1
+        );
+        const snapB = simB.snapshots[simB.snapshots.length - 1];
+        const colsB = snapB?.columns ?? [];
+        const flatBCols = colsB.filter(
+          (c) => !c.isDicedThrough && c.distFromEdgeMm >= simB.config.bevelWidthMm
+        );
+        const bRefCols = flatBCols.length > 0 ? flatBCols : colsB;
+
+        const bMatingFlatPhysNm =
+          bRefCols.length > 0
+            ? incomingFace === 'front'
+              ? Math.max(...bRefCols.map((c) => getColFrontPhysNm(c)))
+              : Math.min(...bRefCols.map((c) => getColBackPhysNm(c)))
+            : 0;
+        const bMatingFlatMacroNm =
+          bRefCols.length > 0
+            ? incomingFace === 'front'
+              ? Math.max(...bRefCols.map((c) => getColFrontMacroPhysNm(c)))
+              : Math.min(...bRefCols.map((c) => getColBackMacroPhysNm(c)))
+            : 0;
+
+        const bCoreFlatTopNm =
+          bRefCols.length > 0
+            ? Math.max(...bRefCols.map((c) => c.subTopUm * 1000))
+            : 0;
+        const bCoreFlatBotNm =
+          bRefCols.length > 0
+            ? Math.min(...bRefCols.map((c) => c.subBotUm * 1000))
+            : 0;
+        const bCoreFlatThickNm = Math.max(0, bCoreFlatTopNm - bCoreFlatBotNm);
+        const isRigidBondedB = simB.nominalWaferThicknessUm >= 20;
+
+        bondedTotalNominalNm += simB.nominalWaferThicknessUm * 1000;
+        bondedDescLabel =
+          bonding.importedFlowTitle ||
+          bonding.importedFlow.title ||
+          'Imported Wafer';
+
+        for (let ci = 0; ci < cols.length; ci++) {
+          const colA = cols[ci];
+          const colB = colsB[ci];
+          if (colA.isDicedThrough || !colB || colB.isDicedThrough) continue;
+
+          const gapANm =
+            targetSide === 'back'
+              ? Math.max(0, getColBackPhysNm(colA) - bondContactPhysNm)
+              : Math.max(0, bondContactPhysNm - getColFrontPhysNm(colA));
+          const macroGapANm =
+            targetSide === 'back'
+              ? Math.max(0, Math.min(gapANm, getColBackMacroPhysNm(colA) - bondContactMacroNm))
+              : Math.max(0, Math.min(gapANm, bondContactMacroNm - getColFrontMacroPhysNm(colA)));
+
+          const bMatingPhysNm =
+            incomingFace === 'front'
+              ? getColFrontPhysNm(colB)
+              : getColBackPhysNm(colB);
+          const bMatingMacroNm =
+            incomingFace === 'front'
+              ? getColFrontMacroPhysNm(colB)
+              : getColBackMacroPhysNm(colB);
+          const gapBNm =
+            incomingFace === 'front'
+              ? Math.max(0, bMatingFlatPhysNm - bMatingPhysNm)
+              : Math.max(0, bMatingPhysNm - bMatingFlatPhysNm);
+          const macroGapBNm =
+            incomingFace === 'front'
+              ? Math.max(0, Math.min(gapBNm, bMatingFlatMacroNm - bMatingMacroNm))
+              : Math.max(0, Math.min(gapBNm, bMatingMacroNm - bMatingFlatMacroNm));
+
+          const rawGapNm = gapANm + gapBNm;
+          const rawMacroGapNm = macroGapANm + macroGapBNm;
+          const rawMicroGapNm = Math.max(0, rawGapNm - rawMacroGapNm);
+          // Rigid macro wafers do not sag into bevel/trench cavities; adhesive cushions thin pockets only for metrics & flexible foils
+          const finalMicroGapNm = isRigidBondedB
+            ? rawMicroGapNm
+            : Math.max(0, rawMicroGapNm - adhesiveConformNm);
+          const remConform = isRigidBondedB
+            ? 0
+            : Math.max(0, adhesiveConformNm - rawMicroGapNm);
+          const finalMacroGapNm = Math.max(0, rawMacroGapNm - remConform);
+          const voidGapNm = finalMicroGapNm + finalMacroGapNm;
+          if (Math.max(0, voidGapNm - (isRigidBondedB ? adhesiveConformNm : 0)) > 20) {
+            voidMaxMm = Math.max(voidMaxMm, colA.distFromEdgeMm);
+          }
+
+          // Order wafer B layers from bottom to top, keeping the bevel apex point (0.05 nm tip) so bevel geometry closes cleanly.
+          // Reverse colB.backLayers while shifting airGapBelowNm onto the upward-facing side inside the bottom-to-top stack.
+          const bBackRev = [...colB.backLayers].reverse();
+          const bBackBottomToTop: EdgeFilmSegment[] = [];
+          let pendingBackGapNm = 0;
+          let pendingBackMacroGapNm = 0;
+          for (const orig of bBackRev) {
+            bBackBottomToTop.push({
+              ...orig,
+              airGapBelowNm: pendingBackGapNm > 0 ? pendingBackGapNm : undefined,
+              macroAirGapBelowNm:
+                pendingBackMacroGapNm > 0 ? pendingBackMacroGapNm : undefined,
+              bondedGroupStepId: orig.bondedGroupStepId || step.id,
+              bondedSubRole:
+                orig.bondedSubRole ??
+                (incomingFace === 'front' ? 'outer' : 'mating'),
+            });
+            pendingBackGapNm = orig.airGapBelowNm || 0;
+            pendingBackMacroGapNm = orig.macroAirGapBelowNm || 0;
+          }
+
+          const bCoreThickNm = Math.max(0, (colB.subTopUm - colB.subBotUm) * 1000);
+          const includeCoreApex =
+            bCoreThickNm > 0.2 ||
+            (colB.distFromEdgeMm <= 0.002 && colB.bevelNormZ <= 0.05);
+          const bCoreRecessNm =
+            incomingFace === 'front'
+              ? Math.max(0, bCoreFlatTopNm - colB.subTopUm * 1000)
+              : Math.max(0, colB.subBotUm * 1000 - bCoreFlatBotNm);
+
+          const bCoreSegs: EdgeFilmSegment[] = includeCoreApex
+            ? [
+                {
+                  materialId: simB.baseSubMaterialId,
+                  thicknessNm: Math.max(0.05, bCoreThickNm),
+                  airGapBelowNm: pendingBackGapNm > 0 ? pendingBackGapNm : undefined,
+                  macroAirGapBelowNm:
+                    pendingBackMacroGapNm > 0 ? pendingBackMacroGapNm : undefined,
+                  stepId: step.id,
+                  isMacroWaferCore: isRigidBondedB,
+                  bondedGroupStepId: step.id,
+                  bondedSubRole: 'core',
+                  bondedCoreRecessNm: bCoreRecessNm,
+                },
+              ]
+            : [];
+
+          const bUpperAndFront: EdgeFilmSegment[] = [
+            ...colB.upperSubstrateLayers.map((l) => ({
+              ...l,
+              bondedGroupStepId: l.bondedGroupStepId || step.id,
+              bondedSubRole:
+                l.bondedSubRole ??
+                (incomingFace === 'front' ? 'mating' : 'outer'),
+            })),
+            ...colB.frontLayers.map((l) => ({
+              ...l,
+              bondedGroupStepId: l.bondedGroupStepId || step.id,
+              bondedSubRole:
+                l.bondedSubRole ??
+                (incomingFace === 'front' ? 'mating' : 'outer'),
+            })),
+          ];
+          if (!includeCoreApex && pendingBackGapNm > 0 && bUpperAndFront.length > 0) {
+            bUpperAndFront[0] = {
+              ...bUpperAndFront[0],
+              airGapBelowNm:
+                (bUpperAndFront[0].airGapBelowNm || 0) + pendingBackGapNm,
+              macroAirGapBelowNm:
+                pendingBackMacroGapNm > 0
+                  ? (bUpperAndFront[0].macroAirGapBelowNm || 0) +
+                    pendingBackMacroGapNm
+                  : bUpperAndFront[0].macroAirGapBelowNm,
+            };
+          }
+
+          const bBottomToTop: EdgeFilmSegment[] = [
+            ...bBackBottomToTop,
+            ...bCoreSegs,
+            ...bUpperAndFront,
+          ];
+
+          let orientedB: EdgeFilmSegment[];
+          if (incomingFace === 'front') {
+            orientedB = [...bBottomToTop].reverse().map((l) => {
+              const isNestedGroup =
+                l.bondedGroupStepId && l.bondedGroupStepId !== step.id;
+              return {
+                ...l,
+                airGapBelowNm: undefined,
+                macroAirGapBelowNm: undefined,
+                bondedSubRole: isNestedGroup
+                  ? l.bondedSubRole === 'mating'
+                    ? 'outer'
+                    : l.bondedSubRole === 'outer'
+                    ? 'mating'
+                    : l.bondedSubRole
+                  : l.bondedSubRole,
+                bondedCoreRecessNm:
+                  isNestedGroup && l.bondedSubRole === 'core'
+                    ? Math.max(
+                        0,
+                        bCoreFlatThickNm -
+                          l.thicknessNm -
+                          (l.bondedCoreRecessNm || 0)
+                      )
+                    : l.bondedCoreRecessNm,
+              };
+            });
+            const m = bBottomToTop.length;
+            for (let bi = 1; bi < m; bi++) {
+              const g = bBottomToTop[bi].airGapBelowNm || 0;
+              const mg = bBottomToTop[bi].macroAirGapBelowNm || 0;
+              if (g > 0 && m - bi < m) {
+                orientedB[m - bi] = {
+                  ...orientedB[m - bi],
+                  airGapBelowNm: (orientedB[m - bi].airGapBelowNm || 0) + g,
+                  macroAirGapBelowNm:
+                    mg > 0
+                      ? (orientedB[m - bi].macroAirGapBelowNm || 0) + mg
+                      : orientedB[m - bi].macroAirGapBelowNm,
+                };
+              }
+            }
+          } else {
+            orientedB = bBottomToTop;
+          }
+
+          const additions: EdgeFilmSegment[] = [];
+          if (ifaceEnabled) {
+            additions.push({
+              materialId: ifaceMatId,
+              thicknessNm: ifaceThickNm,
+              stepId: step.id,
+              bondedGroupStepId: step.id,
+              bondedSubRole: 'mating',
+            });
+          }
+          for (const seg of orientedB) {
+            additions.push({
+              ...seg,
+              stepId: seg.stepId || step.id,
+            });
+          }
+          if (additions.length > 0 && voidGapNm > 10) {
+            additions[0] = {
+              ...additions[0],
+              airGapBelowNm: (additions[0].airGapBelowNm || 0) + voidGapNm,
+              macroAirGapBelowNm:
+                finalMacroGapNm > 0
+                  ? (additions[0].macroAirGapBelowNm || 0) + finalMacroGapNm
+                  : additions[0].macroAirGapBelowNm,
+            };
+          }
+
+          if (targetSide === 'back') {
+            colA.backLayers.push(...additions);
+          } else {
+            colA.frontLayers.push(...additions);
+            colA.hasEdgeBead = false;
+          }
+        }
+      } else {
+        // Custom substrate bonding with bevel taper & macro thickness mapping for substrate wafers
+        const rawCustom = (bonding.customLayers ?? []).filter(
+          (l) => (l.thickness || 0) > 0
+        );
+        const customCoreRawIdx = resolveWaferCoreLayerIndex(rawCustom, materials);
+        const coreCandidate = rawCustom[customCoreRawIdx];
+        const coreCandidateMat = coreCandidate
+          ? getMaterialById(materials, coreCandidate.materialId)
+          : undefined;
+        const maxRawCustomNm = rawCustom.reduce(
+          (m, l) => Math.max(m, l.thickness || 0),
+          0
+        );
+        const hasMacroCustomWafer =
+          maxRawCustomNm >= 20000 ||
+          Boolean(
+            coreCandidate &&
+              coreCandidateMat &&
+              (coreCandidateMat.category === 'substrate' ||
+                /\b(bulk|wafer|handle|substrate|quartz|sapphire|glass)\b/i.test(
+                  `${coreCandidate.name || ''} ${coreCandidateMat.name}`
+                ))
+          );
+
+        const resolvedCustom = rawCustom.map((l, idx) => {
+          const isExplicitMacro = l.thickness >= 20000;
+          const isPromotedMicroCore =
+            !isExplicitMacro &&
+            hasMacroCustomWafer &&
+            idx === customCoreRawIdx &&
+            l.thickness < 15000;
+          const physicalThickNm = isPromotedMicroCore
+            ? diameterDefaultThicknessUm * 1000
+            : l.thickness;
+          return {
+            ...l,
+            physicalThickNm,
+            isMacroCore:
+              isExplicitMacro ||
+              isPromotedMicroCore ||
+              (hasMacroCustomWafer && getMaterialById(materials, l.materialId).category === 'substrate'),
+          };
+        });
+
+        const orderedCustom =
+          incomingFace === 'front' ? [...resolvedCustom].reverse() : [...resolvedCustom];
+        const firstCustomCoreIdx = orderedCustom.findIndex((l) => l.isMacroCore);
+        const customMacroSumNm = orderedCustom.reduce(
+          (a, l) => a + (l.isMacroCore ? l.physicalThickNm : 0),
+          0
+        );
+        const customMatingFilmBeforeCoreNm = orderedCustom.reduce(
+          (a, l, idx) =>
+            a +
+            (!l.isMacroCore && (firstCustomCoreIdx < 0 || idx < firstCustomCoreIdx)
+              ? l.physicalThickNm
+              : 0),
+          0
+        );
+        const customTotalPhysNm = orderedCustom.reduce(
+          (a, l) => a + l.physicalThickNm,
+          0
+        );
+        const customBevelRefUm = Math.max(
+          1,
+          (customMacroSumNm > 0 ? customMacroSumNm : customTotalPhysNm) / 1000
+        );
+        bondedTotalNominalNm += customTotalPhysNm;
+        bondedDescLabel = `${orderedCustom.length || 1}-Layer Custom Substrate`;
+
+        for (let ci = 0; ci < cols.length; ci++) {
+          const colA = cols[ci];
+          if (colA.isDicedThrough) continue;
+
+          const gapANm =
+            targetSide === 'back'
+              ? Math.max(0, getColBackPhysNm(colA) - bondContactPhysNm)
+              : Math.max(0, bondContactPhysNm - getColFrontPhysNm(colA));
+          const macroGapANm =
+            targetSide === 'back'
+              ? Math.max(0, Math.min(gapANm, getColBackMacroPhysNm(colA) - bondContactMacroNm))
+              : Math.max(0, Math.min(gapANm, bondContactMacroNm - getColFrontMacroPhysNm(colA)));
+
+          const customBevel = hasMacroCustomWafer
+            ? computeBevelProfile(
+                colA.distFromEdgeMm,
+                config.bevelWidthMm,
+                config.bevelProfile,
+                customBevelRefUm
+              )
+            : { normZ: 1, slopeCos: 1 };
+
+          // Symmetric opposing bevel drop for custom wafer substrates
+          const customMacroDropNm = hasMacroCustomWafer
+            ? (1 - customBevel.normZ) * (customMacroSumNm * 0.5)
+            : 0;
+          const customFilmDropNm =
+            hasMacroCustomWafer && customBevel.normZ < 0.15
+              ? customMatingFilmBeforeCoreNm * (1 - customBevel.normZ / 0.15)
+              : 0;
+
+          const rawGapNm = gapANm + customMacroDropNm + customFilmDropNm;
+          const rawMacroGapNm = macroGapANm + customMacroDropNm;
+          const rawMicroGapNm = Math.max(0, rawGapNm - rawMacroGapNm);
+          const finalMicroGapNm = hasMacroCustomWafer
+            ? rawMicroGapNm
+            : Math.max(0, rawMicroGapNm - adhesiveConformNm);
+          const remConform = hasMacroCustomWafer
+            ? 0
+            : Math.max(0, adhesiveConformNm - rawMicroGapNm);
+          const finalMacroGapNm = Math.max(0, rawMacroGapNm - remConform);
+          const voidGapNm = finalMicroGapNm + finalMacroGapNm;
+          if (Math.max(0, voidGapNm - (hasMacroCustomWafer ? adhesiveConformNm : 0)) > 20) {
+            voidMaxMm = Math.max(voidMaxMm, colA.distFromEdgeMm);
+          }
+
+          const additions: EdgeFilmSegment[] = [];
+          if (ifaceEnabled) {
+            additions.push({
+              materialId: ifaceMatId,
+              thicknessNm: ifaceThickNm,
+              stepId: step.id,
+              bondedGroupStepId: step.id,
+              bondedSubRole: 'mating',
+            });
+          }
+          for (let li = 0; li < orderedCustom.length; li++) {
+            const l = orderedCustom[li];
+            const role: 'mating' | 'core' | 'outer' = l.isMacroCore
+              ? 'core'
+              : firstCustomCoreIdx >= 0 && li < firstCustomCoreIdx
+              ? 'mating'
+              : 'outer';
+            if (hasMacroCustomWafer) {
+              const tNm = l.isMacroCore
+                ? Math.max(0.05, l.physicalThickNm * customBevel.normZ)
+                : l.physicalThickNm * Math.min(1, customBevel.normZ / 0.15);
+              if (tNm > 0.04 || l.isMacroCore) {
+                additions.push({
+                  materialId: l.materialId,
+                  thicknessNm: tNm,
+                  stepId: step.id,
+                  isMacroWaferCore: l.isMacroCore,
+                  bondedGroupStepId: step.id,
+                  bondedSubRole: role,
+                  bondedCoreRecessNm: l.isMacroCore ? customMacroDropNm : undefined,
+                });
+              }
+            } else {
+              additions.push({
+                materialId: l.materialId,
+                thicknessNm: l.physicalThickNm,
+                stepId: step.id,
+                isMacroWaferCore: false,
+                bondedGroupStepId: step.id,
+                bondedSubRole: role,
+              });
+            }
+          }
+          if (additions.length > 0 && voidGapNm > 10) {
+            additions[0] = {
+              ...additions[0],
+              airGapBelowNm: (additions[0].airGapBelowNm || 0) + voidGapNm,
+              macroAirGapBelowNm:
+                finalMacroGapNm > 0
+                  ? (additions[0].macroAirGapBelowNm || 0) + finalMacroGapNm
+                  : additions[0].macroAirGapBelowNm,
+            };
+          }
+
+          if (targetSide === 'back') {
+            colA.backLayers.push(...additions);
+          } else {
+            colA.frontLayers.push(...additions);
+            colA.hasEdgeBead = false;
+          }
         }
       }
+
+      const bondedLabel =
+        bondedTotalNominalNm >= 1000
+          ? `${+(bondedTotalNominalNm / 1000).toFixed(1)} µm`
+          : `${Math.round(bondedTotalNominalNm)} nm`;
+      const voidReportMm = Math.max(config.bevelWidthMm, voidMaxMm);
       stepDiags.push({
         id: `bond_${step.id}`,
-        severity: 'caution',
-        title: `Unbonded Bevel Edge Void (~${voidMm.toFixed(2)} mm)`,
-        detail: `Bevel curvature prevents wafer-to-wafer contact out to ${voidMm.toFixed(2)} mm; unsupported overhang risks edge chipping during backside grinding unless edge-trimmed.`,
-        zoneMm: [0, voidMm],
+        severity: voidReportMm > 0.15 ? 'caution' : 'nominal',
+        title: `${bonding.bondingMethod[0].toUpperCase() + bonding.bondingMethod.slice(1)} Bond (${bondedDescLabel}, ${bondedLabel}) · Edge Void ~${voidReportMm.toFixed(2)} mm`,
+        detail: `${bondedDescLabel} (${incomingFace}-face mating onto wafer ${targetSide}) bonded with ${ifaceEnabled ? `${getMaterialById(materials, ifaceMatId).formula} interface (${Math.round(ifaceThickNm)} nm)` : 'direct bond'}. Opposing bevel taper leaves an unbonded perimeter gap out to ~${voidReportMm.toFixed(2)} mm (edge-trim recommended prior to thinned grinding).`,
+        zoneMm: [0, Math.max(config.bevelWidthMm, voidReportMm)],
+        stepIndex: idx,
+      });
+    } else if (step.type === 'dicing' && step.dicing) {
+      const dice = step.dicing;
+      const cutFromBack = side === 'back';
+      const kerfNm = Math.max(1000, dice.kerfWidth || 40000);
+      const sidewallAngle = Math.max(30, Math.min(90, dice.sidewallAngle ?? 90));
+      const substrateSpanNm = Math.max(1000, flow.substrateWidth || 10000);
+
+      // Map cross-section dicing streets onto the radial shoulder [0.45 mm .. viewSpan - bevelWidth - 0.35 mm]
+      const minStreetXMm = 0.45;
+      const maxStreetXMm = Math.max(
+        minStreetXMm + 0.4,
+        config.viewSpanMm - config.bevelWidthMm - 0.35
+      );
+      const streetXPositionsMm =
+        dice.streets && dice.streets.length > 0
+          ? dice.streets.map((s) => {
+              const u = Math.max(0, Math.min(1, s.xCenter / substrateSpanNm));
+              return minStreetXMm + u * (maxStreetXMm - minStreetXMm);
+            })
+          : [maxStreetXMm - 0.55];
+
+      const halfKerfMm = Math.max(dxMm * 0.9, Math.min(0.42, kerfNm / 2e6));
+      let partialCutCols = 0;
+      let throughCutCols = 0;
+      let tapeBridgedCols = 0;
+      let unsupportedThroughCut = false;
+
+      for (const col of cols) {
+        if (col.isDicedThrough) continue;
+        let minDistMm = Infinity;
+        for (const sx of streetXPositionsMm) {
+          minDistMm = Math.min(minDistMm, Math.abs(col.xMm - sx));
+        }
+        if (minDistMm > halfKerfMm) continue;
+
+        const normDist = minDistMm / Math.max(1e-6, halfKerfMm);
+        const taperFrac =
+          sidewallAngle < 89.5
+            ? Math.max(
+                0.18,
+                1 - Math.pow(normDist, 1.4) * Math.min(0.75, (90 - sidewallAngle) / 45)
+              )
+            : 1.0;
+
+        if (dice.cutMode === 'partial-depth') {
+          let rem = Math.max(50, (dice.cutDepth ?? 50000) * taperFrac);
+          if (cutFromBack) {
+            for (let i = col.backLayers.length - 1; i >= 0 && rem > 0.5; i--) {
+              const seg = col.backLayers[i];
+              const cut = Math.min(seg.thicknessNm, rem);
+              seg.thicknessNm -= cut;
+              rem -= cut;
+              if (seg.thicknessNm <= 0.5 && seg.airGapBelowNm && seg.airGapBelowNm > 0 && rem > 0.5) {
+                const g = Math.min(seg.airGapBelowNm, rem);
+                seg.airGapBelowNm -= g;
+                rem -= g;
+              }
+            }
+            col.backLayers = col.backLayers.filter((l) => l.thicknessNm > 0.5);
+            if (rem > 0.5) {
+              const availCore = Math.max(0, (col.subTopUm - col.subBotUm) * 1000 - 50);
+              const coreCut = Math.min(availCore, rem);
+              col.subBotUm += coreCut / 1000;
+              col.subEtchedBotNm += coreCut;
+              col.subEtchedNm += coreCut;
+            }
+          } else {
+            for (let i = col.frontLayers.length - 1; i >= 0 && rem > 0.5; i--) {
+              const seg = col.frontLayers[i];
+              const cut = Math.min(seg.thicknessNm, rem);
+              seg.thicknessNm -= cut;
+              rem -= cut;
+              if (seg.thicknessNm <= 0.5 && seg.airGapBelowNm && seg.airGapBelowNm > 0 && rem > 0.5) {
+                const g = Math.min(seg.airGapBelowNm, rem);
+                seg.airGapBelowNm -= g;
+                rem -= g;
+              }
+            }
+            col.frontLayers = col.frontLayers.filter((l) => l.thicknessNm > 0.5);
+            for (let i = col.upperSubstrateLayers.length - 1; i >= 0 && rem > 0.5; i--) {
+              const seg = col.upperSubstrateLayers[i];
+              const cut = Math.min(seg.thicknessNm, rem);
+              seg.thicknessNm -= cut;
+              rem -= cut;
+            }
+            col.upperSubstrateLayers = col.upperSubstrateLayers.filter(
+              (l) => l.thicknessNm > 0.5
+            );
+            if (rem > 0.5) {
+              const availCore = Math.max(0, (col.subTopUm - col.subBotUm) * 1000 - 50);
+              const coreCut = Math.min(availCore, rem);
+              col.subTopUm -= coreCut / 1000;
+              col.subEtchedTopNm += coreCut;
+              col.subEtchedNm += coreCut;
+            }
+          }
+          partialCutCols += 1;
+        } else {
+          // Through-wafer dicing kerf
+          const oppLayers = cutFromBack ? col.frontLayers : col.backLayers;
+          const tapeIdx = oppLayers.findIndex((l) => CARRIER_TAPE_IDS.has(l.materialId));
+          col.upperSubstrateLayers = [];
+
+          if (cutFromBack) {
+            col.backLayers = [];
+            col.subBotUm = col.subTopUm;
+            if (tapeIdx >= 0) {
+              const preservedTape = oppLayers
+                .filter((l) => CARRIER_TAPE_IDS.has(l.materialId))
+                .map((t) => ({ ...t }));
+              let overcutRem = Math.max(0, (dice.tapeOvercut ?? 12000) * taperFrac);
+              for (let i = 0; i < preservedTape.length && overcutRem > 0; i++) {
+                const cap = preservedTape[i].thicknessNm * 0.7;
+                const cut = Math.min(cap, overcutRem);
+                preservedTape[i].thicknessNm -= cut;
+                overcutRem -= cut;
+              }
+              col.frontLayers = preservedTape.filter((l) => l.thicknessNm > 5);
+              tapeBridgedCols += 1;
+            } else {
+              col.frontLayers = [];
+              col.isDicedThrough = true;
+              unsupportedThroughCut = true;
+            }
+          } else {
+            col.frontLayers = [];
+            col.subTopUm = col.subBotUm;
+            if (tapeIdx >= 0) {
+              const preservedTape = oppLayers
+                .filter((l) => CARRIER_TAPE_IDS.has(l.materialId))
+                .map((t) => ({ ...t }));
+              let overcutRem = Math.max(0, (dice.tapeOvercut ?? 12000) * taperFrac);
+              for (let i = 0; i < preservedTape.length && overcutRem > 0; i++) {
+                const cap = preservedTape[i].thicknessNm * 0.7;
+                const cut = Math.min(cap, overcutRem);
+                preservedTape[i].thicknessNm -= cut;
+                overcutRem -= cut;
+              }
+              col.backLayers = preservedTape.filter((l) => l.thicknessNm > 5);
+              tapeBridgedCols += 1;
+            } else {
+              col.backLayers = [];
+              col.isDicedThrough = true;
+              unsupportedThroughCut = true;
+            }
+          }
+          throughCutCols += 1;
+        }
+      }
+
+      const methodLabel =
+        dice.method === 'blade'
+          ? 'Diamond Blade'
+          : dice.method === 'laser-ablation'
+          ? 'Laser Ablation'
+          : dice.method === 'stealth'
+          ? 'Stealth Dicing'
+          : 'Plasma Dicing';
+      const kerfUm = +(kerfNm / 1000).toFixed(1);
+      stepDiags.push({
+        id: `dicing_${step.id}`,
+        severity: unsupportedThroughCut ? 'critical' : 'nominal',
+        title:
+          dice.cutMode === 'through-wafer'
+            ? `${methodLabel} Through-Cut (${streetXPositionsMm.length} Street${streetXPositionsMm.length > 1 ? 's' : ''}, ${kerfUm} µm Kerf)`
+            : `${methodLabel} Partial Kerf (${streetXPositionsMm.length} Street${streetXPositionsMm.length > 1 ? 's' : ''}, ${kerfUm} µm Wide)`,
+        detail:
+          dice.cutMode === 'through-wafer'
+            ? unsupportedThroughCut
+              ? `Through-wafer kerf singulated edge die (${throughCutCols} kerf cols) WITHOUT mounted dicing carrier tape — outer bevel ring detaches completely.`
+              : `Through-wafer kerf singulated ${throughCutCols} cols (${tapeBridgedCols} cols supported across dicing tape with up to ${+((dice.tapeOvercut ?? 12000) / 1000).toFixed(1)} µm tape overcut).`
+            : `Partial-depth kerf scribed ${partialCutCols} cols along the wafer shoulder (${sidewallAngle.toFixed(0)}° kerf sidewall).`,
         stepIndex: idx,
       });
     } else if (step.type === 'tape-frame' && step.tapeFrame) {

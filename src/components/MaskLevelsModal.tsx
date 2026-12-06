@@ -95,6 +95,8 @@ interface MaskLevelsModalProps {
   customZConfig?: CustomZZonesConfig;
   sharedYBounds?: { minY: number; maxY: number };
   lockSharedYScale?: boolean;
+  renderMode?: 'hatch' | 'solid';
+  showOutlines?: boolean;
   onOpenImportMasks?: () => void;
   onOpenHelp?: () => void;
 }
@@ -239,6 +241,8 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
   customZConfig,
   sharedYBounds,
   lockSharedYScale = false,
+  renderMode = 'hatch',
+  showOutlines = true,
   onOpenImportMasks,
   onOpenHelp,
 }) => {
@@ -4479,9 +4483,13 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                                     <path
                                       key={poly.id}
                                       d={d}
-                                      fill={`url(#${item.patternPrefix}mat-fill-${mat.id})`}
-                                      stroke={mat.strokeColor || '#1e293b'}
-                                      strokeWidth="0.9"
+                                      fill={
+                                        renderMode === 'hatch'
+                                          ? `url(#${item.patternPrefix}mat-fill-${mat.id})`
+                                          : mat.color
+                                      }
+                                      stroke={showOutlines ? mat.strokeColor || '#1e293b' : 'none'}
+                                      strokeWidth={showOutlines ? '0.9' : '0'}
                                     />
                                   );
                                 })}

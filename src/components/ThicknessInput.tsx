@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { ThicknessUnit, fromNm, toNm, formatCleanDecimal } from '../lib/units';
 
 interface ThicknessInputProps {
@@ -15,6 +15,8 @@ interface ThicknessInputProps {
   stepNm?: number;
   className?: string;
 }
+
+const TYPING_DEBOUNCE_MS = 140;
 
 export const ThicknessInput: React.FC<ThicknessInputProps> = ({
   valueNm,
@@ -32,6 +34,23 @@ export const ThicknessInput: React.FC<ThicknessInputProps> = ({
 
   const [isFocused, setIsFocused] = useState(false);
   const [draft, setDraft] = useState<string>(() => formatForInput(valueNm, unit));
+
+  const debounceTimerRef = useRef<number | null>(null);
+  const pendingNmRef = useRef<number | null>(null);
+  const latestOnChangeRef = useRef(onChangeNm);
+  latestOnChangeRef.current = onChangeNm;
+
+  const cancelPending = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    pendingNmRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    return () => cancelPending();
+  }, [cancelPending]);
 
   useEffect(() => {
     if (!isFocused) {
@@ -67,17 +86,38 @@ export const ThicknessInput: React.FC<ThicknessInputProps> = ({
         setDraft(raw);
         const parsed = parseFloat(raw);
         if (!Number.isNaN(parsed) && Number.isFinite(parsed)) {
-          onChangeNm(clampNm(toNm(parsed, unit)));
+          const nextNm = clampNm(toNm(parsed, unit));
+          pendingNmRef.current = nextNm;
+          if (debounceTimerRef.current !== null) {
+            window.clearTimeout(debounceTimerRef.current);
+          }
+          debounceTimerRef.current = window.setTimeout(() => {
+            debounceTimerRef.current = null;
+            const pending = pendingNmRef.current;
+            if (pending !== null) {
+              pendingNmRef.current = null;
+              latestOnChangeRef.current(pending);
+            }
+          }, TYPING_DEBOUNCE_MS);
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          (e.target as HTMLInputElement).blur();
         }
       }}
       onBlur={() => {
+        const hadPending = pendingNmRef.current !== null;
+        cancelPending();
         setIsFocused(false);
         const parsed = parseFloat(draft);
         if (Number.isNaN(parsed) || !Number.isFinite(parsed)) {
           setDraft(formatForInput(valueNm, unit));
         } else {
           const clamped = clampNm(toNm(parsed, unit));
-          onChangeNm(clamped);
+          if (hadPending || clamped !== valueNm) {
+            onChangeNm(clamped);
+          }
           setDraft(formatForInput(clamped, unit));
         }
       }}
@@ -85,3 +125,4 @@ export const ThicknessInput: React.FC<ThicknessInputProps> = ({
     />
   );
 };
+

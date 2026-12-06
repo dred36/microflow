@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo, useState, useEffect, useRef } from 'react';
+import React, { useMemo, useState, useEffect, useRef, useCallback } from 'react';
 import {
+  Material,
   ProcessFlow,
   ProcessStep,
   WaferEdgeBevelProfile,
@@ -36,7 +37,11 @@ import {
   CheckCircle2,
   XCircle,
   ZoomIn,
+  ZoomOut,
+  Search,
+  Maximize2,
   Eye,
+  EyeOff,
   SlidersHorizontal,
   ArrowLeftRight,
   ListOrdered,
@@ -103,129 +108,1224 @@ interface LayerBand {
   pointsBot: { x: number; zUm: number }[];
 }
 
+function computeVisualSubTop(
+  c: WaferEdgeColumn,
+  visualHalfWaferUm: number,
+  nominalHalfWaferUm: number
+): number {
+  const ratio = nominalHalfWaferUm > 0 ? c.subTopUm / nominalHalfWaferUm : c.bevelNormZ;
+  return ratio * visualHalfWaferUm;
+}
+
+function computeVisualSubBot(
+  c: WaferEdgeColumn,
+  visualHalfWaferUm: number,
+  nominalHalfWaferUm: number
+): number {
+  const ratio = nominalHalfWaferUm > 0 ? c.subBotUm / nominalHalfWaferUm : -c.bevelNormZ;
+  return ratio * visualHalfWaferUm;
+}
+
+function computeSegThicknessVisDz(
+  seg: EdgeFilmSegment,
+  filmScale: number,
+  waferCompressScale: number
+): number {
+  return seg.isMacroWaferCore
+    ? (seg.thicknessNm / 1000) * waferCompressScale
+    : (seg.thicknessNm / 1000) * filmScale;
+}
+
+function computeSegAirGapVisDz(
+  seg: EdgeFilmSegment,
+  filmScale: number,
+  waferCompressScale: number
+): number {
+  const gapNm = seg.airGapBelowNm || 0;
+  if (gapNm <= 0) return 0;
+  const macroNm =
+    seg.macroAirGapBelowNm !== undefined
+      ? Math.min(gapNm, seg.macroAirGapBelowNm)
+      : gapNm >= 15000
+      ? gapNm
+      : 0;
+  const microNm = gapNm - macroNm;
+  return (
+    (macroNm / 1000) * waferCompressScale + (microNm / 1000) * filmScale
+  );
+}
+
+/**
+ * Computes conservative vertical Z bounds across all stacked layers (before normal-angle deflection,
+ * since |dz_normal| <= dz_vertical) so pixel aspect ratio (pxPerMm, pxPerVisUm) stays exact.
+ */
+function computeStackZEnvelope(
+  columns: WaferEdgeColumn[],
+  filmScale: number,
+  visualHalfWaferUm: number,
+  nominalHalfWaferUm: number
+): { peakTop: number; peakBot: number } {
+  const waferCompressScale =
+    nominalHalfWaferUm > 0 ? visualHalfWaferUm / nominalHalfWaferUm : filmScale;
+  let peakTop = visualHalfWaferUm;
+  let peakBot = -visualHalfWaferUm;
+
+  for (const col of columns) {
+    let zTop = computeVisualSubTop(col, visualHalfWaferUm, nominalHalfWaferUm);
+    if (zTop > peakTop) peakTop = zTop;
+    for (const seg of col.upperSubstrateLayers) {
+      zTop += computeSegAirGapVisDz(seg, filmScale, waferCompressScale);
+      zTop += computeSegThicknessVisDz(seg, filmScale, waferCompressScale);
+      if (zTop > peakTop) peakTop = zTop;
+    }
+    for (const seg of col.frontLayers) {
+      zTop += computeSegAirGapVisDz(seg, filmScale, waferCompressScale);
+      zTop += computeSegThicknessVisDz(seg, filmScale, waferCompressScale);
+      if (zTop > peakTop) peakTop = zTop;
+    }
+
+    let zBot = computeVisualSubBot(col, visualHalfWaferUm, nominalHalfWaferUm);
+    if (zBot < peakBot) peakBot = zBot;
+    for (const seg of col.backLayers) {
+      zBot -= computeSegAirGapVisDz(seg, filmScale, waferCompressScale);
+      zBot -= computeSegThicknessVisDz(seg, filmScale, waferCompressScale);
+      if (zBot < peakBot) peakBot = zBot;
+    }
+  }
+
+  return { peakTop, peakBot };
+}
+
+interface PolyPt {
+  colIdx: number;
+  px: number;
+  pz: number;
+  isStepWallFromPrev?: boolean;
+}
+
+function intersectInfiniteLines2D(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  cx: number,
+  cz: number,
+  dx: number,
+  dz: number
+): { px: number; pz: number; t: number; u: number } | null {
+  const rx = bx - ax;
+  const rz = bz - az;
+  const sx = dx - cx;
+  const sz = dz - cz;
+  const denom = rx * sz - rz * sx;
+  if (Math.abs(denom) < 1e-8) return null;
+  const qpx = cx - ax;
+  const qpz = cz - az;
+  const t = (qpx * sz - qpz * sx) / denom;
+  const u = (qpx * rz - qpz * rx) / denom;
+  return {
+    px: ax + t * rx,
+    pz: az + t * rz,
+    t,
+    u,
+  };
+}
+
+function intersectSegments2D(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  cx: number,
+  cz: number,
+  dx: number,
+  dz: number
+): { px: number; pz: number; t: number; u: number } | null {
+  const hit = intersectInfiniteLines2D(ax, az, bx, bz, cx, cz, dx, dz);
+  if (!hit) return null;
+  if (hit.t < -1e-5 || hit.t > 1 + 1e-5 || hit.u < -1e-5 || hit.u > 1 + 1e-5) {
+    return null;
+  }
+  return hit;
+}
+
+/**
+ * Offsets an ordered 2D surface polyline outward in canonical SVG pixel coordinates,
+ * producing uniform conformal thickness across vertical topography steps, convex corner arcs,
+ * trimmed concave corners / narrow-trench pinch-offs, and seamless horizontal bevel apex closure.
+ */
+function offsetPolyline2D(
+  innerPts: PolyPt[],
+  thickPerColPx: Float64Array,
+  stepCov: number,
+  outwardSign: 1 | -1,
+  apexClosed: boolean
+): PolyPt[] {
+  if (innerPts.length === 0) return [];
+  if (innerPts.length === 1) {
+    const p = innerPts[0];
+    const d = thickPerColPx[p.colIdx] ?? 0;
+    return [{ colIdx: p.colIdx, px: p.px, pz: p.pz + d * outwardSign }];
+  }
+
+  let maxD = 0;
+  for (const p of innerPts) {
+    const d = thickPerColPx[p.colIdx] ?? 0;
+    if (d > maxD) maxD = d;
+  }
+  if (maxD < 1e-4) {
+    return innerPts.map((p) => ({ ...p }));
+  }
+
+  interface RawOffSeg {
+    ax: number;
+    az: number;
+    bx: number;
+    bz: number;
+    colA: number;
+    colB: number;
+    tx: number;
+    tz: number;
+    nx: number;
+    nz: number;
+    dA: number;
+    dB: number;
+    vx: number;
+    vz: number;
+    isStep: boolean;
+    hadZeroStepBefore: boolean;
+  }
+
+  const offSegs: RawOffSeg[] = [];
+  let pendingZeroStep = false;
+
+  for (let k = 0; k < innerPts.length - 1; k++) {
+    const A = innerPts[k];
+    const B = innerPts[k + 1];
+    const dx = B.px - A.px;
+    const dz = B.pz - A.pz;
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-5) continue;
+
+    const tx = dx / len;
+    const tz = dz / len;
+    const nx = -tz * outwardSign;
+    const nz = tx * outwardSign;
+
+    const isStep =
+      Boolean(B.isStepWallFromPrev) ||
+      (Math.abs(dx) < 0.08 && Math.abs(dz) > 0.25);
+
+    if (isStep && stepCov < 0.04) {
+      pendingZeroStep = true;
+      continue;
+    }
+
+    const dARaw = thickPerColPx[A.colIdx] ?? 0;
+    const dBRaw = thickPerColPx[B.colIdx] ?? 0;
+    const dA = isStep ? 0.5 * (dARaw + dBRaw) * stepCov : dARaw;
+    const dB = isStep ? 0.5 * (dARaw + dBRaw) * stepCov : dBRaw;
+
+    offSegs.push({
+      ax: A.px + nx * dA,
+      az: A.pz + nz * dA,
+      bx: B.px + nx * dB,
+      bz: B.pz + nz * dB,
+      colA: A.colIdx,
+      colB: B.colIdx,
+      tx,
+      tz,
+      nx,
+      nz,
+      dA,
+      dB,
+      vx: B.px,
+      vz: B.pz,
+      isStep,
+      hadZeroStepBefore: pendingZeroStep,
+    });
+    pendingZeroStep = false;
+  }
+
+  if (offSegs.length === 0) {
+    return innerPts.map((p) => ({
+      colIdx: p.colIdx,
+      px: p.px,
+      pz: p.pz + (thickPerColPx[p.colIdx] ?? 0) * outwardSign,
+      isStepWallFromPrev: p.isStepWallFromPrev,
+    }));
+  }
+
+  // If film wraps cleanly around wafer bevel apex, sweep corner arc at final vertex toward (+1, 0)
+  if (apexClosed) {
+    const lastSeg = offSegs[offSegs.length - 1];
+    const endPt = innerPts[innerPts.length - 1];
+    const dEnd = thickPerColPx[endPt.colIdx] ?? 0;
+    if (dEnd > 0.15 && (lastSeg.nx < 0.96 || Math.abs(lastSeg.nz) > 0.08)) {
+      const a1 = Math.atan2(lastSeg.nz, lastSeg.nx);
+      const a2 = 0; // (+1, 0)
+      const dTheta = Math.atan2(Math.sin(a2 - a1), Math.cos(a2 - a1));
+      const ARC_STEPS = 4;
+      let prevAx = lastSeg.bx;
+      let prevAz = lastSeg.bz;
+      for (let s = 1; s <= ARC_STEPS; s++) {
+        const t = s / ARC_STEPS;
+        const ang = a1 + dTheta * t;
+        const r = (1 - t) * lastSeg.dB + t * dEnd;
+        const cx = endPt.px + r * Math.cos(ang);
+        const cz = endPt.pz + r * Math.sin(ang);
+        const cdx = cx - prevAx;
+        const cdz = cz - prevAz;
+        const clen = Math.hypot(cdx, cdz);
+        if (clen > 1e-4) {
+          offSegs.push({
+            ax: prevAx,
+            az: prevAz,
+            bx: cx,
+            bz: cz,
+            colA: endPt.colIdx,
+            colB: endPt.colIdx,
+            tx: cdx / clen,
+            tz: cdz / clen,
+            nx: Math.cos(ang),
+            nz: Math.sin(ang),
+            dA: r,
+            dB: r,
+            vx: endPt.px,
+            vz: endPt.pz,
+            isStep: false,
+            hadZeroStepBefore: false,
+          });
+          prevAx = cx;
+          prevAz = cz;
+        }
+      }
+    } else if (dEnd > 0.01) {
+      lastSeg.bx = endPt.px + dEnd;
+      lastSeg.bz = endPt.pz;
+    }
+  }
+
+  // Stack-trimmed join pass: convex arcs + concave miter/loop removal
+  const trimmed: RawOffSeg[] = [];
+  for (let si = 0; si < offSegs.length; si++) {
+    const nextSeg = { ...offSegs[si] };
+    if (trimmed.length === 0) {
+      trimmed.push(nextSeg);
+      continue;
+    }
+
+    if (nextSeg.hadZeroStepBefore) {
+      trimmed.push(nextSeg);
+      continue;
+    }
+
+    const prevSeg = trimmed[trimmed.length - 1];
+    const cross = prevSeg.tx * nextSeg.tz - prevSeg.tz * nextSeg.tx;
+    const turn = cross * outwardSign;
+
+    if (turn < -0.04) {
+      // Convex outward corner: sweep circular/elliptical corner arc around inner corner vertex
+      if (prevSeg.dB > 0.2 && nextSeg.dA > 0.2) {
+        const a1 = Math.atan2(prevSeg.nz, prevSeg.nx);
+        const a2 = Math.atan2(nextSeg.nz, nextSeg.nx);
+        const dTheta = Math.atan2(Math.sin(a2 - a1), Math.cos(a2 - a1));
+        if (Math.abs(dTheta) > 0.05) {
+          const ARC_STEPS = Math.abs(dTheta) > 0.8 ? 4 : 2;
+          let arcPrevX = prevSeg.bx;
+          let arcPrevZ = prevSeg.bz;
+          for (let s = 1; s < ARC_STEPS; s++) {
+            const frac = s / ARC_STEPS;
+            const ang = a1 + dTheta * frac;
+            const r = (1 - frac) * prevSeg.dB + frac * nextSeg.dA;
+            const px = prevSeg.vx + r * Math.cos(ang);
+            const pz = prevSeg.vz + r * Math.sin(ang);
+            const cdx = px - arcPrevX;
+            const cdz = pz - arcPrevZ;
+            const clen = Math.hypot(cdx, cdz);
+            if (clen > 1e-4) {
+              trimmed.push({
+                ax: arcPrevX,
+                az: arcPrevZ,
+                bx: px,
+                bz: pz,
+                colA: prevSeg.colB,
+                colB: prevSeg.colB,
+                tx: cdx / clen,
+                tz: cdz / clen,
+                nx: Math.cos(ang),
+                nz: Math.sin(ang),
+                dA: r,
+                dB: r,
+                vx: px,
+                vz: pz,
+                isStep: false,
+                hadZeroStepBefore: false,
+              });
+              arcPrevX = px;
+              arcPrevZ = pz;
+            }
+          }
+          const lastDx = nextSeg.ax - arcPrevX;
+          const lastDz = nextSeg.az - arcPrevZ;
+          const lastLen = Math.hypot(lastDx, lastDz);
+          if (lastLen > 1e-4) {
+            trimmed.push({
+              ax: arcPrevX,
+              az: arcPrevZ,
+              bx: nextSeg.ax,
+              bz: nextSeg.az,
+              colA: prevSeg.colB,
+              colB: prevSeg.colB,
+              tx: lastDx / lastLen,
+              tz: lastDz / lastLen,
+              nx: nextSeg.nx,
+              nz: nextSeg.nz,
+              dA: nextSeg.dA,
+              dB: nextSeg.dA,
+              vx: nextSeg.ax,
+              vz: nextSeg.az,
+              isStep: false,
+              hadZeroStepBefore: false,
+            });
+          }
+        }
+      }
+      trimmed.push(nextSeg);
+    } else if (turn > 0.04) {
+      // Concave inward corner: intersect lines & trim swallowed segments cleanly
+      let dropped = false;
+      let guard = 0;
+      while (trimmed.length > 0 && guard++ < 64) {
+        const top = trimmed[trimmed.length - 1];
+        if (top.hadZeroStepBefore) break;
+        const c = top.tx * nextSeg.tz - top.tz * nextSeg.tx;
+        if (c * outwardSign <= 0.04) break;
+        const hit = intersectInfiniteLines2D(
+          top.ax,
+          top.az,
+          top.bx,
+          top.bz,
+          nextSeg.ax,
+          nextSeg.az,
+          nextSeg.bx,
+          nextSeg.bz
+        );
+        if (!hit) break;
+        const miterDist = Math.hypot(hit.px - top.vx, hit.pz - top.vz);
+        const maxAllowed = 6.0 * Math.max(top.dB, nextSeg.dA, 4);
+        if (miterDist > maxAllowed) break;
+        if (hit.t < -1e-4) {
+          trimmed.pop();
+          continue;
+        }
+        if (hit.u > 1 + 1e-4) {
+          dropped = true;
+          break;
+        }
+        top.bx = hit.px;
+        top.bz = hit.pz;
+        nextSeg.ax = hit.px;
+        nextSeg.az = hit.pz;
+        break;
+      }
+      if (!dropped) {
+        trimmed.push(nextSeg);
+      }
+    } else {
+      // Nearly collinear: blend endpoint cleanly
+      const mx = 0.5 * (prevSeg.bx + nextSeg.ax);
+      const mz = 0.5 * (prevSeg.bz + nextSeg.az);
+      prevSeg.bx = mx;
+      prevSeg.bz = mz;
+      nextSeg.ax = mx;
+      nextSeg.az = mz;
+      trimmed.push(nextSeg);
+    }
+  }
+
+  if (trimmed.length === 0) return [];
+
+  const pts: PolyPt[] = [
+    { colIdx: trimmed[0].colA, px: trimmed[0].ax, pz: trimmed[0].az },
+  ];
+  for (let i = 0; i < trimmed.length; i++) {
+    const s = trimmed[i];
+    const last = pts[pts.length - 1];
+    if (Math.hypot(s.ax - last.px, s.az - last.pz) > 1e-3) {
+      pts.push({
+        colIdx: s.colA,
+        px: s.ax,
+        pz: s.az,
+        isStepWallFromPrev:
+          s.hadZeroStepBefore ||
+          (Math.abs(s.ax - last.px) < 0.08 && Math.abs(s.az - last.pz) > 0.25),
+      });
+    }
+    if (Math.hypot(s.bx - pts[pts.length - 1].px, s.bz - pts[pts.length - 1].pz) > 1e-4) {
+      pts.push({
+        colIdx: s.colB,
+        px: s.bx,
+        pz: s.bz,
+        isStepWallFromPrev: s.isStep,
+      });
+    }
+  }
+
+  // Self-intersection loop cleanup (handles narrow-trench pinch-offs & shallow steps)
+  let cleaned = true;
+  let pass = 0;
+  while (cleaned && pass++ < 16) {
+    cleaned = false;
+    outerLoop: for (let i = 0; i < pts.length - 3; i++) {
+      const A = pts[i];
+      const B = pts[i + 1];
+      const minIx = Math.min(A.px, B.px);
+      const maxIx = Math.max(A.px, B.px);
+      const minIz = Math.min(A.pz, B.pz);
+      const maxIz = Math.max(A.pz, B.pz);
+      for (let j = i + 2; j < pts.length - 1; j++) {
+        const C = pts[j];
+        const D = pts[j + 1];
+        if (
+          Math.max(C.px, D.px) < minIx - 1e-3 ||
+          Math.min(C.px, D.px) > maxIx + 1e-3 ||
+          Math.max(C.pz, D.pz) < minIz - 1e-3 ||
+          Math.min(C.pz, D.pz) > maxIz + 1e-3
+        ) {
+          continue;
+        }
+        const hit = intersectSegments2D(
+          A.px,
+          A.pz,
+          B.px,
+          B.pz,
+          C.px,
+          C.pz,
+          D.px,
+          D.pz
+        );
+        if (
+          hit &&
+          hit.t > 1e-3 &&
+          hit.t < 1 - 1e-3 &&
+          hit.u > 1e-3 &&
+          hit.u < 1 - 1e-3
+        ) {
+          pts.splice(i + 1, j - i, {
+            colIdx: C.colIdx,
+            px: hit.px,
+            pz: hit.pz,
+          });
+          cleaned = true;
+          break outerLoop;
+        }
+      }
+    }
+  }
+
+  return pts;
+}
+
+/**
+ * Splits a base column range into continuous active wafer islands separated by dicing trenches,
+ * topologically orders deposited layer signatures across columns, extrudes each contiguous layer run
+ * via `offsetPolyline2D`, and splices the resulting stepped/conformal outer polyline cleanly for
+ * subsequent layers.
+ */
+function applyLayeredSurfaceBands(
+  columns: WaferEdgeColumn[],
+  segListsPerCol: EdgeFilmSegment[][],
+  initialPolysPerIsland: { colMin: number; colMax: number; pts: PolyPt[] }[],
+  outwardSign: 1 | -1,
+  filmScale: number,
+  waferCompressScale: number,
+  safePxPerMm: number,
+  safePxPerVisUm: number,
+  bandKeyPrefix: string,
+  ignoreFirstSegAirGap: boolean,
+  allowApexClose: boolean,
+  emitBands: boolean
+): { bands: LayerBand[]; endPolys: { colMin: number; colMax: number; pts: PolyPt[] }[] } {
+  const nCols = columns.length;
+  const bands: LayerBand[] = [];
+  const endPolys: { colMin: number; colMax: number; pts: PolyPt[] }[] = [];
+
+  for (let islandIdx = 0; islandIdx < initialPolysPerIsland.length; islandIdx++) {
+    const island = initialPolysPerIsland[islandIdx];
+    let surfPoly = island.pts.map((p) => ({ ...p }));
+    const { colMin, colMax } = island;
+
+    // 1. Assign column-invariant signatures across [colMin..colMax]
+    const sigMapPerCol: Map<string, { seg: EdgeFilmSegment; isFirstInCol: boolean }>[] =
+      new Array(nCols);
+    const sigEdges = new Map<string, Set<string>>();
+    const sigFirstCol = new Map<string, number>();
+    const sigFirstOrder = new Map<string, number>();
+    let orderCounter = 0;
+
+    for (let ci = colMin; ci <= colMax; ci++) {
+      const m = new Map<string, { seg: EdgeFilmSegment; isFirstInCol: boolean }>();
+      sigMapPerCol[ci] = m;
+      const seen = new Map<string, number>();
+      const list = segListsPerCol[ci] || [];
+      let prevSig: string | null = null;
+
+      for (let li = 0; li < list.length; li++) {
+        const seg = list[li];
+        const baseKey = `${seg.stepId || 'sub'}::${seg.materialId}::${seg.bondedSubRole || 'film'}::${seg.isMacroWaferCore ? 'core' : 'film'}`;
+        const occ = seen.get(baseKey) || 0;
+        seen.set(baseKey, occ + 1);
+        const sig = `${baseKey}::#${occ}`;
+
+        m.set(sig, { seg, isFirstInCol: li === 0 });
+        if (!sigEdges.has(sig)) sigEdges.set(sig, new Set());
+        if (!sigFirstCol.has(sig)) sigFirstCol.set(sig, ci);
+        if (!sigFirstOrder.has(sig)) sigFirstOrder.set(sig, orderCounter++);
+
+        if (prevSig && prevSig !== sig) {
+          sigEdges.get(prevSig)!.add(sig);
+        }
+        prevSig = sig;
+      }
+    }
+
+    // 2. Topological sort across all signatures (deterministic tie-break by appearance order)
+    const inDeg = new Map<string, number>();
+    for (const s of sigEdges.keys()) inDeg.set(s, 0);
+    for (const [, dests] of sigEdges) {
+      for (const d of dests) {
+        inDeg.set(d, (inDeg.get(d) || 0) + 1);
+      }
+    }
+
+    const ready: string[] = [];
+    for (const [s, deg] of inDeg) {
+      if (deg === 0) ready.push(s);
+    }
+    const sortKey = (s: string) =>
+      (sigFirstCol.get(s) ?? 0) * 100000 + (sigFirstOrder.get(s) ?? 0);
+    ready.sort((a, b) => sortKey(a) - sortKey(b));
+
+    const orderedSigs: string[] = [];
+    const visited = new Set<string>();
+    while (ready.length > 0) {
+      const cur = ready.shift()!;
+      if (visited.has(cur)) continue;
+      visited.add(cur);
+      orderedSigs.push(cur);
+      const dests = sigEdges.get(cur);
+      if (dests) {
+        for (const d of dests) {
+          const nd = (inDeg.get(d) || 1) - 1;
+          inDeg.set(d, nd);
+          if (nd === 0) {
+            ready.push(d);
+          }
+        }
+        ready.sort((a, b) => sortKey(a) - sortKey(b));
+      }
+    }
+    if (orderedSigs.length < sigEdges.size) {
+      const rem = Array.from(sigEdges.keys())
+        .filter((s) => !visited.has(s))
+        .sort((a, b) => sortKey(a) - sortKey(b));
+      orderedSigs.push(...rem);
+    }
+
+    // 3. Extrude each signature in strict topological bottom-to-top order
+    const thickPerColPx = new Float64Array(nCols);
+    const gapPerColPx = new Float64Array(nCols);
+
+    for (const sig of orderedSigs) {
+      // Find contiguous column runs within [colMin..colMax] containing `sig`
+      const runs: { cStart: number; cEnd: number }[] = [];
+      let rStart = -1;
+      for (let ci = colMin; ci <= colMax; ci++) {
+        const has = sigMapPerCol[ci]?.has(sig);
+        if (has && rStart < 0) rStart = ci;
+        if ((!has || ci === colMax) && rStart >= 0) {
+          const rEnd = has && ci === colMax ? ci : ci - 1;
+          runs.push({ cStart: rStart, cEnd: rEnd });
+          rStart = -1;
+        }
+      }
+
+      for (const { cStart, cEnd } of runs) {
+        let repSeg: EdgeFilmSegment | null = null;
+        let hasGapInRun = false;
+        let hasEdgeBead = false;
+        let hasDamaged = false;
+
+        for (let ci = cStart; ci <= cEnd; ci++) {
+          const entry = sigMapPerCol[ci].get(sig)!;
+          const seg = entry.seg;
+          if (!repSeg) repSeg = seg;
+          if (seg.isEdgeBead) hasEdgeBead = true;
+          if (seg.isDamaged) hasDamaged = true;
+
+          const thickPx =
+            computeSegThicknessVisDz(seg, filmScale, waferCompressScale) *
+            safePxPerVisUm;
+          thickPerColPx[ci] = thickPx;
+
+          const skipGap = ignoreFirstSegAirGap && entry.isFirstInCol;
+          const gapPx = skipGap
+            ? 0
+            : computeSegAirGapVisDz(seg, filmScale, waferCompressScale) *
+              safePxPerVisUm;
+          gapPerColPx[ci] = gapPx;
+          if (gapPx > 0.1) hasGapInRun = true;
+        }
+        if (!repSeg) continue;
+
+        const stepCov =
+          repSeg.stepCoverage !== undefined
+            ? repSeg.stepCoverage
+            : repSeg.isResist
+            ? 0
+            : 1.0;
+
+        // Slice `surfPoly` into leftPart (< cStart), midPart [cStart..cEnd], rightPart (> cEnd)
+        let idxStart = surfPoly.findIndex((p) => p.colIdx >= cStart);
+        if (idxStart < 0) idxStart = surfPoly.length;
+        let idxAfter = surfPoly.findIndex((p) => p.colIdx > cEnd);
+        if (idxAfter < 0) idxAfter = surfPoly.length;
+
+        const leftPart = surfPoly.slice(0, idxStart);
+        const midPart = surfPoly.slice(idxStart, idxAfter);
+        const rightPart = surfPoly.slice(idxAfter);
+
+        if (cStart > colMin && leftPart.length > 0 && midPart.length > 0) {
+          const xBoundL =
+            0.5 * (columns[cStart - 1].xMm + columns[cStart].xMm) * safePxPerMm;
+          const pL = leftPart[leftPart.length - 1];
+          const pR = midPart[0];
+          if (
+            Math.abs(pL.px - xBoundL) > 0.05 &&
+            Math.abs(pR.px - xBoundL) > 0.05 &&
+            pL.px < xBoundL &&
+            xBoundL < pR.px
+          ) {
+            const frac = (xBoundL - pL.px) / Math.max(1e-6, pR.px - pL.px);
+            const pzMid = pL.pz + frac * (pR.pz - pL.pz);
+            leftPart.push({ colIdx: cStart - 1, px: xBoundL, pz: pzMid });
+            midPart.unshift({ colIdx: cStart, px: xBoundL, pz: pzMid });
+          } else if (xBoundL <= pL.px + 0.05) {
+            midPart.unshift({ colIdx: cStart, px: pL.px, pz: pL.pz });
+          } else if (Math.abs(pR.px - xBoundL) <= 0.05 && Math.abs(pL.px - xBoundL) > 0.05) {
+            leftPart.push({ colIdx: cStart - 1, px: pR.px, pz: pR.pz });
+          }
+        }
+
+        if (cEnd < colMax && midPart.length > 0 && rightPart.length > 0) {
+          const xBoundR =
+            0.5 * (columns[cEnd].xMm + columns[cEnd + 1].xMm) * safePxPerMm;
+          const pL = midPart[midPart.length - 1];
+          const pR = rightPart[0];
+          if (
+            Math.abs(pL.px - xBoundR) > 0.05 &&
+            Math.abs(pR.px - xBoundR) > 0.05 &&
+            pL.px < xBoundR &&
+            xBoundR < pR.px
+          ) {
+            const frac = (xBoundR - pL.px) / Math.max(1e-6, pR.px - pL.px);
+            const pzMid = pL.pz + frac * (pR.pz - pL.pz);
+            midPart.push({ colIdx: cEnd, px: xBoundR, pz: pzMid });
+            rightPart.unshift({ colIdx: cEnd + 1, px: xBoundR, pz: pzMid });
+          } else if (xBoundR >= pR.px - 0.05) {
+            midPart.push({ colIdx: cEnd, px: pR.px, pz: pR.pz });
+          } else if (Math.abs(pL.px - xBoundR) <= 0.05 && Math.abs(pR.px - xBoundR) > 0.05) {
+            rightPart.unshift({ colIdx: cEnd + 1, px: pL.px, pz: pL.pz });
+          }
+        }
+
+        if (midPart.length < 2) {
+          surfPoly = [...leftPart, ...midPart, ...rightPart];
+          continue;
+        }
+
+        const innerPts: PolyPt[] = hasGapInRun
+          ? midPart.map((p) => ({
+              ...p,
+              pz: p.pz + (gapPerColPx[p.colIdx] || 0) * outwardSign,
+            }))
+          : midPart;
+
+        const endCol = columns[cEnd];
+        const apexClosed =
+          allowApexClose &&
+          cEnd === colMax &&
+          !endCol.isDicedThrough &&
+          endCol.distFromEdgeMm <= 0.002 &&
+          endCol.bevelNormZ <= 0.04;
+
+        const outerPts = offsetPolyline2D(
+          innerPts,
+          thickPerColPx,
+          stepCov,
+          outwardSign,
+          apexClosed
+        );
+
+        if (emitBands && outerPts.length >= 2) {
+          const innerMapped = innerPts.map((p) => ({
+            x: p.px / safePxPerMm,
+            zUm: p.pz / safePxPerVisUm,
+          }));
+          const outerMapped = outerPts.map((p) => ({
+            x: p.px / safePxPerMm,
+            zUm: p.pz / safePxPerVisUm,
+          }));
+          bands.push({
+            key: `${bandKeyPrefix}_i${islandIdx}_${cStart}_${sig}`,
+            materialId: repSeg.materialId,
+            isResist: repSeg.isResist,
+            isEdgeBead: hasEdgeBead,
+            isDamaged: hasDamaged,
+            pointsTop: outwardSign > 0 ? outerMapped : innerMapped,
+            pointsBot: outwardSign > 0 ? innerMapped : outerMapped,
+          });
+        }
+
+        // Splice `outerPts` back into `surfPoly` and tag boundary step walls
+        if (leftPart.length > 0 && outerPts.length > 0) {
+          const lp = leftPart[leftPart.length - 1];
+          const op0 = outerPts[0];
+          if (Math.abs(lp.px - op0.px) < 0.15 && Math.abs(lp.pz - op0.pz) > 0.25) {
+            outerPts[0] = { ...op0, isStepWallFromPrev: true };
+          }
+        }
+        if (rightPart.length > 0 && outerPts.length > 0) {
+          const opL = outerPts[outerPts.length - 1];
+          const rp0 = rightPart[0];
+          if (Math.abs(opL.px - rp0.px) < 0.15 && Math.abs(opL.pz - rp0.pz) > 0.25) {
+            rightPart[0] = { ...rp0, isStepWallFromPrev: true };
+          }
+        }
+        surfPoly = [...leftPart, ...outerPts, ...rightPart];
+      }
+    }
+
+    endPolys.push({ colMin, colMax, pts: surfPoly });
+  }
+
+  return { bands, endPolys };
+}
+
 /**
  * Extracts contiguous radial polygons for front/upper/back film layers across columns.
+ * Partitions bonded wafer units by `bondedGroupStepId` so each bonded wafer core retains its exact
+ * original bevel shape regardless of topography on either wafer, while `applyLayeredSurfaceBands`
+ * wraps conformal coatings around vertical topography steps and wafer bevels smoothly in 2D pixel space.
  */
 function buildFilmBands(
   columns: WaferEdgeColumn[],
   side: 'front' | 'upper' | 'back',
   filmScale: number,
   visualHalfWaferUm: number,
-  nominalHalfWaferUm: number
+  nominalHalfWaferUm: number,
+  pxPerMm: number,
+  pxPerVisUm: number
 ): LayerBand[] {
-  // Compute baseline substrate top/bot visual Z per column
-  const subTopVis = (c: WaferEdgeColumn) => {
-    const ratio = nominalHalfWaferUm > 0 ? c.subTopUm / nominalHalfWaferUm : c.bevelNormZ;
-    return ratio * visualHalfWaferUm;
-  };
-  const subBotVis = (c: WaferEdgeColumn) => {
-    const ratio = nominalHalfWaferUm > 0 ? c.subBotUm / nominalHalfWaferUm : -c.bevelNormZ;
-    return ratio * visualHalfWaferUm;
+  if (columns.length === 0) return [];
+  const waferCompressScale =
+    nominalHalfWaferUm > 0 ? visualHalfWaferUm / nominalHalfWaferUm : filmScale;
+  const safePxPerMm = Math.max(1e-4, pxPerMm);
+  const safePxPerVisUm = Math.max(1e-4, pxPerVisUm);
+  const nCols = columns.length;
+
+  // Build active column islands split across through-wafer dicing trenches
+  const makeBaseIslands = (
+    zFn: (col: WaferEdgeColumn) => number
+  ): { colMin: number; colMax: number; pts: PolyPt[] }[] => {
+    const islands: { colMin: number; colMax: number; pts: PolyPt[] }[] = [];
+    let curPts: PolyPt[] = [];
+    let startC = -1;
+    for (let ci = 0; ci < nCols; ci++) {
+      const col = columns[ci];
+      if (col.isDicedThrough) {
+        if (curPts.length >= 2) {
+          islands.push({ colMin: startC, colMax: ci - 1, pts: curPts });
+        }
+        curPts = [];
+        startC = -1;
+      } else {
+        if (startC < 0) startC = ci;
+        curPts.push({
+          colIdx: ci,
+          px: col.xMm * safePxPerMm,
+          pz: zFn(col) * safePxPerVisUm,
+        });
+      }
+    }
+    if (curPts.length >= 2) {
+      islands.push({ colMin: startC, colMax: nCols - 1, pts: curPts });
+    }
+    return islands;
   };
 
-  // For each column, stack cumulative thickness (in visual µm units)
-  interface ColSlice {
-    colIdx: number;
-    xMm: number;
-    seg: EdgeFilmSegment;
-    zBot: number;
-    zTop: number;
+  const upperPolysResult =
+    side === 'upper' || side === 'front'
+      ? applyLayeredSurfaceBands(
+          columns,
+          columns.map((c) => c.upperSubstrateLayers),
+          makeBaseIslands((c) =>
+            computeVisualSubTop(c, visualHalfWaferUm, nominalHalfWaferUm)
+          ),
+          1,
+          filmScale,
+          waferCompressScale,
+          safePxPerMm,
+          safePxPerVisUm,
+          'upper',
+          false,
+          true,
+          side === 'upper'
+        )
+      : null;
+
+  if (side === 'upper') {
+    return upperPolysResult?.bands ?? [];
   }
 
-  const perColSlices: ColSlice[][] = columns.map((col, colIdx) => {
-    const slices: ColSlice[] = [];
-    if (side === 'back') {
-      let curZ = subBotVis(col);
-      for (const seg of col.backLayers) {
-        const dz = (seg.thicknessNm / 1000) * filmScale;
-        const nextZ = curZ - dz;
-        slices.push({
-          colIdx,
-          xMm: col.xMm,
-          seg,
-          zBot: nextZ,
-          zTop: curZ,
-        });
-        curZ = nextZ;
-      }
-      return slices;
-    }
+  const isBack = side === 'back';
+  const outwardSign: 1 | -1 = isBack ? -1 : 1;
+  const initialPolys = isBack
+    ? makeBaseIslands((c) =>
+        computeVisualSubBot(c, visualHalfWaferUm, nominalHalfWaferUm)
+      )
+    : upperPolysResult!.endPolys;
 
-    let curZ = subTopVis(col);
-    const upper = col.upperSubstrateLayers;
-    for (const seg of upper) {
-      const dz = (seg.thicknessNm / 1000) * filmScale;
-      const nextZ = curZ + dz;
-      if (side === 'upper') {
-        slices.push({
-          colIdx,
-          xMm: col.xMm,
-          seg,
-          zBot: curZ,
-          zTop: nextZ,
-        });
-      }
-      curZ = nextZ;
-    }
-    if (side === 'front') {
-      for (const seg of col.frontLayers) {
-        const dz = (seg.thicknessNm / 1000) * filmScale;
-        const nextZ = curZ + dz;
-        slices.push({
-          colIdx,
-          xMm: col.xMm,
-          seg,
-          zBot: curZ,
-          zTop: nextZ,
-        });
-        curZ = nextZ;
+  const layersPerCol = columns.map((c) => (isBack ? c.backLayers : c.frontLayers));
+
+  // Collect distinct bondedGroupStepIds in bottom-to-top (inner-to-outer) appearance order
+  const bondedGroupOrder: string[] = [];
+  const bondedGroupSeen = new Set<string>();
+  for (let ci = 0; ci < nCols; ci++) {
+    if (columns[ci].isDicedThrough) continue;
+    for (const seg of layersPerCol[ci]) {
+      if (seg.bondedGroupStepId && !bondedGroupSeen.has(seg.bondedGroupStepId)) {
+        bondedGroupSeen.add(seg.bondedGroupStepId);
+        bondedGroupOrder.push(seg.bondedGroupStepId);
       }
     }
-    return slices;
+  }
+
+  // If no bonded units exist on this side, render the whole wafer stack in one 2D conformal pass
+  if (bondedGroupOrder.length === 0) {
+    return applyLayeredSurfaceBands(
+      columns,
+      layersPerCol,
+      initialPolys,
+      outwardSign,
+      filmScale,
+      waferCompressScale,
+      safePxPerMm,
+      safePxPerVisUm,
+      side,
+      false,
+      true,
+      true
+    ).bands;
+  }
+
+  const allBands: LayerBand[] = [];
+
+  // Unit 0: Base Wafer A native layers appearing before the first bonded unit
+  const baseNativePerCol: EdgeFilmSegment[][] = layersPerCol.map((list) => {
+    const firstB = list.findIndex((l) => l.bondedGroupStepId !== undefined);
+    return firstB < 0 ? list : list.slice(0, firstB);
   });
 
-  // Match contiguous slices by layer index + materialId + stepId across consecutive columns
-  const maxDepth = Math.max(0, ...perColSlices.map((s) => s.length));
-  const bands: LayerBand[] = [];
+  const baseRes = applyLayeredSurfaceBands(
+    columns,
+    baseNativePerCol,
+    initialPolys,
+    outwardSign,
+    filmScale,
+    waferCompressScale,
+    safePxPerMm,
+    safePxPerVisUm,
+    `${side}_base`,
+    false,
+    true,
+    true
+  );
+  allBands.push(...baseRes.bands);
 
-  for (let level = 0; level < maxDepth; level++) {
-    let activeBand: LayerBand | null = null;
-    let prevKey = '';
+  let curSurfPolys = baseRes.endPolys;
 
-    for (let ci = 0; ci < columns.length; ci++) {
-      const slice = perColSlices[ci][level];
-      if (!slice) {
-        if (activeBand) {
-          bands.push(activeBand);
-          activeBand = null;
-          prevKey = '';
+  // Each Bonded Unit retains its exact original macro bevel + films regardless of topography on Wafer A or Wafer B
+  for (let gi = 0; gi < bondedGroupOrder.length; gi++) {
+    const gid = bondedGroupOrder[gi];
+    const nextGid =
+      gi + 1 < bondedGroupOrder.length ? bondedGroupOrder[gi + 1] : null;
+
+    const matingPerCol: EdgeFilmSegment[][] = columns.map(() => []);
+    const corePerCol: EdgeFilmSegment[][] = columns.map(() => []);
+    const outerPerCol: EdgeFilmSegment[][] = columns.map(() => []);
+    const fallbackUnbondedPerCol: EdgeFilmSegment[][] = columns.map(() => []);
+    const hasUnitInCol = new Uint8Array(nCols);
+
+    for (let ci = 0; ci < nCols; ci++) {
+      if (columns[ci].isDicedThrough) continue;
+      const list = layersPerCol[ci];
+      let firstIdx = -1;
+      let lastIdx = -1;
+      for (let li = 0; li < list.length; li++) {
+        if (list[li].bondedGroupStepId === gid) {
+          if (firstIdx < 0) firstIdx = li;
+          lastIdx = li;
+        }
+      }
+      if (firstIdx < 0) {
+        // Also check unbonded segments after the previous group if this group is absent in this column
+        if (gi === bondedGroupOrder.length - 1) {
+          let afterPrev = 0;
+          for (let li = list.length - 1; li >= 0; li--) {
+            if (list[li].bondedGroupStepId !== undefined) {
+              afterPrev = li + 1;
+              break;
+            }
+          }
+          fallbackUnbondedPerCol[ci] = list.slice(afterPrev);
         }
         continue;
       }
-      const matchKey = `${slice.seg.materialId}::${slice.seg.stepId || 'sub'}`;
-      if (!activeBand || matchKey !== prevKey) {
-        if (activeBand) bands.push(activeBand);
-        activeBand = {
-          key: `${side}_${level}_${ci}_${matchKey}`,
-          materialId: slice.seg.materialId,
-          isResist: slice.seg.isResist,
-          isEdgeBead: slice.seg.isEdgeBead,
-          isDamaged: slice.seg.isDamaged,
-          pointsTop: [{ x: slice.xMm, zUm: slice.zTop }],
-          pointsBot: [{ x: slice.xMm, zUm: slice.zBot }],
-        };
-        prevKey = matchKey;
-      } else {
-        activeBand.pointsTop.push({ x: slice.xMm, zUm: slice.zTop });
-        activeBand.pointsBot.push({ x: slice.xMm, zUm: slice.zBot });
-        if (slice.seg.isEdgeBead) activeBand.isEdgeBead = true;
-        if (slice.seg.isDamaged) activeBand.isDamaged = true;
+
+      hasUnitInCol[ci] = 1;
+      for (let li = firstIdx; li <= lastIdx; li++) {
+        const seg = list[li];
+        if (seg.bondedGroupStepId !== gid) continue;
+        if (seg.bondedSubRole === 'mating') matingPerCol[ci].push(seg);
+        else if (seg.bondedSubRole === 'core') corePerCol[ci].push(seg);
+        else outerPerCol[ci].push(seg);
+      }
+
+      // Include post-bonding unbonded layers immediately following this bonded group (up to next group)
+      let stopIdx = list.length;
+      if (nextGid) {
+        const nextFirst = list.findIndex(
+          (l, idx) => idx > lastIdx && l.bondedGroupStepId !== undefined
+        );
+        if (nextFirst >= 0) stopIdx = nextFirst;
+      }
+      for (let li = lastIdx + 1; li < stopIdx; li++) {
+        if (!list[li].bondedGroupStepId) {
+          outerPerCol[ci].push(list[li]);
+        }
       }
     }
-    if (activeBand) bands.push(activeBand);
+
+    // Build per-column max outward coordinate of `curSurfPolys`
+    const belowOutUmPerCol = new Float64Array(nCols).fill(-Infinity);
+    for (const poly of curSurfPolys) {
+      for (const pt of poly.pts) {
+        const outUm = (pt.pz / safePxPerVisUm) * outwardSign;
+        if (outUm > belowOutUmPerCol[pt.colIdx]) {
+          belowOutUmPerCol[pt.colIdx] = outUm;
+        }
+      }
+    }
+
+    // Compute rigid unit mating baseline plane across flat contact columns (independent of topography voids/steps)
+    let hasFlatUnitRef = false;
+    for (let ci = 0; ci < nCols; ci++) {
+      if (!hasUnitInCol[ci]) continue;
+      const coreSeg = corePerCol[ci][0];
+      if (Math.abs(columns[ci].bevelNormZ) >= 0.99 && (coreSeg?.bondedCoreRecessNm || 0) <= 1) {
+        hasFlatUnitRef = true;
+        break;
+      }
+    }
+
+    let maxBelowFlatOut = -Infinity;
+    let maxMatingFlatVis = 0;
+    for (let ci = 0; ci < nCols; ci++) {
+      if (!hasUnitInCol[ci]) continue;
+      const coreSeg = corePerCol[ci][0];
+      const isFlatRef = hasFlatUnitRef
+        ? Math.abs(columns[ci].bevelNormZ) >= 0.99 && (coreSeg?.bondedCoreRecessNm || 0) <= 1
+        : true;
+      if (!isFlatRef) continue;
+
+      if (belowOutUmPerCol[ci] > maxBelowFlatOut) {
+        maxBelowFlatOut = belowOutUmPerCol[ci];
+      }
+      let matingSum = 0;
+      for (let mi = 0; mi < matingPerCol[ci].length; mi++) {
+        const mSeg = matingPerCol[ci][mi];
+        matingSum += computeSegThicknessVisDz(mSeg, filmScale, waferCompressScale);
+        if (mi > 0) {
+          matingSum += computeSegAirGapVisDz(mSeg, filmScale, waferCompressScale);
+        }
+      }
+      if (matingSum > maxMatingFlatVis) {
+        maxMatingFlatVis = matingSum;
+      }
+    }
+    if (!Number.isFinite(maxBelowFlatOut)) maxBelowFlatOut = 0;
+
+    const unitMatingPlaneOutUm = maxBelowFlatOut + maxMatingFlatVis;
+    const hasCoreInUnit = corePerCol.some((c) => c.length > 0);
+
+    // Split active columns containing this bonded unit into contiguous islands
+    const unitIslands: { colMin: number; colMax: number }[] = [];
+    let uStart = -1;
+    for (let ci = 0; ci < nCols; ci++) {
+      if (hasUnitInCol[ci] && uStart < 0) uStart = ci;
+      if ((!hasUnitInCol[ci] || ci === nCols - 1) && uStart >= 0) {
+        const uEnd = hasUnitInCol[ci] && ci === nCols - 1 ? ci : ci - 1;
+        if (uEnd > uStart) unitIslands.push({ colMin: uStart, colMax: uEnd });
+        uStart = -1;
+      }
+    }
+
+    const coreInnerPolys: { colMin: number; colMax: number; pts: PolyPt[] }[] = [];
+    const coreOuterPolys: { colMin: number; colMax: number; pts: PolyPt[] }[] = [];
+
+    if (hasCoreInUnit) {
+      for (let uIdx = 0; uIdx < unitIslands.length; uIdx++) {
+        const { colMin, colMax } = unitIslands[uIdx];
+        const innerPts: PolyPt[] = [];
+        const outerPts: PolyPt[] = [];
+        const bandBot: { x: number; zUm: number }[] = [];
+        const bandTop: { x: number; zUm: number }[] = [];
+        let coreMatId = '';
+        let coreStepId = gid;
+        let isDamaged = false;
+
+        for (let ci = colMin; ci <= colMax; ci++) {
+          const coreSeg = corePerCol[ci][0];
+          if (!coreSeg) continue;
+          coreMatId = coreSeg.materialId;
+          coreStepId = coreSeg.stepId || gid;
+          if (coreSeg.isDamaged) isDamaged = true;
+
+          const recessVisUm =
+            ((coreSeg.bondedCoreRecessNm || 0) / 1000) * waferCompressScale;
+          const thickVisUm = computeSegThicknessVisDz(
+            coreSeg,
+            filmScale,
+            waferCompressScale
+          );
+          const innerOutUm = unitMatingPlaneOutUm + recessVisUm;
+          const outerOutUm = innerOutUm + thickVisUm;
+          const zInnerUm = innerOutUm * outwardSign;
+          const zOuterUm = outerOutUm * outwardSign;
+
+          innerPts.push({
+            colIdx: ci,
+            px: columns[ci].xMm * safePxPerMm,
+            pz: zInnerUm * safePxPerVisUm,
+          });
+          outerPts.push({
+            colIdx: ci,
+            px: columns[ci].xMm * safePxPerMm,
+            pz: zOuterUm * safePxPerVisUm,
+          });
+          bandTop.push({
+            x: columns[ci].xMm,
+            zUm: outwardSign > 0 ? zOuterUm : zInnerUm,
+          });
+          bandBot.push({
+            x: columns[ci].xMm,
+            zUm: outwardSign > 0 ? zInnerUm : zOuterUm,
+          });
+        }
+
+        if (bandTop.length >= 2 && coreMatId) {
+          allBands.push({
+            key: `${side}_bond_${gi}_core_${uIdx}_${coreStepId}_${coreMatId}`,
+            materialId: coreMatId,
+            isDamaged,
+            pointsTop: bandTop,
+            pointsBot: bandBot,
+          });
+        }
+        if (innerPts.length >= 2) {
+          coreInnerPolys.push({ colMin, colMax, pts: innerPts });
+          coreOuterPolys.push({ colMin, colMax, pts: outerPts });
+        }
+      }
+
+      // Render Wafer B's mating-face films growing from rigid coreInner toward Wafer A
+      const matingRevPerCol = matingPerCol.map((list) => [...list].reverse());
+      const matingRes = applyLayeredSurfaceBands(
+        columns,
+        matingRevPerCol,
+        coreInnerPolys,
+        (outwardSign * -1) as 1 | -1,
+        filmScale,
+        waferCompressScale,
+        safePxPerMm,
+        safePxPerVisUm,
+        `${side}_bond_${gi}_mating`,
+        true,
+        true,
+        true
+      );
+      allBands.push(...matingRes.bands);
+    } else {
+      // Non-macro custom sheet bonding (no wafer core): keep rigid flat reference plane across Wafer A voids
+      for (const { colMin, colMax } of unitIslands) {
+        const flatPts: PolyPt[] = [];
+        for (let ci = colMin; ci <= colMax; ci++) {
+          flatPts.push({
+            colIdx: ci,
+            px: columns[ci].xMm * safePxPerMm,
+            pz: maxBelowFlatOut * outwardSign * safePxPerVisUm,
+          });
+        }
+        coreOuterPolys.push({ colMin, colMax, pts: flatPts });
+        for (let ci = colMin; ci <= colMax; ci++) {
+          outerPerCol[ci] = [...matingPerCol[ci], ...outerPerCol[ci]];
+        }
+      }
+    }
+
+    // Render Wafer B's outer films + post-bond deposited films from rigid coreOuter outward
+    const outerRes = applyLayeredSurfaceBands(
+      columns,
+      outerPerCol,
+      coreOuterPolys,
+      outwardSign,
+      filmScale,
+      waferCompressScale,
+      safePxPerMm,
+      safePxPerVisUm,
+      `${side}_bond_${gi}_outer`,
+      !hasCoreInUnit,
+      hasCoreInUnit,
+      true
+    );
+    allBands.push(...outerRes.bands);
+
+    // If any columns didn't receive this bonded unit, still render trailing unbonded layers on prior surface
+    if (fallbackUnbondedPerCol.some((l) => l.length > 0)) {
+      const fbRes = applyLayeredSurfaceBands(
+        columns,
+        fallbackUnbondedPerCol,
+        curSurfPolys,
+        outwardSign,
+        filmScale,
+        waferCompressScale,
+        safePxPerMm,
+        safePxPerVisUm,
+        `${side}_bond_${gi}_fb`,
+        false,
+        true,
+        true
+      );
+      allBands.push(...fbRes.bands);
+      curSurfPolys = [...outerRes.endPolys, ...fbRes.endPolys];
+    } else {
+      curSurfPolys = outerRes.endPolys;
+    }
   }
 
-  return bands;
+  return allBands;
 }
 
 export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
@@ -249,13 +1349,19 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
     [flow, edgeConfig]
   );
 
-  // Map activeStepIndex from parent flow to snapshot index
+  // Map activeStepIndex from parent flow to snapshot index (falling back to latest prior enabled snapshot)
   const initialSnapIdx = useMemo(() => {
     const found = simResult.snapshots.findIndex(
       (s) => s.stepIndex === activeStepIndex
     );
     if (found >= 0) return found;
-    return simResult.snapshots.length - 1;
+    let prior = 0;
+    for (let i = 0; i < simResult.snapshots.length; i++) {
+      if (simResult.snapshots[i].stepIndex <= activeStepIndex) {
+        prior = i;
+      }
+    }
+    return prior;
   }, []);
 
   const [snapIndex, setSnapIndex] = useState<number>(initialSnapIdx);
@@ -266,6 +1372,21 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
   >('full-bevel');
   const [svgZoom, setSvgZoom] = useState<1 | 2 | 3>(1);
   const [svgRegion, setSvgRegion] = useState<'bevel' | 'shoulder' | 'field'>('bevel');
+  const [manualViewBox, setManualViewBox] = useState<{
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  } | null>(null);
+  const [regionZoomMode, setRegionZoomMode] = useState<boolean>(false);
+  const [zoomSelection, setZoomSelection] = useState<{
+    startX: number;
+    startY: number;
+    endX: number;
+    endY: number;
+  } | null>(null);
+  const [ctrlKeyDown, setCtrlKeyDown] = useState<boolean>(false);
+  const [showLegend, setShowLegend] = useState<boolean>(true);
   const [mobileTab, setMobileTab] = useState<'view' | 'timeline' | 'geometry'>('view');
   const [mobileMetricsOpen, setMobileMetricsOpen] = useState<boolean>(false);
   const [showEbrOverlay, setShowEbrOverlay] = useState<boolean>(true);
@@ -318,11 +1439,19 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (zoomSelection) {
+          setZoomSelection(null);
+        } else if (regionZoomMode) {
+          setRegionZoomMode(false);
+        } else {
+          onClose();
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [onClose, zoomSelection, regionZoomMode]);
 
   const updateWaferEdgeConfig = (patch: Partial<WaferEdgeConfig>) => {
     onUpdateFlow({
@@ -346,27 +1475,43 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
 
   const mapX = (xMm: number) => PAD_L + (xMm / spanMm) * plotW;
 
-  // Visual wafer half-thickness & thin-film scaling so nanometer films & millimeter bevel both stay legible
+  // Keep wafer & thin-film visual proportions consistent across focusView, zoom region, and zoom level
   const nominalHalfUm = simResult.nominalWaferThicknessUm / 2;
   const thicknessRatio = Math.max(
     0.12,
     Math.min(2.2, simResult.nominalWaferThicknessUm / 725)
   );
-  const visualHalfWaferUm =
-    focusView === 'full-bevel'
-      ? Math.max(10, Math.min(44, 30 * Math.pow(thicknessRatio, 0.52)))
-      : 22;
+  const visualHalfWaferUm = Math.max(
+    10,
+    Math.min(44, 30 * Math.pow(thicknessRatio, 0.52))
+  );
 
-  // Compute max physical front & back film thickness across all snapshots for stable 'auto' magnification
+  // Compute max physical front & back thin-film thickness across all snapshots for stable 'auto' magnification
+  // (exclude macro bonded wafer cores/voids so nanometer thin films stay clearly legible)
   const { maxFrontFilmUm, maxBackFilmUm } = useMemo(() => {
     let maxFrontNm = 400;
     let maxBackNm = 400;
+    const microGapNm = (l: EdgeFilmSegment) => {
+      const g = l.airGapBelowNm || 0;
+      if (g <= 0) return 0;
+      if (l.macroAirGapBelowNm !== undefined) {
+        return Math.max(0, g - l.macroAirGapBelowNm);
+      }
+      return g < 15000 ? g : 0;
+    };
     for (const snap of simResult.snapshots) {
       for (const col of snap.columns) {
         const fSum =
-          col.frontLayers.reduce((a, l) => a + l.thicknessNm, 0) +
-          col.upperSubstrateLayers.reduce((a, l) => a + l.thicknessNm, 0);
-        const bSum = col.backLayers.reduce((a, l) => a + l.thicknessNm, 0);
+          col.frontLayers.reduce(
+            (a, l) =>
+              a + (l.isMacroWaferCore ? 0 : l.thicknessNm) + microGapNm(l),
+            0
+          ) + col.upperSubstrateLayers.reduce((a, l) => a + l.thicknessNm, 0);
+        const bSum = col.backLayers.reduce(
+          (a, l) =>
+            a + (l.isMacroWaferCore ? 0 : l.thicknessNm) + microGapNm(l),
+          0
+        );
         if (fSum > maxFrontNm) maxFrontNm = fSum;
         if (bSum > maxBackNm) maxBackNm = bSum;
       }
@@ -379,50 +1524,41 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
 
   const effectiveFilmScale = useMemo(() => {
     if (filmMagnify !== 'auto') return filmMagnify;
-    // Target ~16-20 visual µm for the tallest film stack so films are crisp above/below the wafer shoulder
-    const targetVisUm = focusView === 'full-bevel' ? 16 : 20;
-    const refUm =
-      focusView === 'bottom-shoulder'
-        ? maxBackFilmUm
-        : focusView === 'top-shoulder'
-        ? maxFrontFilmUm
-        : Math.max(maxFrontFilmUm, maxBackFilmUm);
-    return Math.max(1.5, Math.min(28, targetVisUm / Math.max(0.25, refUm)));
-  }, [filmMagnify, maxFrontFilmUm, maxBackFilmUm, focusView]);
-
-  const zMinVis =
-    focusView === 'top-shoulder'
-      ? -4
-      : focusView === 'bottom-shoulder'
-      ? -visualHalfWaferUm - 26
-      : -visualHalfWaferUm - 18;
-  const zMaxVis =
-    focusView === 'bottom-shoulder'
-      ? 4
-      : focusView === 'top-shoulder'
-      ? visualHalfWaferUm + 26
-      : visualHalfWaferUm + 24;
-
-  const mapZ = (zUm: number) => {
-    const t = (zUm - zMinVis) / Math.max(1, zMaxVis - zMinVis);
-    return PAD_T + plotH * (1 - t);
-  };
+    const refUm = Math.max(maxFrontFilmUm, maxBackFilmUm);
+    return Math.max(1.5, Math.min(28, 16 / Math.max(0.25, refUm)));
+  }, [filmMagnify, maxFrontFilmUm, maxBackFilmUm]);
 
   const cols = activeSnapshot.columns;
 
-  // Build base substrate bevel polygon
-  const substratePath = useMemo(() => {
-    if (cols.length === 0) return '';
-    const topPts = cols.map((c) => {
-      const r = nominalHalfUm > 0 ? c.subTopUm / nominalHalfUm : c.bevelNormZ;
-      return `${mapX(c.xMm).toFixed(1)},${mapZ(r * visualHalfWaferUm).toFixed(1)}`;
-    });
-    const botPts = [...cols].reverse().map((c) => {
-      const r = nominalHalfUm > 0 ? c.subBotUm / nominalHalfUm : -c.bevelNormZ;
-      return `${mapX(c.xMm).toFixed(1)},${mapZ(r * visualHalfWaferUm).toFixed(1)}`;
-    });
-    return `M ${topPts.join(' L ')} L ${botPts.join(' L ')} Z`;
-  }, [cols, nominalHalfUm, visualHalfWaferUm, spanMm, focusView]);
+  const { zMinVis, zMaxVis } = useMemo(() => {
+    const { peakTop, peakBot } = computeStackZEnvelope(
+      cols,
+      effectiveFilmScale,
+      visualHalfWaferUm,
+      nominalHalfUm
+    );
+    const baseMin =
+      focusView === 'top-shoulder'
+        ? -4
+        : focusView === 'bottom-shoulder'
+        ? -visualHalfWaferUm - 26
+        : -visualHalfWaferUm - 18;
+    const baseMax =
+      focusView === 'bottom-shoulder'
+        ? 4
+        : focusView === 'top-shoulder'
+        ? visualHalfWaferUm + 26
+        : visualHalfWaferUm + 24;
+    return {
+      zMinVis:
+        focusView === 'top-shoulder' ? baseMin : Math.min(baseMin, peakBot - 5),
+      zMaxVis:
+        focusView === 'bottom-shoulder' ? baseMax : Math.max(baseMax, peakTop + 6),
+    };
+  }, [cols, effectiveFilmScale, visualHalfWaferUm, nominalHalfUm, focusView]);
+
+  const pxPerMm = plotW / Math.max(0.1, spanMm);
+  const pxPerVisUm = plotH / Math.max(1, zMaxVis - zMinVis);
 
   const upperBands = useMemo(
     () =>
@@ -431,9 +1567,11 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
         'upper',
         effectiveFilmScale,
         visualHalfWaferUm,
-        nominalHalfUm
+        nominalHalfUm,
+        pxPerMm,
+        pxPerVisUm
       ),
-    [cols, effectiveFilmScale, visualHalfWaferUm, nominalHalfUm]
+    [cols, effectiveFilmScale, visualHalfWaferUm, nominalHalfUm, pxPerMm, pxPerVisUm]
   );
 
   const frontBands = useMemo(
@@ -443,9 +1581,11 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
         'front',
         effectiveFilmScale,
         visualHalfWaferUm,
-        nominalHalfUm
+        nominalHalfUm,
+        pxPerMm,
+        pxPerVisUm
       ),
-    [cols, effectiveFilmScale, visualHalfWaferUm, nominalHalfUm]
+    [cols, effectiveFilmScale, visualHalfWaferUm, nominalHalfUm, pxPerMm, pxPerVisUm]
   );
 
   const backBands = useMemo(
@@ -455,10 +1595,47 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
         'back',
         effectiveFilmScale,
         visualHalfWaferUm,
-        nominalHalfUm
+        nominalHalfUm,
+        pxPerMm,
+        pxPerVisUm
       ),
-    [cols, effectiveFilmScale, visualHalfWaferUm, nominalHalfUm]
+    [cols, effectiveFilmScale, visualHalfWaferUm, nominalHalfUm, pxPerMm, pxPerVisUm]
   );
+
+  const mapZ = (zUm: number) => {
+    const t = (zUm - zMinVis) / Math.max(1, zMaxVis - zMinVis);
+    return PAD_T + plotH * (1 - t);
+  };
+
+  // Build base substrate bevel polygons (splitting cleanly at through-wafer dicing kerfs)
+  const substratePaths = useMemo(() => {
+    if (cols.length === 0) return [];
+    const paths: string[] = [];
+    let run: WaferEdgeColumn[] = [];
+    const flush = () => {
+      if (run.length >= 2) {
+        const topPts = run.map((c) => {
+          const r = nominalHalfUm > 0 ? c.subTopUm / nominalHalfUm : c.bevelNormZ;
+          return `${mapX(c.xMm).toFixed(1)},${mapZ(r * visualHalfWaferUm).toFixed(1)}`;
+        });
+        const botPts = [...run].reverse().map((c) => {
+          const r = nominalHalfUm > 0 ? c.subBotUm / nominalHalfUm : -c.bevelNormZ;
+          return `${mapX(c.xMm).toFixed(1)},${mapZ(r * visualHalfWaferUm).toFixed(1)}`;
+        });
+        paths.push(`M ${topPts.join(' L ')} L ${botPts.join(' L ')} Z`);
+      }
+      run = [];
+    };
+    for (const c of cols) {
+      if (c.isDicedThrough || c.subTopUm - c.subBotUm <= 0.02) {
+        flush();
+      } else {
+        run.push(c);
+      }
+    }
+    flush();
+    return paths;
+  }, [cols, nominalHalfUm, visualHalfWaferUm, spanMm, focusView, zMinVis, zMaxVis]);
 
   const bandToPath = (band: LayerBand) => {
     const topStr = band.pointsTop
@@ -484,34 +1661,267 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
     return ticks;
   }, [spanMm]);
 
-  // Active zoomed viewBox for magnifying bevel shoulder on phones or detailed inspection
-  const activeViewBox = useMemo(() => {
+  // Preset zoomed viewBox centered accurately on the selected radial region and vertical geometry bounds
+  const presetViewBox = useMemo(() => {
     if (svgZoom === 1) {
       return { x: 0, y: 0, w: SVG_W, h: SVG_H };
     }
     const vbW = SVG_W / svgZoom;
     const vbH = SVG_H / svgZoom;
     const maxVx = SVG_W - vbW;
+    const maxVy = SVG_H - vbH;
+    const shoulderTargetX = mapX(
+      Math.max(0.25, spanMm - simResult.config.bevelWidthMm - 0.55)
+    );
     const vx =
       svgRegion === 'bevel'
         ? maxVx
         : svgRegion === 'shoulder'
-        ? maxVx * 0.52
+        ? Math.max(0, Math.min(maxVx, shoulderTargetX - vbW / 2))
         : 0;
-    const vy =
-      focusView === 'top-shoulder'
-        ? 0
-        : focusView === 'bottom-shoulder'
-        ? SVG_H - vbH
-        : (SVG_H - vbH) / 2;
-    return { x: vx, y: vy, w: vbW, h: vbH };
-  }, [svgZoom, svgRegion, focusView]);
 
-  const updateProbeFromClientX = (clientX: number) => {
-    if (!svgRef.current || cols.length === 0) return;
-    const rect = svgRef.current.getBoundingClientRect();
+    // Frame vertical center around visible geometry within [vx, vx + vbW]
+    let minY = Infinity;
+    let maxY = -Infinity;
+    const considerXY = (xMm: number, zUm: number) => {
+      const px = mapX(xMm);
+      if (px < vx - 12 || px > vx + vbW + 12) return;
+      const py = mapZ(zUm);
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    };
+
+    for (const c of cols) {
+      if (focusView !== 'bottom-shoulder') {
+        considerXY(
+          c.xMm,
+          computeVisualSubTop(c, visualHalfWaferUm, nominalHalfUm)
+        );
+      }
+      if (focusView !== 'top-shoulder') {
+        considerXY(
+          c.xMm,
+          computeVisualSubBot(c, visualHalfWaferUm, nominalHalfUm)
+        );
+      }
+    }
+    if (focusView !== 'bottom-shoulder') {
+      for (const b of upperBands) {
+        for (const p of b.pointsTop) considerXY(p.x, p.zUm);
+      }
+      for (const b of frontBands) {
+        for (const p of b.pointsTop) considerXY(p.x, p.zUm);
+      }
+    }
+    if (focusView !== 'top-shoulder') {
+      for (const b of backBands) {
+        for (const p of b.pointsBot) considerXY(p.x, p.zUm);
+      }
+    }
+
+    const targetCenterY =
+      Number.isFinite(minY) && Number.isFinite(maxY)
+        ? 0.5 * (minY + maxY)
+        : SVG_H / 2;
+    const vy = Math.max(0, Math.min(maxVy, targetCenterY - vbH / 2));
+
+    return { x: vx, y: vy, w: vbW, h: vbH };
+  }, [
+    svgZoom,
+    svgRegion,
+    focusView,
+    spanMm,
+    simResult.config.bevelWidthMm,
+    cols,
+    upperBands,
+    frontBands,
+    backBands,
+    visualHalfWaferUm,
+    nominalHalfUm,
+    zMinVis,
+    zMaxVis,
+  ]);
+
+  const activeViewBox = manualViewBox ?? presetViewBox;
+  const activeManualZoomFactor = SVG_W / Math.max(1, activeViewBox.w);
+
+  // Deduplicated visible materials for the bottom legend bar
+  const legendMaterials = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Material[] = [];
+    const addMat = (matId: string) => {
+      if (!seen.has(matId)) {
+        seen.add(matId);
+        list.push(getMaterialById(flow.materials, matId));
+      }
+    };
+    if (substratePaths.length > 0) {
+      addMat(baseSubMat.id);
+    }
+    for (const b of upperBands) addMat(b.materialId);
+    for (const b of frontBands) addMat(b.materialId);
+    for (const b of backBands) addMat(b.materialId);
+    return list;
+  }, [
+    flow.materials,
+    substratePaths.length,
+    baseSubMat.id,
+    upperBands,
+    frontBands,
+    backBands,
+  ]);
+
+  const clientToSvg = useCallback((clientX: number, clientY: number) => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const ctm = svg.getScreenCTM();
+    if (ctm) {
+      const pt = svg.createSVGPoint();
+      pt.x = clientX;
+      pt.y = clientY;
+      const svgP = pt.matrixTransform(ctm.inverse());
+      return { x: svgP.x, y: svgP.y };
+    }
+    const rect = svg.getBoundingClientRect();
     const scaleX = activeViewBox.w / Math.max(1, rect.width);
-    const svgX = activeViewBox.x + (clientX - rect.left) * scaleX;
+    const scaleY = activeViewBox.h / Math.max(1, rect.height);
+    return {
+      x: activeViewBox.x + (clientX - rect.left) * scaleX,
+      y: activeViewBox.y + (clientY - rect.top) * scaleY,
+    };
+  }, [activeViewBox.x, activeViewBox.y, activeViewBox.w, activeViewBox.h]);
+
+  const clampViewBox = useCallback((x: number, y: number, w: number, h: number) => {
+    const clampedW = Math.max(SVG_W / 40, Math.min(SVG_W, w));
+    const clampedH = clampedW * (SVG_H / SVG_W);
+    return {
+      x: Math.max(0, Math.min(SVG_W - clampedW, x)),
+      y: Math.max(0, Math.min(SVG_H - clampedH, y)),
+      w: clampedW,
+      h: clampedH,
+    };
+  }, []);
+
+  const zoomAroundSvgPoint = useCallback(
+    (scaleMultiplier: number, pivotSvgX: number, pivotSvgY: number) => {
+      const nextW = activeViewBox.w / scaleMultiplier;
+      if (nextW >= SVG_W - 0.5) {
+        setManualViewBox(null);
+        setSvgZoom(1);
+        return;
+      }
+      const clampedW = Math.max(SVG_W / 40, Math.min(SVG_W, nextW));
+      const clampedH = clampedW * (SVG_H / SVG_W);
+      const relX = (pivotSvgX - activeViewBox.x) / Math.max(1e-6, activeViewBox.w);
+      const relY = (pivotSvgY - activeViewBox.y) / Math.max(1e-6, activeViewBox.h);
+      const nextX = pivotSvgX - relX * clampedW;
+      const nextY = pivotSvgY - relY * clampedH;
+      setManualViewBox(clampViewBox(nextX, nextY, clampedW, clampedH));
+    },
+    [activeViewBox, clampViewBox]
+  );
+
+  const commitManualRegionZoom = useCallback(
+    (
+      sel: { startX: number; startY: number; endX: number; endY: number },
+      isZoomOut = false
+    ) => {
+      const selLeft = Math.min(sel.startX, sel.endX);
+      const selRight = Math.max(sel.startX, sel.endX);
+      const selTop = Math.min(sel.startY, sel.endY);
+      const selBottom = Math.max(sel.startY, sel.endY);
+      const selW = selRight - selLeft;
+      const selH = selBottom - selTop;
+
+      const clickThresholdW = activeViewBox.w * 0.015;
+      const clickThresholdH = activeViewBox.h * 0.015;
+      if (selW < clickThresholdW && selH < clickThresholdH) {
+        zoomAroundSvgPoint(isZoomOut ? 0.5 : 2.0, sel.startX, sel.startY);
+        return;
+      }
+
+      const centerX = 0.5 * (selLeft + selRight);
+      const centerY = 0.5 * (selTop + selBottom);
+      const regionScale = Math.min(
+        (activeViewBox.w * 0.94) / Math.max(1e-3, selW),
+        (activeViewBox.h * 0.94) / Math.max(1e-3, selH)
+      );
+
+      if (isZoomOut) {
+        const outMult = 1 / Math.max(1.25, Math.min(8.0, regionScale));
+        zoomAroundSvgPoint(outMult, centerX, centerY);
+        return;
+      }
+
+      const nextW = Math.max(SVG_W / 40, Math.min(SVG_W, activeViewBox.w / regionScale));
+      const nextH = nextW * (SVG_H / SVG_W);
+      setManualViewBox(clampViewBox(centerX - nextW / 2, centerY - nextH / 2, nextW, nextH));
+    },
+    [activeViewBox, clampViewBox, zoomAroundSvgPoint]
+  );
+
+  // Complete magnifying glass marquee drag even if pointer leaves SVG bounds
+  useEffect(() => {
+    if (!zoomSelection) return;
+    const handleWindowPointerMove = (e: PointerEvent) => {
+      setCtrlKeyDown(e.ctrlKey);
+      const svgP = clientToSvg(e.clientX, e.clientY);
+      if (!svgP) return;
+      setZoomSelection((prev) =>
+        prev
+          ? {
+              ...prev,
+              endX: Math.max(
+                activeViewBox.x,
+                Math.min(activeViewBox.x + activeViewBox.w, svgP.x)
+              ),
+              endY: Math.max(
+                activeViewBox.y,
+                Math.min(activeViewBox.y + activeViewBox.h, svgP.y)
+              ),
+            }
+          : null
+      );
+    };
+    const handleWindowPointerUp = (e: PointerEvent) => {
+      const isCancel = e.type === 'pointercancel';
+      const isZoomOut = e.ctrlKey || ctrlKeyDown;
+      setZoomSelection((prev) => {
+        if (prev && !isCancel) {
+          commitManualRegionZoom(prev, isZoomOut);
+        }
+        return null;
+      });
+    };
+    window.addEventListener('pointermove', handleWindowPointerMove);
+    window.addEventListener('pointerup', handleWindowPointerUp);
+    window.addEventListener('pointercancel', handleWindowPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handleWindowPointerMove);
+      window.removeEventListener('pointerup', handleWindowPointerUp);
+      window.removeEventListener('pointercancel', handleWindowPointerUp);
+    };
+  }, [
+    zoomSelection !== null,
+    clientToSvg,
+    commitManualRegionZoom,
+    activeViewBox.x,
+    activeViewBox.y,
+    activeViewBox.w,
+    activeViewBox.h,
+    ctrlKeyDown,
+  ]);
+
+  const updateProbeFromClientX = (clientX: number, clientY?: number) => {
+    if (!svgRef.current || cols.length === 0) return;
+    const svgP = clientToSvg(clientX, clientY ?? 0);
+    const svgX = svgP
+      ? svgP.x
+      : (() => {
+          const rect = svgRef.current!.getBoundingClientRect();
+          const scaleX = activeViewBox.w / Math.max(1, rect.width);
+          return activeViewBox.x + (clientX - rect.left) * scaleX;
+        })();
     const xMm = ((svgX - PAD_L) / plotW) * spanMm;
     if (xMm < -0.2 || xMm > spanMm + 0.2) {
       return;
@@ -522,18 +1932,35 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
   };
 
   const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (regionZoomMode) {
+      setCtrlKeyDown(e.ctrlKey);
+      const svgP = clientToSvg(e.clientX, e.clientY);
+      if (svgP) {
+        setZoomSelection({
+          startX: svgP.x,
+          startY: svgP.y,
+          endX: svgP.x,
+          endY: svgP.y,
+        });
+      }
+      return;
+    }
     pointerScrubbingRef.current = true;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
       // ignore if unsupported
     }
-    updateProbeFromClientX(e.clientX);
+    updateProbeFromClientX(e.clientX, e.clientY);
   };
 
   const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (regionZoomMode) {
+      setCtrlKeyDown(e.ctrlKey);
+      return;
+    }
     if (e.pointerType === 'mouse' || pointerScrubbingRef.current) {
-      updateProbeFromClientX(e.clientX);
+      updateProbeFromClientX(e.clientX, e.clientY);
     }
   };
 
@@ -1707,7 +3134,10 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                 <div className="flex items-center bg-slate-900 border border-slate-800 rounded-md p-0.5">
                   <button
                     type="button"
-                    onClick={() => setFocusView('full-bevel')}
+                    onClick={() => {
+                      setFocusView('full-bevel');
+                      setManualViewBox(null);
+                    }}
                     className={`min-h-[30px] sm:min-h-0 px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                       focusView === 'full-bevel'
                         ? 'bg-cyan-600 text-white'
@@ -1720,7 +3150,10 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setFocusView('top-shoulder')}
+                    onClick={() => {
+                      setFocusView('top-shoulder');
+                      setManualViewBox(null);
+                    }}
                     className={`min-h-[30px] sm:min-h-0 px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                       focusView === 'top-shoulder'
                         ? 'bg-cyan-600 text-white'
@@ -1733,7 +3166,10 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setFocusView('bottom-shoulder')}
+                    onClick={() => {
+                      setFocusView('bottom-shoulder');
+                      setManualViewBox(null);
+                    }}
                     className={`min-h-[30px] sm:min-h-0 px-2 py-0.5 rounded text-[10.5px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                       focusView === 'bottom-shoulder'
                         ? 'bg-cyan-600 text-white'
@@ -1765,16 +3201,19 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                   ))}
                 </div>
 
-                {/* Radial Zoom Framing (ideal for mobile screens) */}
+                {/* Radial Zoom Framing + Magnifying Glass Manual Zoom */}
                 <div className="flex items-center gap-0.5 bg-slate-900 border border-slate-800 rounded-md px-1.5 py-0.5">
                   <span className="text-[10px] text-slate-400">Zoom:</span>
                   {([1, 2, 3] as const).map((z) => (
                     <button
                       key={z}
                       type="button"
-                      onClick={() => setSvgZoom(z)}
+                      onClick={() => {
+                        setManualViewBox(null);
+                        setSvgZoom(z);
+                      }}
                       className={`px-1.5 py-0.5 rounded font-mono text-[10px] transition-colors ${
-                        svgZoom === z
+                        !manualViewBox && svgZoom === z
                           ? 'bg-slate-700 text-sky-300'
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
@@ -1782,14 +3221,15 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                       {z}×
                     </button>
                   ))}
-                  {svgZoom > 1 && (
+                  {!manualViewBox && svgZoom > 1 && (
                     <select
                       value={svgRegion}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        setManualViewBox(null);
                         setSvgRegion(
                           e.target.value as 'bevel' | 'shoulder' | 'field'
-                        )
-                      }
+                        );
+                      }}
                       aria-label="Zoom focus zone"
                       className="ml-0.5 bg-slate-950 border border-slate-700 rounded px-1 py-0.5 text-[10px] font-mono text-slate-200 focus:outline-none"
                     >
@@ -1798,10 +3238,33 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                       <option value="field">Die Field</option>
                     </select>
                   )}
+                  {manualViewBox && (
+                    <span className="ml-0.5 px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-500/40 text-sky-300 font-mono text-[10px] tabular-nums">
+                      {activeManualZoomFactor.toFixed(1)}×
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !regionZoomMode;
+                      setRegionZoomMode(next);
+                      setZoomSelection(null);
+                    }}
+                    aria-pressed={regionZoomMode}
+                    className={`ml-0.5 p-1 rounded transition-colors ${
+                      regionZoomMode
+                        ? 'bg-sky-500 text-white'
+                        : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800'
+                    }`}
+                    title="Magnifying Glass: Drag region or click to zoom (hold Ctrl to zoom out)"
+                    aria-label="Toggle Magnifying Glass Zoom"
+                  >
+                    <Search className="w-3 h-3" />
+                  </button>
                 </div>
               </div>
 
-              <div className="flex items-center gap-3 text-[10.5px]">
+              <div className="flex items-center gap-2.5 sm:gap-3 text-[10.5px] flex-wrap">
                 <label className="flex items-center gap-1 cursor-pointer text-slate-300">
                   <input
                     type="checkbox"
@@ -1822,6 +3285,21 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                   <Shield className="w-3 h-3 text-amber-400" />
                   <span>Edge Ring / Shield</span>
                 </label>
+                <button
+                  type="button"
+                  onClick={() => setShowLegend((v) => !v)}
+                  aria-pressed={showLegend}
+                  className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10.5px] transition-colors ${
+                    showLegend
+                      ? 'bg-sky-600/20 border-sky-500/40 text-sky-300'
+                      : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                  }`}
+                  title={showLegend ? 'Hide Material Legend' : 'Show Material Legend'}
+                  aria-label="Toggle Material Legend"
+                >
+                  <Layers className="w-3 h-3" />
+                  <span>Legend</span>
+                </button>
               </div>
             </div>
 
@@ -1835,7 +3313,13 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
               <svg
                 ref={svgRef}
                 viewBox={`${activeViewBox.x} ${activeViewBox.y} ${activeViewBox.w} ${activeViewBox.h}`}
-                className="w-full h-full max-h-full select-none cursor-crosshair touch-none"
+                className={`w-full h-full max-h-full select-none touch-none ${
+                  regionZoomMode
+                    ? ctrlKeyDown
+                      ? 'cursor-zoom-out'
+                      : 'cursor-zoom-in'
+                    : 'cursor-crosshair'
+                }`}
                 style={{ touchAction: 'none' }}
                 onPointerDown={handleSvgPointerDown}
                 onPointerMove={handleSvgPointerMove}
@@ -2101,17 +3585,20 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
 
                 {/* Clipped Wafer Geometry, Films & Defect Callouts inside Blueprint Viewport */}
                 <g clipPath="url(#wafer-edge-plot-clip)">
-                  {/* Base Wafer Substrate + Bevel */}
-                  <path
-                    d={substratePath}
-                    fill={
-                      renderMode === 'hatch'
-                        ? `url(#edge_mat-fill-${baseSubMat.id})`
-                        : baseSubMat.color
-                    }
-                    stroke={showOutlines ? baseSubMat.strokeColor || '#475569' : 'none'}
-                    strokeWidth={showOutlines ? '1.4' : '0'}
-                  />
+                  {/* Base Wafer Substrate + Bevel (split at through-dicing kerfs) */}
+                  {substratePaths.map((p, sIdx) => (
+                    <path
+                      key={`sub_seg_${sIdx}`}
+                      d={p}
+                      fill={
+                        renderMode === 'hatch'
+                          ? `url(#edge_mat-fill-${baseSubMat.id})`
+                          : baseSubMat.color
+                      }
+                      stroke={showOutlines ? baseSubMat.strokeColor || '#475569' : 'none'}
+                      strokeWidth={showOutlines ? '1.4' : '0'}
+                    />
+                  ))}
 
                   {/* Wafer Mid-Thickness Break Indicator (when full bevel compressed) */}
                   {focusView === 'full-bevel' && (
@@ -2290,16 +3777,25 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                           c.distFromEdgeMm <= 1.25
                       );
                       if (!beadCol) return null;
-                      const r =
+                      const waferCompressScale =
                         nominalHalfUm > 0
-                          ? beadCol.subTopUm / nominalHalfUm
-                          : beadCol.bevelNormZ;
-                      const topFilmUm =
-                        r * visualHalfWaferUm +
-                        ((beadCol.upperSubstrateLayers.reduce((a, l) => a + l.thicknessNm, 0) +
-                          beadCol.frontLayers.reduce((a, l) => a + l.thicknessNm, 0)) /
-                          1000) *
-                          effectiveFilmScale;
+                          ? visualHalfWaferUm / nominalHalfUm
+                          : effectiveFilmScale;
+                      let topFilmUm = computeVisualSubTop(
+                        beadCol,
+                        visualHalfWaferUm,
+                        nominalHalfUm
+                      );
+                      for (const l of beadCol.upperSubstrateLayers) {
+                        topFilmUm +=
+                          computeSegAirGapVisDz(l, effectiveFilmScale, waferCompressScale) +
+                          computeSegThicknessVisDz(l, effectiveFilmScale, waferCompressScale);
+                      }
+                      for (const l of beadCol.frontLayers) {
+                        topFilmUm +=
+                          computeSegAirGapVisDz(l, effectiveFilmScale, waferCompressScale) +
+                          computeSegThicknessVisDz(l, effectiveFilmScale, waferCompressScale);
+                      }
                       const bx = mapX(beadCol.xMm);
                       const by = mapZ(topFilmUm);
                       return (
@@ -2362,7 +3858,166 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                       : 'Full Bevel'}
                   </text>
                 </g>
+
+                {/* Magnifying Glass Region Selection Marquee */}
+                {zoomSelection && (() => {
+                  const x = Math.min(zoomSelection.startX, zoomSelection.endX);
+                  const y = Math.min(zoomSelection.startY, zoomSelection.endY);
+                  const w = Math.abs(zoomSelection.endX - zoomSelection.startX);
+                  const h = Math.abs(zoomSelection.endY - zoomSelection.startY);
+                  const invScale = activeViewBox.w / SVG_W;
+                  const dxMm = (w / Math.max(1, plotW)) * spanMm;
+                  const strokeCol = ctrlKeyDown ? '#f59e0b' : '#38bdf8';
+                  const fillCol = ctrlKeyDown
+                    ? 'rgba(245, 158, 11, 0.14)'
+                    : 'rgba(56, 189, 248, 0.14)';
+                  const textCol = ctrlKeyDown ? '#fde68a' : '#7dd3fc';
+                  return (
+                    <g pointerEvents="none">
+                      <rect
+                        x={x}
+                        y={y}
+                        width={w}
+                        height={h}
+                        fill={fillCol}
+                        stroke={strokeCol}
+                        strokeWidth={1.5 * invScale}
+                        strokeDasharray={`${5 * invScale} ${3 * invScale}`}
+                        rx={2 * invScale}
+                      />
+                      {(w > 18 * invScale || h > 18 * invScale) && (
+                        <g
+                          transform={`translate(${x}, ${Math.max(
+                            activeViewBox.y + 18 * invScale,
+                            y - 4 * invScale
+                          )}) scale(${invScale})`}
+                        >
+                          <rect
+                            x="0"
+                            y="-14"
+                            width="112"
+                            height="16"
+                            rx="3"
+                            fill="#0f172a"
+                            fillOpacity="0.92"
+                            stroke={strokeCol}
+                            strokeWidth="0.8"
+                          />
+                          <text
+                            x="6"
+                            y="-3"
+                            fill={textCol}
+                            fontSize="9.5"
+                            fontFamily="JetBrains Mono, monospace"
+                            fontWeight="600"
+                          >
+                            {ctrlKeyDown
+                              ? `Out · Δr ${dxMm.toFixed(2)} mm`
+                              : `Zoom · Δr ${dxMm.toFixed(2)} mm`}
+                          </text>
+                        </g>
+                      )}
+                    </g>
+                  );
+                })()}
               </svg>
+
+              {/* Active Magnifying Glass Mode Banner */}
+              {regionZoomMode && (
+                <div
+                  className={`absolute top-2.5 left-2.5 z-20 flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-900/92 border text-[11px] font-medium shadow-lg backdrop-blur-md transition-colors ${
+                    ctrlKeyDown
+                      ? 'border-amber-500/60 text-amber-300'
+                      : 'border-sky-500/60 text-sky-300'
+                  }`}
+                >
+                  <Search
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      ctrlKeyDown ? 'text-amber-400' : 'text-sky-400'
+                    }`}
+                  />
+                  <span>
+                    {ctrlKeyDown
+                      ? 'Ctrl held: Drag or click to zoom out'
+                      : 'Drag region to zoom · Click to zoom 2× · Hold Ctrl to zoom out'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRegionZoomMode(false);
+                      setZoomSelection(null);
+                    }}
+                    className="ml-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 text-[10px]"
+                  >
+                    Done
+                  </button>
+                </div>
+              )}
+
+              {/* Bottom-Right Manual Zoom Toolbar */}
+              <div className="absolute bottom-2.5 right-2.5 z-20 flex items-center gap-1 bg-slate-900/90 border border-slate-700/90 rounded-xl p-1 shadow-xl backdrop-blur-md">
+                <button
+                  type="button"
+                  onClick={() =>
+                    zoomAroundSvgPoint(
+                      1 / 1.35,
+                      activeViewBox.x + activeViewBox.w / 2,
+                      activeViewBox.y + activeViewBox.h / 2
+                    )
+                  }
+                  disabled={!manualViewBox && svgZoom === 1}
+                  className="p-1.5 rounded-lg text-slate-300 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
+                  title="Zoom Out"
+                  aria-label="Zoom Out"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !regionZoomMode;
+                    setRegionZoomMode(next);
+                    setZoomSelection(null);
+                  }}
+                  aria-pressed={regionZoomMode}
+                  className={`p-1.5 rounded-lg transition-colors ${
+                    regionZoomMode
+                      ? 'bg-sky-500 text-white shadow-sm'
+                      : 'text-slate-300 hover:text-slate-50 hover:bg-slate-800'
+                  }`}
+                  title="Magnifying Glass: Drag or click to zoom in (hold Ctrl to zoom out)"
+                  aria-label="Magnifying Glass Manual Zoom"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManualViewBox(null);
+                    setSvgZoom(1);
+                  }}
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-medium text-[11px] shadow-sm transition-all active:scale-95"
+                  title="Reset / Fit Bevel to Viewport"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  <span>Fit</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    zoomAroundSvgPoint(
+                      1.35,
+                      activeViewBox.x + activeViewBox.w / 2,
+                      activeViewBox.y + activeViewBox.h / 2
+                    )
+                  }
+                  className="p-1.5 rounded-lg text-slate-300 hover:text-slate-50 hover:bg-slate-800 transition-colors"
+                  title="Zoom In"
+                  aria-label="Zoom In"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+              </div>
 
               {/* Floating Hover / Touch-Scrub Telemetry Box */}
               {hoveredCol && (
@@ -2389,8 +4044,12 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                     </div>
                   </div>
                   <div className="space-y-0.5 text-slate-300 tabular-nums">
-                    {hoveredCol.frontLayers.length === 0 &&
-                    hoveredCol.upperSubstrateLayers.length === 0 ? (
+                    {hoveredCol.isDicedThrough ? (
+                      <div className="text-amber-300 font-semibold">
+                        Through-Cut Kerf (Singulated)
+                      </div>
+                    ) : hoveredCol.frontLayers.length === 0 &&
+                      hoveredCol.upperSubstrateLayers.length === 0 ? (
                       <div className="text-slate-400">
                         Bare {baseSubMat.formula}
                         {hoveredCol.subEtchedTopNm > 1
@@ -2407,21 +4066,32 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                         .map((seg, i) => {
                           const m = getMaterialById(flow.materials, seg.materialId);
                           return (
-                            <div
-                              key={i}
-                              className="flex items-center justify-between gap-2"
-                            >
-                              <span className="truncate text-slate-300">
-                                {m.formula}
-                                {seg.isEdgeBead ? ' (Bead)' : ''}
-                              </span>
-                              <span className="text-cyan-300 shrink-0">
-                                {formatThickness(
-                                  Math.round(seg.thicknessNm),
-                                  thicknessUnit
-                                )}
-                              </span>
-                            </div>
+                            <React.Fragment key={i}>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="truncate text-slate-300">
+                                  {m.formula}
+                                  {seg.isEdgeBead ? ' (Bead)' : ''}
+                                  {seg.isMacroWaferCore ? ' (Wafer)' : ''}
+                                </span>
+                                <span className="text-cyan-300 shrink-0">
+                                  {formatThickness(
+                                    Math.round(seg.thicknessNm),
+                                    thicknessUnit
+                                  )}
+                                </span>
+                              </div>
+                              {(seg.airGapBelowNm || 0) > 15 && (
+                                <div className="flex items-center justify-between gap-2 text-[9.5px] text-amber-300">
+                                  <span>Air Cavity Below</span>
+                                  <span>
+                                    {formatThickness(
+                                      Math.round(seg.airGapBelowNm || 0),
+                                      thicknessUnit
+                                    )}
+                                  </span>
+                                </div>
+                              )}
+                            </React.Fragment>
                           );
                         })
                     )}
@@ -2487,6 +4157,131 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Bottom Material Legend Bar */}
+            {showLegend && (
+              <div className="shrink-0 border-t border-slate-800 bg-slate-900/90 px-3 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1 shrink-0">
+                    <Layers className="w-3 h-3 text-sky-400" />
+                    <span>Materials:</span>
+                  </span>
+                  {legendMaterials.length === 0 ? (
+                    <span className="text-slate-500 italic">No layers visible</span>
+                  ) : (
+                    legendMaterials.map((mat) => (
+                      <div
+                        key={mat.id}
+                        className="inline-flex items-center gap-1.5 text-slate-200"
+                        title={`${mat.name}${mat.formula ? ` (${mat.formula})` : ''} · ${mat.category}`}
+                      >
+                        <svg
+                          width="13"
+                          height="13"
+                          viewBox="0 0 12 12"
+                          className="rounded-[3px] shrink-0 border"
+                          style={{ borderColor: mat.strokeColor || '#475569' }}
+                        >
+                          <rect width="12" height="12" fill={mat.color} />
+                          {renderMode === 'hatch' && mat.pattern === 'diagonal-right' && (
+                            <line
+                              x1="0"
+                              y1="0"
+                              x2="12"
+                              y2="12"
+                              stroke="#000"
+                              strokeWidth="1.3"
+                              strokeOpacity="0.28"
+                            />
+                          )}
+                          {renderMode === 'hatch' && mat.pattern === 'diagonal-left' && (
+                            <line
+                              x1="12"
+                              y1="0"
+                              x2="0"
+                              y2="12"
+                              stroke="#000"
+                              strokeWidth="1.3"
+                              strokeOpacity="0.28"
+                            />
+                          )}
+                          {renderMode === 'hatch' && mat.pattern === 'crosshatch' && (
+                            <path
+                              d="M 0 0 L 12 12 M 12 0 L 0 12"
+                              stroke="#000"
+                              strokeWidth="1.1"
+                              strokeOpacity="0.28"
+                            />
+                          )}
+                          {renderMode === 'hatch' && mat.pattern === 'dots' && (
+                            <circle
+                              cx="6"
+                              cy="6"
+                              r="1.6"
+                              fill="#000"
+                              fillOpacity="0.32"
+                            />
+                          )}
+                          {renderMode === 'hatch' && mat.pattern === 'horizontal' && (
+                            <line
+                              x1="0"
+                              y1="6"
+                              x2="12"
+                              y2="6"
+                              stroke="#000"
+                              strokeWidth="1.2"
+                              strokeOpacity="0.28"
+                            />
+                          )}
+                          {renderMode === 'hatch' && mat.pattern === 'vertical' && (
+                            <line
+                              x1="6"
+                              y1="0"
+                              x2="6"
+                              y2="12"
+                              stroke="#000"
+                              strokeWidth="1.2"
+                              strokeOpacity="0.28"
+                            />
+                          )}
+                          {renderMode === 'hatch' && mat.pattern === 'stipple' && (
+                            <>
+                              <circle
+                                cx="3"
+                                cy="3"
+                                r="1.1"
+                                fill="#000"
+                                fillOpacity="0.32"
+                              />
+                              <circle
+                                cx="9"
+                                cy="9"
+                                r="1.1"
+                                fill="#000"
+                                fillOpacity="0.32"
+                              />
+                            </>
+                          )}
+                        </svg>
+                        <span className="font-medium text-slate-200 whitespace-nowrap">
+                          {mat.name}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowLegend(false)}
+                  className="p-1 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors shrink-0"
+                  title="Hide Material Legend"
+                  aria-label="Hide Material Legend"
+                >
+                  <EyeOff className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
             {/* Mobile Step Scrubber Bar (< lg) */}
             <div className="lg:hidden shrink-0 px-2.5 py-1.5 border-t border-slate-800 bg-slate-950/95 flex items-center justify-between gap-2">

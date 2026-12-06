@@ -107,6 +107,8 @@ interface ProcessFlowSidebarProps {
   customZConfig?: CustomZZonesConfig;
   sharedYBounds?: { minY: number; maxY: number };
   lockSharedYScale?: boolean;
+  renderMode?: 'hatch' | 'solid';
+  showOutlines?: boolean;
   isPlaying: boolean;
   playSpeed: number;
   onChangePlaySpeed: (speed: number) => void;
@@ -141,6 +143,8 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
   customZConfig,
   sharedYBounds,
   lockSharedYScale = false,
+  renderMode = 'hatch',
+  showOutlines = true,
   isPlaying,
   playSpeed,
   onChangePlaySpeed,
@@ -396,12 +400,15 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
             ? subdividePolygonAtBreakpoints(poly.points, zTransform.breakpoints)
             : poly.points;
         if (pts.length < 3) return null;
+        const mat = getMaterialById(flow.materials, poly.materialId);
         const pointsStr = pts
           .map((p) => `${toSvgX(p.x).toFixed(1)},${toSvgY(p.y).toFixed(1)}`)
           .join(' ');
         return {
           key: `${poly.materialId}-${poly.stepId || 'sub'}-${idx}`,
           materialId: poly.materialId,
+          color: mat.color,
+          strokeColor: mat.strokeColor || '#1e293b',
           pointsStr,
         };
       })
@@ -3384,10 +3391,13 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                     <polygon
                       key={poly.key}
                       points={poly.pointsStr}
-                      fill={`url(#timeline-thumb-mat-fill-${poly.materialId})`}
-                      stroke="#0f172a"
-                      strokeOpacity={0.75}
-                      strokeWidth={0.65}
+                      fill={
+                        renderMode === 'hatch'
+                          ? `url(#timeline-thumb-mat-fill-${poly.materialId})`
+                          : poly.color
+                      }
+                      stroke={showOutlines ? poly.strokeColor : 'none'}
+                      strokeWidth={showOutlines ? 0.85 : 0}
                       strokeLinejoin="round"
                     />
                   ))}

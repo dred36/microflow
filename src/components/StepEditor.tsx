@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ProcessStep,
@@ -139,6 +139,8 @@ interface StepEditorProps {
   isMaskTrackOpen?: boolean;
   onToggleMaskTrack?: () => void;
   onOpenEdgeSimulator?: () => void;
+  renderMode?: 'hatch' | 'solid';
+  showOutlines?: boolean;
   onOpenHelp?: () => void;
 }
 
@@ -160,6 +162,18 @@ const RegionUmInput: React.FC<RegionUmInputProps> = ({
   const formatted = (valueNm / 1000).toFixed(2);
   const [isFocused, setIsFocused] = useState(false);
   const [draft, setDraft] = useState(formatted);
+  const debounceRef = useRef<number | null>(null);
+  const latestCommitRef = useRef(onCommitNm);
+  latestCommitRef.current = onCommitNm;
+
+  const cancelDebounce = useCallback(() => {
+    if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => cancelDebounce(), [cancelDebounce]);
 
   useEffect(() => {
     if (!isFocused) {
@@ -186,10 +200,15 @@ const RegionUmInput: React.FC<RegionUmInputProps> = ({
         const parsed = parseFloat(raw);
         if (Number.isFinite(parsed)) {
           const clamped = Math.max(minNm, Math.min(maxNm, Math.round(parsed * 1000)));
-          onCommitNm(clamped);
+          cancelDebounce();
+          debounceRef.current = window.setTimeout(() => {
+            debounceRef.current = null;
+            latestCommitRef.current(clamped);
+          }, 140);
         }
       }}
       onBlur={() => {
+        cancelDebounce();
         const parsed = parseFloat(draft);
         if (Number.isFinite(parsed)) {
           onCommitNm(Math.max(minNm, Math.min(maxNm, Math.round(parsed * 1000))));
@@ -200,6 +219,7 @@ const RegionUmInput: React.FC<RegionUmInputProps> = ({
         if (e.key === 'Enter') {
           (e.target as HTMLInputElement).blur();
         } else if (e.key === 'Escape') {
+          cancelDebounce();
           setDraft(formatted);
           setIsFocused(false);
           (e.target as HTMLInputElement).blur();
@@ -210,9 +230,102 @@ const RegionUmInput: React.FC<RegionUmInputProps> = ({
   );
 };
 
+interface DebouncedEtchTimeInputProps {
+  valueSec: number;
+  onCommitSec: (sec: number) => void;
+}
+
+const DebouncedEtchTimeInput: React.FC<DebouncedEtchTimeInputProps> = ({
+  valueSec,
+  onCommitSec,
+}) => {
+  const [isFocused, setIsFocused] = useState(false);
+  const [draft, setDraft] = useState(String(valueSec));
+  const debounceRef = useRef<number | null>(null);
+  const pendingRef = useRef<number | null>(null);
+  const latestCommitRef = useRef(onCommitSec);
+  latestCommitRef.current = onCommitSec;
+
+  const cancelDebounce = useCallback(() => {
+    if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    pendingRef.current = null;
+  }, []);
+
+  useEffect(() => () => cancelDebounce(), [cancelDebounce]);
+
+  useEffect(() => {
+    if (!isFocused) {
+      setDraft(String(valueSec));
+    }
+  }, [valueSec, isFocused]);
+
+  return (
+    <input
+      type="number"
+      min={1}
+      step={5}
+      value={isFocused ? draft : String(valueSec)}
+      onFocus={(e) => {
+        setIsFocused(true);
+        setDraft(String(valueSec));
+        e.target.select();
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const parsed = parseFloat(raw);
+        if (Number.isFinite(parsed)) {
+          const sec = Math.max(1, parsed);
+          pendingRef.current = sec;
+          if (debounceRef.current !== null) {
+            window.clearTimeout(debounceRef.current);
+          }
+          debounceRef.current = window.setTimeout(() => {
+            debounceRef.current = null;
+            const pending = pendingRef.current;
+            if (pending !== null) {
+              pendingRef.current = null;
+              latestCommitRef.current(pending);
+            }
+          }, 140);
+        }
+      }}
+      onBlur={() => {
+        const hadPending = pendingRef.current !== null;
+        cancelDebounce();
+        setIsFocused(false);
+        const parsed = parseFloat(draft);
+        if (Number.isFinite(parsed)) {
+          const sec = Math.max(1, parsed);
+          if (hadPending || sec !== valueSec) {
+            onCommitSec(sec);
+          }
+          setDraft(String(sec));
+        } else {
+          setDraft(String(valueSec));
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          (e.target as HTMLInputElement).blur();
+        } else if (e.key === 'Escape') {
+          cancelDebounce();
+          setDraft(String(valueSec));
+          setIsFocused(false);
+          (e.target as HTMLInputElement).blur();
+        }
+      }}
+      className="w-full px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-100 font-mono text-[11px] tabular-nums focus:outline-none focus:border-amber-500"
+    />
+  );
+};
+
 export const StepEditor: React.FC<StepEditorProps> = ({
   flow,
-  step,
+  step: propStep,
   waferWidth,
   materials,
   etchRecipes,
@@ -236,8 +349,48 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   isMaskTrackOpen = false,
   onToggleMaskTrack,
   onOpenEdgeSimulator,
+  renderMode = 'hatch',
+  showOutlines = true,
   onOpenHelp,
 }) => {
+  const [optimisticStep, setOptimisticStep] = useState<ProcessStep | null>(null);
+  const step =
+    optimisticStep && optimisticStep.id === propStep.id ? optimisticStep : propStep;
+
+  const latestStepRef = useRef(step);
+  latestStepRef.current = step;
+  const onUpdateStepRef = useRef(onUpdateStep);
+  onUpdateStepRef.current = onUpdateStep;
+  const throttleTimerRef = useRef<number | null>(null);
+  const pendingStepRef = useRef<ProcessStep | null>(null);
+  const lastCommitTsRef = useRef<number>(0);
+
+  const flushContinuousUpdate = useCallback(() => {
+    if (throttleTimerRef.current !== null) {
+      window.clearTimeout(throttleTimerRef.current);
+      throttleTimerRef.current = null;
+    }
+    const pending = pendingStepRef.current;
+    if (pending) {
+      pendingStepRef.current = null;
+      lastCommitTsRef.current = performance.now();
+      onUpdateStepRef.current(pending);
+    }
+  }, []);
+
+  useEffect(() => () => flushContinuousUpdate(), [flushContinuousUpdate]);
+
+  const prevPropStepIdRef = useRef(propStep.id);
+  useEffect(() => {
+    if (prevPropStepIdRef.current !== propStep.id) {
+      prevPropStepIdRef.current = propStep.id;
+      flushContinuousUpdate();
+      setOptimisticStep(null);
+    } else if (throttleTimerRef.current === null && pendingStepRef.current === null) {
+      setOptimisticStep(null);
+    }
+  }, [propStep, flushContinuousUpdate]);
+
   const [activeTab, setActiveTab] = useState<'process' | 'equipment' | 'notes'>('process');
   const [isAddingBlockInline, setIsAddingBlockInline] = useState<boolean>(false);
   const [inlineBlockName, setInlineBlockName] = useState<string>('');
@@ -259,12 +412,12 @@ export const StepEditor: React.FC<StepEditorProps> = ({
 
   useEffect(() => {
     setIsEditingMaskName(false);
-    setEditingMaskName(step.lithography?.maskName || '');
+    setEditingMaskName(propStep.lithography?.maskName || '');
     setBondingImportError(null);
     setPendingBondImport(null);
     setEditingVariantId(null);
     setEditingVariantName('');
-  }, [step.id, step.lithography?.maskName]);
+  }, [propStep.id, propStep.lithography?.maskName]);
 
   useEffect(() => {
     if (!pendingBondImport) return;
@@ -372,7 +525,41 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   }, [pendingBondImport, flow, step, waferWidth, materials]);
 
   const handleUpdate = (patch: Partial<ProcessStep>) => {
-    onUpdateStep({ ...step, ...patch });
+    if (throttleTimerRef.current !== null) {
+      window.clearTimeout(throttleTimerRef.current);
+      throttleTimerRef.current = null;
+    }
+    pendingStepRef.current = null;
+    const nextStep: ProcessStep = { ...latestStepRef.current, ...patch };
+    latestStepRef.current = nextStep;
+    setOptimisticStep(null);
+    onUpdateStep(nextStep);
+  };
+
+  const handleContinuousUpdate = (patch: Partial<ProcessStep>) => {
+    const nextStep: ProcessStep = { ...latestStepRef.current, ...patch };
+    latestStepRef.current = nextStep;
+    setOptimisticStep(nextStep);
+    pendingStepRef.current = nextStep;
+
+    const THROTTLE_MS = 75;
+    const elapsed = performance.now() - lastCommitTsRef.current;
+    if (throttleTimerRef.current === null && elapsed >= THROTTLE_MS) {
+      pendingStepRef.current = null;
+      lastCommitTsRef.current = performance.now();
+      onUpdateStepRef.current(nextStep);
+    } else if (throttleTimerRef.current === null) {
+      const waitMs = Math.max(16, THROTTLE_MS - elapsed);
+      throttleTimerRef.current = window.setTimeout(() => {
+        throttleTimerRef.current = null;
+        const pending = pendingStepRef.current;
+        if (pending) {
+          pendingStepRef.current = null;
+          lastCommitTsRef.current = performance.now();
+          onUpdateStepRef.current(pending);
+        }
+      }, waitMs);
+    }
   };
 
   const commitImportedFlow = (
@@ -1415,7 +1602,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                       step="5"
                       value={step.deposition?.planarization ?? 100}
                       onChange={(e) =>
-                        handleUpdate({
+                        handleContinuousUpdate({
                           deposition: {
                             ...(step.deposition || {
                               method: 'Spin Coat',
@@ -1426,6 +1613,8 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           },
                         })
                       }
+                      onPointerUp={flushContinuousUpdate}
+                      onBlur={flushContinuousUpdate}
                       className="w-full accent-sky-500"
                     />
                     <div className="flex items-center justify-between gap-1">
@@ -1493,7 +1682,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                       step="5"
                       value={step.deposition?.laminationSag ?? 0}
                       onChange={(e) =>
-                        handleUpdate({
+                        handleContinuousUpdate({
                           deposition: {
                             ...(step.deposition || {
                               method: 'Dry Film Lamination',
@@ -1504,6 +1693,8 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           },
                         })
                       }
+                      onPointerUp={flushContinuousUpdate}
+                      onBlur={flushContinuousUpdate}
                       className="w-full accent-sky-500"
                     />
                     <div className="flex items-center justify-between gap-1">
@@ -1729,13 +1920,15 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                       step="1"
                       value={step.deposition?.tiltAngle ?? 0}
                       onChange={(e) =>
-                        handleUpdate({
+                        handleContinuousUpdate({
                           deposition: {
                             ...step.deposition!,
                             tiltAngle: parseInt(e.target.value, 10),
                           },
                         })
                       }
+                      onPointerUp={flushContinuousUpdate}
+                      onBlur={flushContinuousUpdate}
                       className="w-full accent-sky-500"
                     />
                     <div className="flex items-center justify-between gap-1">
@@ -1788,13 +1981,15 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                       max="100"
                       value={step.deposition?.stepCoverage ?? 60}
                       onChange={(e) =>
-                        handleUpdate({
+                        handleContinuousUpdate({
                           deposition: {
                             ...step.deposition!,
                             stepCoverage: parseInt(e.target.value),
                           },
                         })
                       }
+                      onPointerUp={flushContinuousUpdate}
+                      onBlur={flushContinuousUpdate}
                       className="w-full accent-sky-500"
                     />
                   </div>
@@ -1853,13 +2048,15 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           step="5"
                           value={Math.round((step.deposition?.convexCornerStrength ?? 0.6) * 100)}
                           onChange={(e) =>
-                            handleUpdate({
+                            handleContinuousUpdate({
                               deposition: {
                                 ...step.deposition!,
                                 convexCornerStrength: parseInt(e.target.value) / 100,
                               },
                             })
                           }
+                          onPointerUp={flushContinuousUpdate}
+                          onBlur={flushContinuousUpdate}
                           className="w-full accent-sky-500"
                         />
                       </div>
@@ -1912,13 +2109,15 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           step="0.1"
                           value={step.deposition?.edgeShadowShieldMm ?? 2.0}
                           onChange={(e) =>
-                            handleUpdate({
+                            handleContinuousUpdate({
                               deposition: {
                                 ...step.deposition!,
                                 edgeShadowShieldMm: parseFloat(e.target.value),
                               },
                             })
                           }
+                          onPointerUp={flushContinuousUpdate}
+                          onBlur={flushContinuousUpdate}
                           className="w-full accent-violet-500"
                         />
                       </div>
@@ -2365,13 +2564,15 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           step="25"
                           value={Math.min(maxUndercutSlider, lorUndercut)}
                           onChange={(e) =>
-                            handleUpdate({
+                            handleContinuousUpdate({
                               lithography: {
                                 ...step.lithography!,
                                 lorUndercut: parseInt(e.target.value, 10),
                               },
                             })
                           }
+                          onPointerUp={flushContinuousUpdate}
+                          onBlur={flushContinuousUpdate}
                           className="w-full accent-violet-500"
                         />
                         <ParametricThicknessInput
@@ -2455,7 +2656,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                       step="5"
                       value={step.lithography?.planarization ?? 100}
                       onChange={(e) =>
-                        handleUpdate({
+                        handleContinuousUpdate({
                           lithography: {
                             ...(step.lithography || {
                               resistMaterialId: 'mat_pr_pos',
@@ -2469,6 +2670,8 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           },
                         })
                       }
+                      onPointerUp={flushContinuousUpdate}
+                      onBlur={flushContinuousUpdate}
                       className="w-full accent-rose-500"
                     />
                     <div className="flex items-center justify-between gap-1">
@@ -2531,13 +2734,15 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                       step="5"
                       value={step.lithography?.laminationSag ?? 0}
                       onChange={(e) =>
-                        handleUpdate({
+                        handleContinuousUpdate({
                           lithography: {
                             ...step.lithography!,
                             laminationSag: parseInt(e.target.value, 10),
                           },
                         })
                       }
+                      onPointerUp={flushContinuousUpdate}
+                      onBlur={flushContinuousUpdate}
                       className="w-full accent-rose-500"
                     />
                     <p className="text-[9.5px] text-slate-400 leading-tight">
@@ -2717,13 +2922,15 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                     max="105"
                     value={step.lithography?.sidewallAngle ?? 90}
                     onChange={(e) =>
-                      handleUpdate({
+                      handleContinuousUpdate({
                         lithography: {
                           ...step.lithography!,
                           sidewallAngle: parseInt(e.target.value),
                         },
                       })
                     }
+                    onPointerUp={flushContinuousUpdate}
+                    onBlur={flushContinuousUpdate}
                     className="w-full accent-rose-500"
                   />
                 </div>
@@ -2776,13 +2983,15 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           step="0.1"
                           value={step.lithography?.ebrWidthMm ?? 2.0}
                           onChange={(e) =>
-                            handleUpdate({
+                            handleContinuousUpdate({
                               lithography: {
                                 ...step.lithography!,
                                 ebrWidthMm: parseFloat(e.target.value),
                               },
                             })
                           }
+                          onPointerUp={flushContinuousUpdate}
+                          onBlur={flushContinuousUpdate}
                           className="w-full accent-cyan-500"
                         />
                       </div>
@@ -3142,13 +3351,9 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         Etch Time (sec)
                       </label>
                       <div className="space-y-0.5">
-                        <input
-                          type="number"
-                          min={1}
-                          step={5}
-                          value={etchTimeSec}
-                          onChange={(e) => {
-                            const sec = Math.max(1, parseFloat(e.target.value) || 1);
+                        <DebouncedEtchTimeInput
+                          valueSec={etchTimeSec}
+                          onCommitSec={(sec) => {
                             const nextDepth =
                               refRate > 0
                                 ? Math.max(5, Math.round((refRate * sec) / 60))
@@ -3162,7 +3367,6 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                               },
                             });
                           }}
-                          className="w-full px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-100 font-mono text-[11px] tabular-nums focus:outline-none focus:border-amber-500"
                         />
                         <div className="flex items-center justify-between text-[9.5px] font-mono text-amber-300/90 tabular-nums">
                           <span>{formatDurationCompact(etchTimeSec)}</span>
@@ -3436,13 +3640,15 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         (step.etch?.etchType === 'wet-isotropic' ? 0.95 : 0.05)) * 100
                     )}
                     onChange={(e) =>
-                      handleUpdate({
+                      handleContinuousUpdate({
                         etch: {
                           ...step.etch!,
                           isotropy: parseInt(e.target.value) / 100,
                         },
                       })
                     }
+                    onPointerUp={flushContinuousUpdate}
+                    onBlur={flushContinuousUpdate}
                     className="w-full accent-amber-500"
                   />
                 </div>
@@ -3479,7 +3685,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           : Math.max(80, Math.min(100, step.etch?.sidewallAngle ?? 90))
                       }
                       onChange={(e) =>
-                        handleUpdate({
+                        handleContinuousUpdate({
                           etch: {
                             ...(step.etch || {
                               etchType: 'rie',
@@ -3492,6 +3698,8 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           },
                         })
                       }
+                      onPointerUp={flushContinuousUpdate}
+                      onBlur={flushContinuousUpdate}
                       className="w-full accent-amber-500"
                     />
                     <div className="flex items-center justify-between gap-1">
@@ -3580,13 +3788,15 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                             step="5"
                             value={step.etch?.scallopDepth ?? 45}
                             onChange={(e) =>
-                              handleUpdate({
+                              handleContinuousUpdate({
                                 etch: {
                                   ...step.etch!,
                                   scallopDepth: parseInt(e.target.value, 10),
                                 },
                               })
                             }
+                            onPointerUp={flushContinuousUpdate}
+                            onBlur={flushContinuousUpdate}
                             className="w-full accent-amber-500"
                           />
                         </div>
@@ -3616,13 +3826,15 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                             step="10"
                             value={step.etch?.scallopPitch ?? 200}
                             onChange={(e) =>
-                              handleUpdate({
+                              handleContinuousUpdate({
                                 etch: {
                                   ...step.etch!,
                                   scallopPitch: parseInt(e.target.value, 10),
                                 },
                               })
                             }
+                            onPointerUp={flushContinuousUpdate}
+                            onBlur={flushContinuousUpdate}
                             className="w-full accent-amber-500"
                           />
                         </div>
@@ -3685,13 +3897,15 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                 step="10"
                                 value={Math.min(maxNotchSlider, notchW)}
                                 onChange={(e) =>
-                                  handleUpdate({
+                                  handleContinuousUpdate({
                                     etch: {
                                       ...step.etch!,
                                       oxideNotchWidth: parseInt(e.target.value, 10),
                                     },
                                   })
                                 }
+                                onPointerUp={flushContinuousUpdate}
+                                onBlur={flushContinuousUpdate}
                                 className="w-full accent-amber-500"
                               />
                             </div>
@@ -3710,13 +3924,15 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                 step="10"
                                 value={Math.min(maxNotchSlider, notchH)}
                                 onChange={(e) =>
-                                  handleUpdate({
+                                  handleContinuousUpdate({
                                     etch: {
                                       ...step.etch!,
                                       oxideNotchHeight: parseInt(e.target.value, 10),
                                     },
                                   })
                                 }
+                                onPointerUp={flushContinuousUpdate}
+                                onBlur={flushContinuousUpdate}
                                 className="w-full accent-amber-500"
                               />
                             </div>
@@ -3787,13 +4003,15 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           step="5"
                           value={Math.round((step.etch?.ardeStrength ?? 0.5) * 100)}
                           onChange={(e) =>
-                            handleUpdate({
+                            handleContinuousUpdate({
                               etch: {
                                 ...step.etch!,
                                 ardeStrength: parseInt(e.target.value) / 100,
                               },
                             })
                           }
+                          onPointerUp={flushContinuousUpdate}
+                          onBlur={flushContinuousUpdate}
                           className="w-full accent-amber-500"
                         />
                       </div>
@@ -3858,13 +4076,15 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           step="5"
                           value={Math.round((step.etch?.convexCornerStrength ?? 0.6) * 100)}
                           onChange={(e) =>
-                            handleUpdate({
+                            handleContinuousUpdate({
                               etch: {
                                 ...step.etch!,
                                 convexCornerStrength: parseInt(e.target.value) / 100,
                               },
                             })
                           }
+                          onPointerUp={flushContinuousUpdate}
+                          onBlur={flushContinuousUpdate}
                           className="w-full accent-amber-500"
                         />
                       </div>
@@ -3958,13 +4178,15 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                               step="0.1"
                               value={step.etch?.edgeRingExclusionMm ?? 2.0}
                               onChange={(e) =>
-                                handleUpdate({
+                                handleContinuousUpdate({
                                   etch: {
                                     ...step.etch!,
                                     edgeRingExclusionMm: parseFloat(e.target.value),
                                   },
                                 })
                               }
+                              onPointerUp={flushContinuousUpdate}
+                              onBlur={flushContinuousUpdate}
                               className="w-full accent-amber-500"
                             />
                           </div>
@@ -4514,13 +4736,15 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           step="5"
                           value={dishingPct}
                           onChange={(e) =>
-                            handleUpdate({
+                            handleContinuousUpdate({
                               cmp: {
                                 ...(step.cmp || { mode: 'polish-depth', depth: 300 }),
                                 dishing: parseInt(e.target.value, 10),
                               },
                             })
                           }
+                          onPointerUp={flushContinuousUpdate}
+                          onBlur={flushContinuousUpdate}
                           className="w-full accent-cyan-500"
                         />
                         <p className="text-[9.5px] text-slate-500 leading-tight mt-0.5">
@@ -4542,13 +4766,15 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           step="5"
                           value={erosionPct}
                           onChange={(e) =>
-                            handleUpdate({
+                            handleContinuousUpdate({
                               cmp: {
                                 ...(step.cmp || { mode: 'polish-depth', depth: 300 }),
                                 erosion: parseInt(e.target.value, 10),
                               },
                             })
                           }
+                          onPointerUp={flushContinuousUpdate}
+                          onBlur={flushContinuousUpdate}
                           className="w-full accent-cyan-500"
                         />
                         <p className="text-[9.5px] text-slate-500 leading-tight mt-0.5">
@@ -5290,6 +5516,14 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                   },
                 });
               };
+              const updateDicingContinuous = (patch: Partial<DicingConfig>) => {
+                handleContinuousUpdate({
+                  dicing: {
+                    ...dCfg,
+                    ...patch,
+                  },
+                });
+              };
               const streets = dCfg.streets || [];
 
               const setEvenStreets = (count: number) => {
@@ -5457,8 +5691,10 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                       step="1"
                       value={dCfg.sidewallAngle ?? 90}
                       onChange={(e) =>
-                        updateDicing({ sidewallAngle: parseInt(e.target.value, 10) })
+                        updateDicingContinuous({ sidewallAngle: parseInt(e.target.value, 10) })
                       }
+                      onPointerUp={flushContinuousUpdate}
+                      onBlur={flushContinuousUpdate}
                       className="w-full accent-orange-500"
                     />
                   </div>
@@ -5538,12 +5774,14 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                   value={st.xCenter}
                                   onChange={(e) => {
                                     const val = parseInt(e.target.value, 10);
-                                    updateDicing({
+                                    updateDicingContinuous({
                                       streets: streets.map((s) =>
                                         s.id === st.id ? { ...s, xCenter: val } : s
                                       ),
                                     });
                                   }}
+                                  onPointerUp={flushContinuousUpdate}
+                                  onBlur={flushContinuousUpdate}
                                   className="flex-1 accent-orange-500 min-w-0"
                                 />
                               )}
@@ -6337,9 +6575,13 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                       <path
                                         key={poly.id}
                                         d={d}
-                                        fill={`url(#bond-mismatch-prev-mat-fill-${mat.id})`}
-                                        stroke={mat.strokeColor || '#1e293b'}
-                                        strokeWidth="0.9"
+                                        fill={
+                                          renderMode === 'hatch'
+                                            ? `url(#bond-mismatch-prev-mat-fill-${mat.id})`
+                                            : mat.color
+                                        }
+                                        stroke={showOutlines ? mat.strokeColor || '#1e293b' : 'none'}
+                                        strokeWidth={showOutlines ? '0.9' : '0'}
                                       />
                                     );
                                   })}

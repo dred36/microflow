@@ -105,6 +105,8 @@ interface CrossSectionPreviewCardProps {
   waferWidth: number;
   thicknessUnit: ThicknessUnit;
   patternPrefix: string;
+  renderMode?: 'hatch' | 'solid';
+  showOutlines?: boolean;
   heightClass?: string;
   actionSlot?: React.ReactNode;
 }
@@ -120,6 +122,8 @@ const CrossSectionPreviewCard: React.FC<CrossSectionPreviewCardProps> = ({
   waferWidth,
   thicknessUnit,
   patternPrefix,
+  renderMode = 'hatch',
+  showOutlines = true,
   heightClass = 'h-40 sm:h-44',
   actionSlot,
 }) => {
@@ -205,9 +209,13 @@ const CrossSectionPreviewCard: React.FC<CrossSectionPreviewCardProps> = ({
                 <path
                   key={poly.id}
                   d={d}
-                  fill={`url(#${patternPrefix}mat-fill-${mat.id})`}
-                  stroke={mat.strokeColor || '#1e293b'}
-                  strokeWidth="0.9"
+                  fill={
+                    renderMode === 'hatch'
+                      ? `url(#${patternPrefix}mat-fill-${mat.id})`
+                      : mat.color
+                  }
+                  stroke={showOutlines ? mat.strokeColor || '#1e293b' : 'none'}
+                  strokeWidth={showOutlines ? '0.9' : '0'}
                 />
               );
             })}
@@ -268,6 +276,8 @@ interface VariantManagerModalProps {
   flow: ProcessFlow;
   isOpen: boolean;
   thicknessUnit?: ThicknessUnit;
+  renderMode?: 'hatch' | 'solid';
+  showOutlines?: boolean;
   onClose: () => void;
   onUpdateFlow: (updatedFlow: ProcessFlow) => void;
   onSelectStepIndex: (index: number) => void;
@@ -277,6 +287,8 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
   flow,
   isOpen,
   thicknessUnit = 'nm',
+  renderMode = 'hatch',
+  showOutlines = true,
   onClose,
   onUpdateFlow,
   onSelectStepIndex,
@@ -1348,6 +1360,8 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
                       waferWidth={waferWidth}
                       thicknessUnit={thicknessUnit}
                       patternPrefix="vm-prev-before-"
+                      renderMode={renderMode}
+                      showOutlines={showOutlines}
                       heightClass="h-32 sm:h-36"
                     />
                   )}
@@ -1374,6 +1388,8 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
                     waferWidth={waferWidth}
                     thicknessUnit={thicknessUnit}
                     patternPrefix="vm-prev-active-"
+                    renderMode={renderMode}
+                    showOutlines={showOutlines}
                     heightClass={previewSimulations.candidateSnap ? 'h-36 sm:h-40' : 'h-44 sm:h-52'}
                   />
 
@@ -1392,6 +1408,8 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
                       waferWidth={waferWidth}
                       thicknessUnit={thicknessUnit}
                       patternPrefix="vm-prev-candidate-"
+                      renderMode={renderMode}
+                      showOutlines={showOutlines}
                       heightClass="h-36 sm:h-40"
                       actionSlot={
                         <button

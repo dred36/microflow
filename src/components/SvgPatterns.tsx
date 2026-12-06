@@ -12,7 +12,7 @@ interface SvgPatternsProps {
   idPrefix?: string;
 }
 
-export const SvgPatterns: React.FC<SvgPatternsProps> = ({ materials, idPrefix = '' }) => {
+export const SvgPatterns: React.FC<SvgPatternsProps> = React.memo(({ materials, idPrefix = '' }) => {
   const materialIds = new Set(materials.map((m) => m.id));
   const patternMaterials = [
     ...materials,
@@ -169,4 +169,4 @@ export const SvgPatterns: React.FC<SvgPatternsProps> = ({ materials, idPrefix = 
       )}
     </defs>
   );
-};
+});

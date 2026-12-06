@@ -108,6 +108,18 @@ const UmNumberInput: React.FC<UmInputProps> = ({
   const formatted = (valueNm / 1000).toFixed(2);
   const [isFocused, setIsFocused] = useState(false);
   const [draft, setDraft] = useState(formatted);
+  const debounceRef = React.useRef<number | null>(null);
+  const latestCommitRef = React.useRef(onCommitNm);
+  latestCommitRef.current = onCommitNm;
+
+  const cancelDebounce = React.useCallback(() => {
+    if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => cancelDebounce(), [cancelDebounce]);
 
   useEffect(() => {
     if (!isFocused) {
@@ -136,10 +148,16 @@ const UmNumberInput: React.FC<UmInputProps> = ({
         setDraft(raw);
         const parsed = parseFloat(raw);
         if (Number.isFinite(parsed) && parsed >= minNm / 1000) {
-          onCommitNm(parsed * 1000);
+          cancelDebounce();
+          const nextNm = parsed * 1000;
+          debounceRef.current = window.setTimeout(() => {
+            debounceRef.current = null;
+            latestCommitRef.current(nextNm);
+          }, 140);
         }
       }}
       onBlur={() => {
+        cancelDebounce();
         const parsed = parseFloat(draft);
         if (Number.isFinite(parsed)) {
           onCommitNm(Math.max(minNm, Math.min(maxNm, parsed * 1000)));
@@ -150,6 +168,7 @@ const UmNumberInput: React.FC<UmInputProps> = ({
         if (e.key === 'Enter') {
           (e.target as HTMLInputElement).blur();
         } else if (e.key === 'Escape') {
+          cancelDebounce();
           setDraft(formatted);
           setIsFocused(false);
           (e.target as HTMLInputElement).blur();

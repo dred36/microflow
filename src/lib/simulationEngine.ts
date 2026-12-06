@@ -143,6 +143,27 @@ const stepSimSigCache = new WeakMap<ProcessStep, string>();
 const materialsSimSigCache = new WeakMap<Material[], string>();
 const etchLibSimSigCache = new WeakMap<EtchRecipe[], string>();
 
+const importedFlowSimSigCache = new WeakMap<ProcessFlow, string>();
+
+function getImportedFlowSimSig(f: ProcessFlow): string {
+  let sig = importedFlowSimSigCache.get(f);
+  if (sig === undefined) {
+    sig = JSON.stringify({
+      substrateWidth: f.substrateWidth,
+      substrateThickness: f.substrateThickness,
+      substrateMaterialId: f.substrateMaterialId,
+      substrateLayers: f.substrateLayers,
+      materials: f.materials,
+      etchLibrary: f.etchLibrary,
+      steps: f.steps,
+      variables: f.variables,
+      masks: f.masks,
+    });
+    importedFlowSimSigCache.set(f, sig);
+  }
+  return sig;
+}
+
 function cloneSimCheckpointState(state: SimCheckpointState): SimCheckpointState {
   const srcCols = state.columns;
   const colsLen = srcCols.length;
@@ -153,17 +174,41 @@ function cloneSimCheckpointState(state: SimCheckpointState): SimCheckpointState 
     const segsLen = srcSegs.length;
     const segments: MaterialSegment[] = new Array(segsLen);
     for (let j = 0; j < segsLen; j++) {
-      segments[j] = { ...srcSegs[j] };
+      const s = srcSegs[j];
+      segments[j] = {
+        yBottom: s.yBottom,
+        yTop: s.yTop,
+        materialId: s.materialId,
+        stepId: s.stepId,
+        side: s.side,
+      };
     }
     columns[i] = { x: col.x, segments };
+  }
+  const sumLen = state.stepSummaries.length;
+  const stepSummaries = new Array(sumLen);
+  for (let i = 0; i < sumLen; i++) {
+    const ss = state.stepSummaries[i];
+    stepSummaries[i] = { stepId: ss.stepId, stepIndex: ss.stepIndex, title: ss.title };
+  }
+  const wallLen = state.scallopWalls.length;
+  const scallopWalls = new Array(wallLen);
+  for (let i = 0; i < wallLen; i++) {
+    scallopWalls[i] = { ...state.scallopWalls[i] };
+  }
+  const frameLen = state.activeFrames.length;
+  const activeFrames = new Array(frameLen);
+  for (let i = 0; i < frameLen; i++) {
+    const f = state.activeFrames[i];
+    activeFrames[i] = { stepId: f.stepId, side: f.side, materialId: f.materialId };
   }
   return {
     width: state.width,
     currentY: state.currentY,
     columns,
-    stepSummaries: state.stepSummaries.map((s) => ({ ...s })),
-    scallopWalls: state.scallopWalls.map((w) => ({ ...w })),
-    activeFrames: state.activeFrames.map((f) => ({ ...f })),
+    stepSummaries,
+    scallopWalls,
+    activeFrames,
   };
 }
 
@@ -216,6 +261,12 @@ function getEtchLibSimSig(etchLibrary: EtchRecipe[] | undefined): string {
 function getStepSimSig(step: ProcessStep): string {
   let sig = stepSimSigCache.get(step);
   if (sig === undefined) {
+    const bondingForSig = step.bonding?.importedFlow
+      ? {
+          ...step.bonding,
+          importedFlow: getImportedFlowSimSig(step.bonding.importedFlow),
+        }
+      : step.bonding;
     sig = JSON.stringify({
       id: step.id,
       type: step.type,
@@ -229,7 +280,7 @@ function getStepSimSig(step: ProcessStep): string {
       etch: step.etch,
       strip: step.strip,
       cmp: step.cmp,
-      bonding: step.bonding,
+      bonding: bondingForSig,
       dicing: step.dicing,
       tapeFrame: step.tapeFrame,
     });
@@ -330,9 +381,20 @@ function runCachedPrefixSteps(
   if (maxIdx < 0) {
     return {
       cache,
-      workingState: cloneSimCheckpointState(cache.initState),
+      workingState: cache.initState,
       rawMinY: cache.initRawMinY,
       rawMaxY: cache.initRawMaxY,
+    };
+  }
+
+  // Full cache hit: return stored checkpoint read-only with zero object cloning
+  if (matchedCount > maxIdx) {
+    const hit = cache.steps[maxIdx];
+    return {
+      cache,
+      workingState: hit.state,
+      rawMinY: hit.rawMinY,
+      rawMaxY: hit.rawMaxY,
     };
   }
 
@@ -344,36 +406,37 @@ function runCachedPrefixSteps(
   let lastRawMaxY =
     matchedCount > 0 ? cache.steps[matchedCount - 1].rawMaxY : cache.initRawMaxY;
 
-  if (matchedCount <= maxIdx) {
-    cache.steps.length = matchedCount;
-    for (let idx = matchedCount; idx <= maxIdx; idx++) {
-      const step = enabledSteps[idx];
-      workingState.stepSummaries.push({
-        stepId: step.id,
-        stepIndex: idx,
-        title: step.title,
-      });
-      applyStep(
-        workingState.columns,
-        step,
-        flow.materials,
-        workingState.width,
-        0,
-        workingState.scallopWalls,
-        workingState.activeFrames,
-        flow.etchLibrary
-      );
-      const bounds = computeColumnBounds(workingState.columns);
-      lastRawMinY = bounds.rawMinY;
-      lastRawMaxY = bounds.rawMaxY;
-      cache.steps.push({
-        stepRef: step,
-        stepSig: getStepSimSig(step),
-        state: cloneSimCheckpointState(workingState),
-        rawMinY: lastRawMinY,
-        rawMaxY: lastRawMaxY,
-      });
-    }
+  cache.steps.length = matchedCount;
+  for (let idx = matchedCount; idx <= maxIdx; idx++) {
+    const step = enabledSteps[idx];
+    workingState.stepSummaries.push({
+      stepId: step.id,
+      stepIndex: idx,
+      title: step.title,
+    });
+    applyStep(
+      workingState.columns,
+      step,
+      flow.materials,
+      workingState.width,
+      0,
+      workingState.scallopWalls,
+      workingState.activeFrames,
+      flow.etchLibrary
+    );
+    const bounds = computeColumnBounds(workingState.columns);
+    lastRawMinY = bounds.rawMinY;
+    lastRawMaxY = bounds.rawMaxY;
+    // Only clone intermediate checkpoints; at idx === maxIdx workingState will not be mutated again
+    const cachedState =
+      idx < maxIdx ? cloneSimCheckpointState(workingState) : workingState;
+    cache.steps.push({
+      stepRef: step,
+      stepSig: getStepSimSig(step),
+      state: cachedState,
+      rawMinY: lastRawMinY,
+      rawMaxY: lastRawMaxY,
+    });
   }
 
   return {
@@ -389,9 +452,10 @@ function runCachedPrefixSteps(
  * and every enabled step, reusing cached pre-step simulation checkpoints when possible.
  */
 export function computeFlowSharedYBounds(
-  rawFlow: ProcessFlow
+  rawFlow: ProcessFlow,
+  alreadyResolved: boolean = false
 ): { minY: number; maxY: number } {
-  const flow = resolveFlowParameters(rawFlow);
+  const flow = alreadyResolved ? rawFlow : resolveFlowParameters(rawFlow);
   const enabledSteps = flow.steps.filter((s) => s.enabled);
   const maxIdx = enabledSteps.length - 1;
   const { cache } = runCachedPrefixSteps(flow, enabledSteps, maxIdx);
@@ -7387,6 +7451,33 @@ function applyCmpSide(
  * Bonds either a newly user-defined multi-layer substrate or an imported pre-processed wafer flow
  * onto the frontside or backside of the active wafer, preserving enclosed cavities/topography.
  */
+const importedBondMeshCache = new WeakMap<
+  ProcessFlow,
+  Map<number, CrossSectionMesh>
+>();
+
+function getCachedImportedBondMesh(
+  importedFlow: ProcessFlow,
+  nextDepth: number
+): CrossSectionMesh {
+  let depthMap = importedBondMeshCache.get(importedFlow);
+  const hit = depthMap?.get(nextDepth);
+  if (hit) return hit;
+
+  const resolvedImported = resolveFlowParameters(importedFlow);
+  const meshB = simulateCrossSectionInternal(
+    resolvedImported,
+    undefined,
+    nextDepth
+  );
+  if (!depthMap) {
+    depthMap = new Map<number, CrossSectionMesh>();
+    importedBondMeshCache.set(importedFlow, depthMap);
+  }
+  depthMap.set(nextDepth, meshB);
+  return meshB;
+}
+
 function applyBonding(
   columns: ColumnProfile[],
   step: ProcessStep,
@@ -7404,10 +7495,8 @@ function applyBonding(
     iface?.enabled && (iface.thickness ?? 0) > 0 ? iface.thickness : 0;
 
   if (cfg?.sourceType === 'imported-flow' && cfg.importedFlow) {
-    const resolvedImported = resolveFlowParameters(cfg.importedFlow);
-    const meshB = simulateCrossSectionInternal(
-      resolvedImported,
-      undefined,
+    const meshB = getCachedImportedBondMesh(
+      cfg.importedFlow,
       recursionDepth + 1
     );
     const colsB = meshB.columns;
@@ -7419,7 +7508,7 @@ function applyBonding(
         : columns.length > 0
         ? columns[columns.length - 1].x + columns[0].x
         : 10000;
-    const importedWidth = meshB.width || resolvedImported.substrateWidth || totalWidth;
+    const importedWidth = meshB.width || cfg.importedFlow.substrateWidth || totalWidth;
     const widthsMatch = Math.abs(importedWidth - totalWidth) <= 1;
     const useCropPad = !widthsMatch && cfg.widthMismatchMode === 'crop-pad';
     const alignment = cfg.widthAlignment || 'center';
@@ -8099,39 +8188,93 @@ export function buildRenderPolygons(
   if (columns.length === 0) return polygons;
 
   type ActiveRegion = {
+    regIdx: number;
     materialId: string;
     stepId?: string;
     startCol: number;
     endCol: number;
+    lastSegIdx: number;
     topYs: number[];
     bottomYs: number[];
   };
 
+  // Pre-index photoresist material IDs and wall column buckets once for O(1) matching lookups
+  const resistMatIds = new Set<string>();
+  for (let mIdx = 0; mIdx < _materials.length; mIdx++) {
+    if (_materials[mIdx].category === 'photoresist') {
+      resistMatIds.add(_materials[mIdx].id);
+    }
+  }
+  const isResistMat = (matId: string): boolean => {
+    if (resistMatIds.has(matId)) return true;
+    return getMaterialById(_materials, matId).category === 'photoresist';
+  };
+
+  const wallsAtCol: (ScallopWall[] | undefined)[] =
+    scallopWalls.length > 0 ? new Array(columns.length) : [];
+  if (scallopWalls.length > 0) {
+    const nCols = columns.length;
+    for (let wIdx = 0; wIdx < scallopWalls.length; wIdx++) {
+      const w = scallopWalls[wIdx];
+      const cMin = Math.max(
+        0,
+        Math.min(
+          w.colTop,
+          w.colBot,
+          Math.floor(Math.min(w.xTop, w.xBot) / dx)
+        ) - 1
+      );
+      const cMax = Math.min(
+        nCols - 1,
+        Math.max(
+          w.colTop,
+          w.colBot,
+          Math.ceil(Math.max(w.xTop, w.xBot) / dx)
+        ) + 1
+      );
+      for (let colK = cMin; colK <= cMax; colK++) {
+        let bucket = wallsAtCol[colK];
+        if (!bucket) {
+          bucket = [];
+          wallsAtCol[colK] = bucket;
+        }
+        bucket.push(w);
+      }
+    }
+  }
+
   const activeRegions: ActiveRegion[] = [];
+  let prevColRegions: ActiveRegion[] = [];
 
   for (let c = 0; c < columns.length; c++) {
     const col = columns[c];
-    const matchedSegs = new Set<number>();
-    const matchedRegs = new Set<ActiveRegion>();
+    const segLen = col.segments.length;
+    const prevLen = prevColRegions.length;
+    const matchedSeg = new Uint8Array(segLen);
+    const matchedPrev = new Uint8Array(prevLen);
+    const currColRegions: ActiveRegion[] = [];
 
-    const attach = (r: ActiveRegion, sIdx: number) => {
+    const attach = (r: ActiveRegion, prevRegIdx: number, sIdx: number) => {
       const seg = col.segments[sIdx];
       r.endCol = c;
+      r.lastSegIdx = sIdx;
       r.topYs.push(seg.yTop);
       r.bottomYs.push(seg.yBottom);
-      matchedSegs.add(sIdx);
-      matchedRegs.add(r);
+      matchedSeg[sIdx] = 1;
+      matchedPrev[prevRegIdx] = 1;
+      currColRegions.push(r);
     };
 
     // Pass 1: tight match on both top & bottom edges (<100nm), in activeRegions order
-    for (const r of activeRegions) {
-      if (r.endCol !== c - 1 || matchedRegs.has(r)) continue;
+    for (let rIdx = 0; rIdx < prevLen; rIdx++) {
+      if (matchedPrev[rIdx]) continue;
+      const r = prevColRegions[rIdx];
       const prevTop = r.topYs[r.topYs.length - 1];
       const prevBottom = r.bottomYs[r.bottomYs.length - 1];
       let bestIdx = -1;
       let bestCost = Infinity;
-      for (let sIdx = 0; sIdx < col.segments.length; sIdx++) {
-        if (matchedSegs.has(sIdx)) continue;
+      for (let sIdx = 0; sIdx < segLen; sIdx++) {
+        if (matchedSeg[sIdx]) continue;
         const seg = col.segments[sIdx];
         if (r.materialId !== seg.materialId) continue;
         const topDiff = Math.abs(prevTop - seg.yTop);
@@ -8141,19 +8284,21 @@ export function buildRenderPolygons(
           bestIdx = sIdx;
         }
       }
-      if (bestIdx !== -1) attach(r, bestIdx);
+      if (bestIdx !== -1) attach(r, rIdx, bestIdx);
     }
 
     // Pass 2: same-step vertical overlap with near-exact top or bottom edge continuity (<5nm)
     // (prevents ceiling/floor regions from jumping onto detached diagonal ribbons)
-    for (const r of activeRegions) {
-      if (r.endCol !== c - 1 || matchedRegs.has(r) || !r.stepId) continue;
+    for (let rIdx = 0; rIdx < prevLen; rIdx++) {
+      if (matchedPrev[rIdx]) continue;
+      const r = prevColRegions[rIdx];
+      if (!r.stepId) continue;
       const prevTop = r.topYs[r.topYs.length - 1];
       const prevBottom = r.bottomYs[r.bottomYs.length - 1];
       let bestIdx = -1;
       let bestEdgeDiff = Infinity;
-      for (let sIdx = 0; sIdx < col.segments.length; sIdx++) {
-        if (matchedSegs.has(sIdx)) continue;
+      for (let sIdx = 0; sIdx < segLen; sIdx++) {
+        if (matchedSeg[sIdx]) continue;
         const seg = col.segments[sIdx];
         if (r.materialId !== seg.materialId || r.stepId !== seg.stepId) continue;
         const overlaps = Math.max(prevBottom, seg.yBottom) <= Math.min(prevTop, seg.yTop) + 5;
@@ -8164,21 +8309,23 @@ export function buildRenderPolygons(
           bestIdx = sIdx;
         }
       }
-      if (bestIdx !== -1) attach(r, bestIdx);
+      if (bestIdx !== -1) attach(r, rIdx, bestIdx);
     }
 
     // Pass 3: remaining same-step vertical overlaps (keeps sloped/tapered polygons continuous)
-    for (const r of activeRegions) {
-      if (r.endCol !== c - 1 || matchedRegs.has(r) || !r.stepId) continue;
+    for (let rIdx = 0; rIdx < prevLen; rIdx++) {
+      if (matchedPrev[rIdx]) continue;
+      const r = prevColRegions[rIdx];
+      if (!r.stepId) continue;
       const prevTop = r.topYs[r.topYs.length - 1];
       const prevBottom = r.bottomYs[r.bottomYs.length - 1];
-      for (let sIdx = 0; sIdx < col.segments.length; sIdx++) {
-        if (matchedSegs.has(sIdx)) continue;
+      for (let sIdx = 0; sIdx < segLen; sIdx++) {
+        if (matchedSeg[sIdx]) continue;
         const seg = col.segments[sIdx];
         if (r.materialId !== seg.materialId || r.stepId !== seg.stepId) continue;
         const overlaps = Math.max(prevBottom, seg.yBottom) <= Math.min(prevTop, seg.yTop) + 5;
         if (overlaps) {
-          attach(r, sIdx);
+          attach(r, rIdx, sIdx);
           break;
         }
       }
@@ -8186,28 +8333,25 @@ export function buildRenderPolygons(
 
     // Pass 4: slope-continuity pairing for thin/directional/bottom-up layers on steep slopes
     // where vertical thickness < per-column elevation step so [yBottom, yTop] don't overlap.
-    if (c > 0) {
+    if (c > 0 && prevLen > 0) {
       const prevCol = columns[c - 1];
-      for (const r of activeRegions) {
-        if (r.endCol !== c - 1 || matchedRegs.has(r) || !r.stepId) continue;
+      const colWalls = wallsAtCol[c];
+      for (let rIdx = 0; rIdx < prevLen; rIdx++) {
+        if (matchedPrev[rIdx]) continue;
+        const r = prevColRegions[rIdx];
+        if (!r.stepId) continue;
         const prevTop = r.topYs[r.topYs.length - 1];
         const prevBottom = r.bottomYs[r.bottomYs.length - 1];
         const prevThick = prevTop - prevBottom;
         if (prevThick <= 0) continue;
 
-        const prevSegIdx = prevCol.segments.findIndex(
-          (ps) =>
-            ps.materialId === r.materialId &&
-            ps.stepId === r.stepId &&
-            Math.abs(ps.yTop - prevTop) < 1e-4 &&
-            Math.abs(ps.yBottom - prevBottom) < 1e-4
-        );
-        if (prevSegIdx === -1) continue;
+        const prevSegIdx = r.lastSegIdx;
+        if (prevSegIdx < 0 || prevSegIdx >= prevCol.segments.length) continue;
 
         let bestIdx = -1;
         let bestDiff = Infinity;
-        for (let sIdx = 0; sIdx < col.segments.length; sIdx++) {
-          if (matchedSegs.has(sIdx)) continue;
+        for (let sIdx = 0; sIdx < segLen; sIdx++) {
+          if (matchedSeg[sIdx]) continue;
           const seg = col.segments[sIdx];
           if (r.materialId !== seg.materialId || r.stepId !== seg.stepId) continue;
           const currThick = seg.yTop - seg.yBottom;
@@ -8229,9 +8373,9 @@ export function buildRenderPolygons(
               ? prevCol.segments[prevSegIdx + 1]
               : undefined;
           const currAbove =
-            sIdx + 1 < col.segments.length ? col.segments[sIdx + 1] : undefined;
+            sIdx + 1 < segLen ? col.segments[sIdx + 1] : undefined;
           const backTouch =
-            (prevSegIdx === prevCol.segments.length - 1 && sIdx === col.segments.length - 1) ||
+            (prevSegIdx === prevCol.segments.length - 1 && sIdx === segLen - 1) ||
             (prevAbove !== undefined &&
               currAbove !== undefined &&
               Math.abs(prevTop - prevAbove.yBottom) <= 2 &&
@@ -8241,18 +8385,10 @@ export function buildRenderPolygons(
 
           // Never bridge across a photoresist lift-off step cliff
           if (frontTouch && prevBelow && currBelow) {
-            const prevIsResist =
-              getMaterialById(_materials, prevBelow.materialId).category === 'photoresist';
-            const currIsResist =
-              getMaterialById(_materials, currBelow.materialId).category === 'photoresist';
-            if (prevIsResist !== currIsResist) continue;
+            if (isResistMat(prevBelow.materialId) !== isResistMat(currBelow.materialId)) continue;
           }
           if (backTouch && prevAbove && currAbove) {
-            const prevIsResist =
-              getMaterialById(_materials, prevAbove.materialId).category === 'photoresist';
-            const currIsResist =
-              getMaterialById(_materials, currAbove.materialId).category === 'photoresist';
-            if (prevIsResist !== currIsResist) continue;
+            if (isResistMat(prevAbove.materialId) !== isResistMat(currAbove.materialId)) continue;
           }
 
           const dyTop = seg.yTop - prevTop;
@@ -8264,34 +8400,48 @@ export function buildRenderPolygons(
           const spanMax = Math.max(prevTop, seg.yTop);
 
           // Never bridge across a vertical or re-entrant wall cliff
-          const blockedByCliffWall = scallopWalls.some((w) => {
-            const isVerticalOrReentrant =
-              Boolean(w.isReentrant) ||
-              (w.scallopDepth <= 0.5 && Math.abs(w.xTop - w.xBot) <= 0.5);
-            if (!isVerticalOrReentrant) return false;
-            const wMinY = Math.min(w.yTop, w.yBot);
-            const wMaxY = Math.max(w.yTop, w.yBot);
-            if (wMaxY < spanMin - 5 || wMinY > spanMax + 5) return false;
-            const xMin = Math.min(w.xTop, w.xBot);
-            const xMax = Math.max(w.xTop, w.xBot);
-            return (
-              (w.colTop === c - 1 && w.colBot === c) ||
-              (w.colTop === c && w.colBot === c - 1) ||
-              (xMin <= c * dx + dx * 0.6 && xMax >= c * dx - dx * 0.6)
-            );
-          });
+          let blockedByCliffWall = false;
+          if (colWalls) {
+            for (let wi = 0; wi < colWalls.length; wi++) {
+              const w = colWalls[wi];
+              const isVerticalOrReentrant =
+                Boolean(w.isReentrant) ||
+                (w.scallopDepth <= 0.5 && Math.abs(w.xTop - w.xBot) <= 0.5);
+              if (!isVerticalOrReentrant) continue;
+              const wMinY = Math.min(w.yTop, w.yBot);
+              const wMaxY = Math.max(w.yTop, w.yBot);
+              if (wMaxY < spanMin - 5 || wMinY > spanMax + 5) continue;
+              const xMin = Math.min(w.xTop, w.xBot);
+              const xMax = Math.max(w.xTop, w.xBot);
+              if (
+                (w.colTop === c - 1 && w.colBot === c) ||
+                (w.colTop === c && w.colBot === c - 1) ||
+                (xMin <= c * dx + dx * 0.6 && xMax >= c * dx - dx * 0.6)
+              ) {
+                blockedByCliffWall = true;
+                break;
+              }
+            }
+          }
           if (blockedByCliffWall) continue;
 
           // Connect only when riding a positive-taper wall or a continuous multi-column slope
-          const onPosTaperWall = scallopWalls.some((w) => {
-            if (w.isReentrant || Math.abs(w.xTop - w.xBot) <= 0.5) return false;
-            const wMinY = Math.min(w.yTop, w.yBot);
-            const wMaxY = Math.max(w.yTop, w.yBot);
-            if (wMaxY < spanMin - 5 || wMinY > spanMax + 5) return false;
-            const xMin = Math.min(w.xTop, w.xBot);
-            const xMax = Math.max(w.xTop, w.xBot);
-            return c * dx >= xMin - dx && c * dx <= xMax + dx;
-          });
+          let onPosTaperWall = false;
+          if (colWalls) {
+            for (let wi = 0; wi < colWalls.length; wi++) {
+              const w = colWalls[wi];
+              if (w.isReentrant || Math.abs(w.xTop - w.xBot) <= 0.5) continue;
+              const wMinY = Math.min(w.yTop, w.yBot);
+              const wMaxY = Math.max(w.yTop, w.yBot);
+              if (wMaxY < spanMin - 5 || wMinY > spanMax + 5) continue;
+              const xMin = Math.min(w.xTop, w.xBot);
+              const xMax = Math.max(w.xTop, w.xBot);
+              if (c * dx >= xMin - dx && c * dx <= xMax + dx) {
+                onPosTaperWall = true;
+                break;
+              }
+            }
+          }
 
           const leftDy =
             r.topYs.length >= 2
@@ -8304,7 +8454,9 @@ export function buildRenderPolygons(
 
           let hasRightSlope = false;
           if (c + 1 < columns.length) {
-            for (const ns of columns[c + 1].segments) {
+            const nextSegs = columns[c + 1].segments;
+            for (let nIdx = 0; nIdx < nextSegs.length; nIdx++) {
+              const ns = nextSegs[nIdx];
               if (ns.materialId !== seg.materialId || ns.stepId !== seg.stepId) continue;
               const nextThick = ns.yTop - ns.yBottom;
               if (Math.min(currThick, nextThick) < 0.35 * Math.max(currThick, nextThick)) {
@@ -8333,185 +8485,215 @@ export function buildRenderPolygons(
             bestIdx = sIdx;
           }
         }
-        if (bestIdx !== -1) attach(r, bestIdx);
+        if (bestIdx !== -1) attach(r, rIdx, bestIdx);
       }
     }
 
-    for (let sIdx = 0; sIdx < col.segments.length; sIdx++) {
-      if (matchedSegs.has(sIdx)) continue;
+    // Preserve exact activeRegions order across Passes 1-4 before appending newly created regions
+    if (currColRegions.length > 1) {
+      currColRegions.sort((a, b) => a.regIdx - b.regIdx);
+    }
+
+    for (let sIdx = 0; sIdx < segLen; sIdx++) {
+      if (matchedSeg[sIdx]) continue;
       const seg = col.segments[sIdx];
-      activeRegions.push({
+      const newReg: ActiveRegion = {
+        regIdx: activeRegions.length,
         materialId: seg.materialId,
         stepId: seg.stepId,
         startCol: c,
         endCol: c,
+        lastSegIdx: sIdx,
         topYs: [seg.yTop],
         bottomYs: [seg.yBottom],
-      });
+      };
+      activeRegions.push(newReg);
+      currColRegions.push(newReg);
+    }
+
+    prevColRegions = currColRegions;
+  }
+
+  // Pre-filter reentrant & deposition wall lists once before overhang absorption / polygon emission
+  const etchedReentrantWalls: ScallopWall[] = [];
+  const allReentrantWalls: ScallopWall[] = [];
+  const depWallStepIds = new Set<string>();
+  for (let i = 0; i < scallopWalls.length; i++) {
+    const w = scallopWalls[i];
+    if (w.isDepositionWall && w.stepId) {
+      depWallStepIds.add(w.stepId);
+    }
+    if (w.isReentrant) {
+      allReentrantWalls.push(w);
+      if (!w.isDepositionWall) {
+        etchedReentrantWalls.push(w);
+      }
     }
   }
 
   // Absorb carved re-entrant overhang child regions back into their monolithic etched substrate base
   // (only for etched re-entrant walls, never for deposited conformal inner overhangs).
-  for (let k = activeRegions.length - 1; k >= 0; k--) {
-    const regOv = activeRegions[k];
-    let mergedIntoBase = false;
-    for (const w of scallopWalls) {
-      if (!w.isReentrant || w.isDepositionWall || regOv.stepId === w.stepId) continue;
-      const wMinX = Math.min(w.xTop, w.xBot);
-      const wMaxX = Math.max(w.xTop, w.xBot);
-      if (
-        regOv.startCol * dx < wMinX - dx - 1 ||
-        (regOv.endCol + 1) * dx > wMaxX + dx + 1
-      ) {
-        continue;
-      }
-      if (w.wallSide === 'left' && regOv.endCol > w.colTop + 1) continue;
-      if (w.wallSide === 'right' && regOv.startCol < w.colTop - 1) continue;
-
-      const anchorCol = w.wallSide === 'left' ? regOv.startCol - 1 : regOv.endCol + 1;
-      if (anchorCol < 0 || anchorCol >= columns.length) continue;
-
-      const base = activeRegions.find((r, rIdx) => {
-        if (rIdx === k) return false;
-        if (r.materialId !== regOv.materialId || r.stepId !== regOv.stepId) return false;
+  if (etchedReentrantWalls.length > 0) {
+    for (let k = activeRegions.length - 1; k >= 0; k--) {
+      const regOv = activeRegions[k];
+      let mergedIntoBase = false;
+      for (const w of etchedReentrantWalls) {
+        if (regOv.stepId === w.stepId) continue;
+        const wMinX = Math.min(w.xTop, w.xBot);
+        const wMaxX = Math.max(w.xTop, w.xBot);
         if (
-          r.startCol > Math.min(anchorCol, regOv.startCol) ||
-          r.endCol < Math.max(anchorCol, regOv.endCol)
+          regOv.startCol * dx < wMinX - dx - 1 ||
+          (regOv.endCol + 1) * dx > wMaxX + dx + 1
         ) {
-          return false;
+          continue;
         }
-        const aLocal = anchorCol - r.startCol;
-        const ovEdge = w.wallSide === 'left' ? 0 : regOv.topYs.length - 1;
-        if (w.targetSide === 'front') {
-          if (Math.abs(r.topYs[aLocal] - regOv.topYs[ovEdge]) > 120) return false;
-          for (let c = regOv.startCol; c <= regOv.endCol; c++) {
-            if (r.topYs[c - r.startCol] >= regOv.bottomYs[c - regOv.startCol] - 1) {
-              return false;
-            }
-          }
-          return true;
-        } else {
-          if (Math.abs(r.bottomYs[aLocal] - regOv.bottomYs[ovEdge]) > 120) return false;
-          for (let c = regOv.startCol; c <= regOv.endCol; c++) {
-            if (r.bottomYs[c - r.startCol] <= regOv.topYs[c - regOv.startCol] + 1) {
-              return false;
-            }
-          }
-          return true;
-        }
-      });
+        if (w.wallSide === 'left' && regOv.endCol > w.colTop + 1) continue;
+        if (w.wallSide === 'right' && regOv.startCol < w.colTop - 1) continue;
 
-      if (base) {
-        for (let c = regOv.startCol; c <= regOv.endCol; c++) {
+        const anchorCol = w.wallSide === 'left' ? regOv.startCol - 1 : regOv.endCol + 1;
+        if (anchorCol < 0 || anchorCol >= columns.length) continue;
+
+        const base = activeRegions.find((r, rIdx) => {
+          if (rIdx === k) return false;
+          if (r.materialId !== regOv.materialId || r.stepId !== regOv.stepId) return false;
+          if (
+            r.startCol > Math.min(anchorCol, regOv.startCol) ||
+            r.endCol < Math.max(anchorCol, regOv.endCol)
+          ) {
+            return false;
+          }
+          const aLocal = anchorCol - r.startCol;
+          const ovEdge = w.wallSide === 'left' ? 0 : regOv.topYs.length - 1;
           if (w.targetSide === 'front') {
-            base.topYs[c - base.startCol] = regOv.topYs[c - regOv.startCol];
+            if (Math.abs(r.topYs[aLocal] - regOv.topYs[ovEdge]) > 120) return false;
+            for (let c = regOv.startCol; c <= regOv.endCol; c++) {
+              if (r.topYs[c - r.startCol] >= regOv.bottomYs[c - regOv.startCol] - 1) {
+                return false;
+              }
+            }
+            return true;
           } else {
-            base.bottomYs[c - base.startCol] = regOv.bottomYs[c - regOv.startCol];
+            if (Math.abs(r.bottomYs[aLocal] - regOv.bottomYs[ovEdge]) > 120) return false;
+            for (let c = regOv.startCol; c <= regOv.endCol; c++) {
+              if (r.bottomYs[c - r.startCol] <= regOv.topYs[c - regOv.startCol] + 1) {
+                return false;
+              }
+            }
+            return true;
           }
-        }
-        activeRegions.splice(k, 1);
-        mergedIntoBase = true;
-        break;
-      }
-    }
-    if (mergedIntoBase) continue;
-  }
+        });
 
-  // Reunite monolithic etched substrate halves that split when the overhang came first in column order
-  // (e.g. backside re-entrant etch left overhang [0..y] before upper roof [y_trench..H]).
-  let reunitedAny = true;
-  while (reunitedAny) {
-    reunitedAny = false;
-    for (let a = 0; a < activeRegions.length && !reunitedAny; a++) {
-      const rA = activeRegions[a];
-      // Never merge conformal/semi-conformal deposited coatings across their own trench air gaps
-      if (scallopWalls.some((wd) => Boolean(wd.isDepositionWall) && wd.stepId === rA.stepId)) {
-        continue;
-      }
-      for (let b = a + 1; b < activeRegions.length && !reunitedAny; b++) {
-        const rB = activeRegions[b];
-        if (rA.materialId !== rB.materialId || rA.stepId !== rB.stepId) continue;
-        const ovStart = Math.max(rA.startCol, rB.startCol);
-        const ovEnd = Math.min(rA.endCol, rB.endCol);
-        if (ovStart > ovEnd) continue;
-
-        for (const w of scallopWalls) {
-          if (!w.isReentrant || w.isDepositionWall || rA.stepId === w.stepId) continue;
-          const wMinX = Math.min(w.xTop, w.xBot);
-          const wMaxX = Math.max(w.xTop, w.xBot);
-          if (ovStart * dx < wMinX - dx - 1 || (ovEnd + 1) * dx > wMaxX + dx + 1) continue;
-
-          const leftReg = rA.startCol <= rB.startCol ? rA : rB;
-          const rightReg = leftReg === rA ? rB : rA;
-          const rightIdx = rightReg === rA ? a : b;
-
-          if (w.wallSide === 'left' && leftReg.endCol > w.colTop + 1) continue;
-          if (w.wallSide === 'right' && rightReg.startCol < w.colTop - 1) continue;
-
-          const extReg = w.wallSide === 'left' ? leftReg : rightReg;
-          const baseReg = w.wallSide === 'left' ? rightReg : leftReg;
-          const extCol = w.wallSide === 'left' ? ovStart - 1 : ovEnd + 1;
-          if (extCol < extReg.startCol || extCol > extReg.endCol) continue;
-
-          const extLocal = extCol - extReg.startCol;
-          const ovEdgeCol = w.wallSide === 'left' ? ovStart : ovEnd;
-          const ovBaseLocal = ovEdgeCol - baseReg.startCol;
-          if (w.targetSide === 'front') {
-            if (Math.abs(extReg.bottomYs[extLocal] - baseReg.bottomYs[ovBaseLocal]) > 120) continue;
-          } else {
-            if (Math.abs(extReg.topYs[extLocal] - baseReg.topYs[ovBaseLocal]) > 120) continue;
-          }
-
-          let validGap = true;
-          for (let c = ovStart; c <= ovEnd; c++) {
-            const extSideTop = extReg.topYs[c - extReg.startCol];
-            const extSideBot = extReg.bottomYs[c - extReg.startCol];
-            const baseTop = baseReg.topYs[c - baseReg.startCol];
-            const baseBot = baseReg.bottomYs[c - baseReg.startCol];
+        if (base) {
+          for (let c = regOv.startCol; c <= regOv.endCol; c++) {
             if (w.targetSide === 'front') {
-              if (baseTop >= extSideBot - 1) {
-                validGap = false;
-                break;
-              }
+              base.topYs[c - base.startCol] = regOv.topYs[c - regOv.startCol];
             } else {
-              if (extSideTop >= baseBot - 1) {
-                validGap = false;
-                break;
-              }
+              base.bottomYs[c - base.startCol] = regOv.bottomYs[c - regOv.startCol];
             }
           }
-          if (!validGap) continue;
-
-          const newStart = Math.min(leftReg.startCol, rightReg.startCol);
-          const newEnd = Math.max(leftReg.endCol, rightReg.endCol);
-          const newTopYs: number[] = [];
-          const newBottomYs: number[] = [];
-          for (let c = newStart; c <= newEnd; c++) {
-            const inL = c >= leftReg.startCol && c <= leftReg.endCol;
-            const inR = c >= rightReg.startCol && c <= rightReg.endCol;
-            if (inL && inR) {
-              const li = c - leftReg.startCol;
-              const ri = c - rightReg.startCol;
-              newTopYs.push(Math.max(leftReg.topYs[li], rightReg.topYs[ri]));
-              newBottomYs.push(Math.min(leftReg.bottomYs[li], rightReg.bottomYs[ri]));
-            } else if (inL) {
-              const li = c - leftReg.startCol;
-              newTopYs.push(leftReg.topYs[li]);
-              newBottomYs.push(leftReg.bottomYs[li]);
-            } else {
-              const ri = c - rightReg.startCol;
-              newTopYs.push(rightReg.topYs[ri]);
-              newBottomYs.push(rightReg.bottomYs[ri]);
-            }
-          }
-          leftReg.startCol = newStart;
-          leftReg.endCol = newEnd;
-          leftReg.topYs = newTopYs;
-          leftReg.bottomYs = newBottomYs;
-          activeRegions.splice(rightIdx, 1);
-          reunitedAny = true;
+          activeRegions.splice(k, 1);
+          mergedIntoBase = true;
           break;
+        }
+      }
+      if (mergedIntoBase) continue;
+    }
+
+    // Reunite monolithic etched substrate halves that split when the overhang came first in column order
+    // (e.g. backside re-entrant etch left overhang [0..y] before upper roof [y_trench..H]).
+    let reunitedAny = true;
+    while (reunitedAny) {
+      reunitedAny = false;
+      for (let a = 0; a < activeRegions.length && !reunitedAny; a++) {
+        const rA = activeRegions[a];
+        // Never merge conformal/semi-conformal deposited coatings across their own trench air gaps
+        if (rA.stepId && depWallStepIds.has(rA.stepId)) {
+          continue;
+        }
+        for (let b = a + 1; b < activeRegions.length && !reunitedAny; b++) {
+          const rB = activeRegions[b];
+          if (rA.materialId !== rB.materialId || rA.stepId !== rB.stepId) continue;
+          const ovStart = Math.max(rA.startCol, rB.startCol);
+          const ovEnd = Math.min(rA.endCol, rB.endCol);
+          if (ovStart > ovEnd) continue;
+
+          for (const w of etchedReentrantWalls) {
+            if (rA.stepId === w.stepId) continue;
+            const wMinX = Math.min(w.xTop, w.xBot);
+            const wMaxX = Math.max(w.xTop, w.xBot);
+            if (ovStart * dx < wMinX - dx - 1 || (ovEnd + 1) * dx > wMaxX + dx + 1) continue;
+
+            const leftReg = rA.startCol <= rB.startCol ? rA : rB;
+            const rightReg = leftReg === rA ? rB : rA;
+            const rightIdx = rightReg === rA ? a : b;
+
+            if (w.wallSide === 'left' && leftReg.endCol > w.colTop + 1) continue;
+            if (w.wallSide === 'right' && rightReg.startCol < w.colTop - 1) continue;
+
+            const extReg = w.wallSide === 'left' ? leftReg : rightReg;
+            const baseReg = w.wallSide === 'left' ? rightReg : leftReg;
+            const extCol = w.wallSide === 'left' ? ovStart - 1 : ovEnd + 1;
+            if (extCol < extReg.startCol || extCol > extReg.endCol) continue;
+
+            const extLocal = extCol - extReg.startCol;
+            const ovEdgeCol = w.wallSide === 'left' ? ovStart : ovEnd;
+            const ovBaseLocal = ovEdgeCol - baseReg.startCol;
+            if (w.targetSide === 'front') {
+              if (Math.abs(extReg.bottomYs[extLocal] - baseReg.bottomYs[ovBaseLocal]) > 120) continue;
+            } else {
+              if (Math.abs(extReg.topYs[extLocal] - baseReg.topYs[ovBaseLocal]) > 120) continue;
+            }
+
+            let validGap = true;
+            for (let c = ovStart; c <= ovEnd; c++) {
+              const extSideTop = extReg.topYs[c - extReg.startCol];
+              const extSideBot = extReg.bottomYs[c - extReg.startCol];
+              const baseTop = baseReg.topYs[c - baseReg.startCol];
+              const baseBot = baseReg.bottomYs[c - baseReg.startCol];
+              if (w.targetSide === 'front') {
+                if (baseTop >= extSideBot - 1) {
+                  validGap = false;
+                  break;
+                }
+              } else {
+                if (extSideTop >= baseBot - 1) {
+                  validGap = false;
+                  break;
+                }
+              }
+            }
+            if (!validGap) continue;
+
+            const newStart = Math.min(leftReg.startCol, rightReg.startCol);
+            const newEnd = Math.max(leftReg.endCol, rightReg.endCol);
+            const newTopYs: number[] = [];
+            const newBottomYs: number[] = [];
+            for (let c = newStart; c <= newEnd; c++) {
+              const inL = c >= leftReg.startCol && c <= leftReg.endCol;
+              const inR = c >= rightReg.startCol && c <= rightReg.endCol;
+              if (inL && inR) {
+                const li = c - leftReg.startCol;
+                const ri = c - rightReg.startCol;
+                newTopYs.push(Math.max(leftReg.topYs[li], rightReg.topYs[ri]));
+                newBottomYs.push(Math.min(leftReg.bottomYs[li], rightReg.bottomYs[ri]));
+              } else if (inL) {
+                const li = c - leftReg.startCol;
+                newTopYs.push(leftReg.topYs[li]);
+                newBottomYs.push(leftReg.bottomYs[li]);
+              } else {
+                const ri = c - rightReg.startCol;
+                newTopYs.push(rightReg.topYs[ri]);
+                newBottomYs.push(rightReg.bottomYs[ri]);
+              }
+            }
+            leftReg.startCol = newStart;
+            leftReg.endCol = newEnd;
+            leftReg.topYs = newTopYs;
+            leftReg.bottomYs = newBottomYs;
+            activeRegions.splice(rightIdx, 1);
+            reunitedAny = true;
+            break;
+          }
         }
       }
     }
@@ -8565,6 +8747,8 @@ export function buildRenderPolygons(
   };
 
   const hasSeparateWedgeRegion = (w: ScallopWall, reg: ActiveRegion): boolean => {
+    const list = regsByStep.get(`${reg.materialId}::${reg.stepId || ''}`);
+    if (!list || list.length < 2) return false;
     const wMinC = Math.max(0, Math.floor((Math.min(w.xTop, w.xBot) + 1e-6) / dx));
     const wMaxC = Math.min(
       columns.length - 1,
@@ -8572,25 +8756,19 @@ export function buildRenderPolygons(
     );
     const wMinY = Math.min(w.yTop, w.yBot);
     const wMaxY = Math.max(w.yTop, w.yBot);
-    return activeRegions.some((other) => {
-      if (
-        other === reg ||
-        other.materialId !== reg.materialId ||
-        other.stepId !== reg.stepId
-      ) {
-        return false;
-      }
+    for (const other of list) {
+      if (other === reg) continue;
       const cA = Math.max(other.startCol, wMinC);
       const cB = Math.min(other.endCol, wMaxC);
-      if (cA > cB) return false;
+      if (cA > cB) continue;
       for (let c = cA; c <= cB; c++) {
         const idx = c - other.startCol;
         if (other.bottomYs[idx] < wMaxY - 5 && other.topYs[idx] > wMinY + 5) {
           return true;
         }
       }
-      return false;
-    });
+    }
+    return false;
   };
 
   const stepOrder = new Map<string, number>();
@@ -8630,9 +8808,53 @@ export function buildRenderPolygons(
     return true;
   };
 
-  const findPreferredWall = (pred: (w: ScallopWall) => boolean, stepId?: string): ScallopWall | undefined => {
+  // Index scallopWalls into 8 exact (targetSide, wallSide, colTop/colBot) maps for O(1) column-loop lookups
+  const frontLeftByColTop = new Map<number, ScallopWall[]>();
+  const frontLeftByColBot = new Map<number, ScallopWall[]>();
+  const frontRightByColTop = new Map<number, ScallopWall[]>();
+  const frontRightByColBot = new Map<number, ScallopWall[]>();
+  const backLeftByColTop = new Map<number, ScallopWall[]>();
+  const backLeftByColBot = new Map<number, ScallopWall[]>();
+  const backRightByColTop = new Map<number, ScallopWall[]>();
+  const backRightByColBot = new Map<number, ScallopWall[]>();
+  const pushMapBucket = (map: Map<number, ScallopWall[]>, key: number, w: ScallopWall) => {
+    let arr = map.get(key);
+    if (!arr) {
+      arr = [];
+      map.set(key, arr);
+    }
+    arr.push(w);
+  };
+  for (let i = 0; i < scallopWalls.length; i++) {
+    const w = scallopWalls[i];
+    if (w.targetSide === 'front') {
+      if (w.wallSide === 'left') {
+        pushMapBucket(frontLeftByColTop, w.colTop, w);
+        pushMapBucket(frontLeftByColBot, w.colBot, w);
+      } else {
+        pushMapBucket(frontRightByColTop, w.colTop, w);
+        pushMapBucket(frontRightByColBot, w.colBot, w);
+      }
+    } else {
+      if (w.wallSide === 'left') {
+        pushMapBucket(backLeftByColTop, w.colTop, w);
+        pushMapBucket(backLeftByColBot, w.colBot, w);
+      } else {
+        pushMapBucket(backRightByColTop, w.colTop, w);
+        pushMapBucket(backRightByColBot, w.colBot, w);
+      }
+    }
+  }
+
+  const findPreferredWallInList = (
+    list: ScallopWall[] | undefined,
+    pred: (w: ScallopWall) => boolean,
+    stepId?: string
+  ): ScallopWall | undefined => {
+    if (!list || list.length === 0) return undefined;
     let fallback: ScallopWall | undefined;
-    for (const w of scallopWalls) {
+    for (let i = 0; i < list.length; i++) {
+      const w = list[i];
       if (!pred(w)) continue;
       if (stepId && w.stepId === stepId) return w;
       if (!fallback) fallback = w;
@@ -8640,10 +8862,18 @@ export function buildRenderPolygons(
     return fallback;
   };
 
-  const findLatestUnderlyingWall = (pred: (w: ScallopWall) => boolean): ScallopWall | undefined => {
+  const findPreferredWall = (pred: (w: ScallopWall) => boolean, stepId?: string): ScallopWall | undefined =>
+    findPreferredWallInList(scallopWalls, pred, stepId);
+
+  const findLatestUnderlyingWallInList = (
+    list: ScallopWall[] | undefined,
+    pred: (w: ScallopWall) => boolean
+  ): ScallopWall | undefined => {
+    if (!list || list.length === 0) return undefined;
     let best: ScallopWall | undefined;
     let bestOrd = -Infinity;
-    for (const w of scallopWalls) {
+    for (let i = 0; i < list.length; i++) {
+      const w = list[i];
       if (!pred(w)) continue;
       const ord = getStepOrder(w.stepId);
       if (ord >= bestOrd) {
@@ -8659,23 +8889,22 @@ export function buildRenderPolygons(
     idCounter++;
     const pts: { x: number; y: number }[] = [];
     const lastIdx = reg.bottomYs.length - 1;
+    const sameStepRegs = regsByStep.get(`${reg.materialId}::${reg.stepId || ''}`);
     const seamCols = stepRegionSeamXs.get(`${reg.materialId}::${reg.stepId || ''}`);
     const mouthCols = new Set<number>();
-    for (const w of scallopWalls) {
-      if (!w.isReentrant || w.isDepositionWall || w.stepId === reg.stepId) continue;
+    for (let mIdx = 0; mIdx < etchedReentrantWalls.length; mIdx++) {
+      const w = etchedReentrantWalls[mIdx];
+      if (w.stepId === reg.stepId) continue;
       mouthCols.add(w.wallSide === 'left' ? w.colTop + 1 : w.colTop);
     }
 
     // Standalone inner overhang wings (front/back) and outer re-entrant wedge regions
     const standaloneFrontLeftInner = reg.stepId
-      ? scallopWalls.find(
+      ? frontLeftByColTop.get(reg.endCol)?.find(
           (w) =>
             w.stepId === reg.stepId &&
-            w.targetSide === 'front' &&
-            w.wallSide === 'left' &&
             Boolean(w.isReentrant) &&
             w.colBot < w.colTop &&
-            reg.endCol === w.colTop &&
             reg.startCol === w.colBot + 1 &&
             reg.bottomYs[0] > w.yBot + 5 &&
             Math.min(reg.topYs[lastIdx], w.yTop) - Math.max(reg.bottomYs[lastIdx], w.yBot) > 5
@@ -8683,14 +8912,11 @@ export function buildRenderPolygons(
       : undefined;
 
     const standaloneFrontRightInner = reg.stepId
-      ? scallopWalls.find(
+      ? frontRightByColTop.get(reg.startCol)?.find(
           (w) =>
             w.stepId === reg.stepId &&
-            w.targetSide === 'front' &&
-            w.wallSide === 'right' &&
             Boolean(w.isReentrant) &&
             w.colBot > w.colTop &&
-            reg.startCol === w.colTop &&
             reg.endCol === w.colBot - 1 &&
             reg.bottomYs[lastIdx] > w.yBot + 5 &&
             Math.min(reg.topYs[0], w.yTop) - Math.max(reg.bottomYs[0], w.yBot) > 5
@@ -8698,14 +8924,11 @@ export function buildRenderPolygons(
       : undefined;
 
     const standaloneBackLeftInner = reg.stepId
-      ? scallopWalls.find(
+      ? backLeftByColTop.get(reg.endCol)?.find(
           (w) =>
             w.stepId === reg.stepId &&
-            w.targetSide === 'back' &&
-            w.wallSide === 'left' &&
             Boolean(w.isReentrant) &&
             w.colBot < w.colTop &&
-            reg.endCol === w.colTop &&
             reg.startCol === w.colBot + 1 &&
             reg.topYs[0] < w.yBot - 5 &&
             Math.min(reg.topYs[lastIdx], w.yBot) - Math.max(reg.bottomYs[lastIdx], w.yTop) > 5
@@ -8713,14 +8936,11 @@ export function buildRenderPolygons(
       : undefined;
 
     const standaloneBackRightInner = reg.stepId
-      ? scallopWalls.find(
+      ? backRightByColTop.get(reg.startCol)?.find(
           (w) =>
             w.stepId === reg.stepId &&
-            w.targetSide === 'back' &&
-            w.wallSide === 'right' &&
             Boolean(w.isReentrant) &&
             w.colBot > w.colTop &&
-            reg.startCol === w.colTop &&
             reg.endCol === w.colBot - 1 &&
             reg.topYs[lastIdx] < w.yBot - 5 &&
             Math.min(reg.topYs[0], w.yBot) - Math.max(reg.bottomYs[0], w.yTop) > 5
@@ -8728,46 +8948,55 @@ export function buildRenderPolygons(
       : undefined;
 
     // Outer re-entrant wedge regions (tucked under/over an earlier re-entrant wall)
-    const wedgeFrontLeft = findPreferredWall(
-      (w) =>
-        w.targetSide === 'front' &&
-        w.wallSide === 'left' &&
-        Boolean(w.isReentrant) &&
-        w.stepId !== reg.stepId &&
-        reg.endCol <= w.colTop + 1 &&
-        reg.startCol * dx >= Math.min(w.xTop, w.xBot) - dx - 1 &&
-        reg.endCol === Math.floor((w.xTop - 1e-6) / dx) &&
-        reg.bottomYs[lastIdx] <= w.yBot + 5 &&
-        reg.topYs[lastIdx] < w.yTop - 5 &&
-        reg.topYs[0] > w.yBot + 5
-    );
+    const wedgeFrontLeft =
+      allReentrantWalls.length > 0
+        ? findPreferredWallInList(
+            allReentrantWalls,
+            (w) =>
+              w.targetSide === 'front' &&
+              w.wallSide === 'left' &&
+              w.stepId !== reg.stepId &&
+              reg.endCol <= w.colTop + 1 &&
+              reg.startCol * dx >= Math.min(w.xTop, w.xBot) - dx - 1 &&
+              reg.endCol === Math.floor((w.xTop - 1e-6) / dx) &&
+              reg.bottomYs[lastIdx] <= w.yBot + 5 &&
+              reg.topYs[lastIdx] < w.yTop - 5 &&
+              reg.topYs[0] > w.yBot + 5
+          )
+        : undefined;
 
-    const wedgeBackLeft = findPreferredWall(
-      (w) =>
-        w.targetSide === 'back' &&
-        w.wallSide === 'left' &&
-        Boolean(w.isReentrant) &&
-        w.stepId !== reg.stepId &&
-        reg.endCol <= w.colTop + 1 &&
-        reg.startCol * dx >= Math.min(w.xTop, w.xBot) - dx - 1 &&
-        reg.endCol === Math.floor((w.xTop - 1e-6) / dx) &&
-        reg.topYs[lastIdx] >= w.yBot - 5 &&
-        reg.bottomYs[lastIdx] > w.yTop + 5 &&
-        reg.bottomYs[0] < w.yBot - 5
-    );
+    const wedgeBackLeft =
+      allReentrantWalls.length > 0
+        ? findPreferredWallInList(
+            allReentrantWalls,
+            (w) =>
+              w.targetSide === 'back' &&
+              w.wallSide === 'left' &&
+              w.stepId !== reg.stepId &&
+              reg.endCol <= w.colTop + 1 &&
+              reg.startCol * dx >= Math.min(w.xTop, w.xBot) - dx - 1 &&
+              reg.endCol === Math.floor((w.xTop - 1e-6) / dx) &&
+              reg.topYs[lastIdx] >= w.yBot - 5 &&
+              reg.bottomYs[lastIdx] > w.yTop + 5 &&
+              reg.bottomYs[0] < w.yBot - 5
+          )
+        : undefined;
 
-    const wedgeBackRight = findPreferredWall(
-      (w) =>
-        w.targetSide === 'back' &&
-        w.wallSide === 'right' &&
-        Boolean(w.isReentrant) &&
-        w.stepId !== reg.stepId &&
-        reg.startCol === Math.floor((w.xTop + 1e-6) / dx) &&
-        (reg.endCol + 1) * dx <= Math.max(w.xTop, w.xBot) + dx + 1 &&
-        reg.topYs[0] >= w.yBot - 5 &&
-        reg.bottomYs[0] > w.yTop + 5 &&
-        reg.bottomYs[lastIdx] < w.yBot - 5
-    );
+    const wedgeBackRight =
+      allReentrantWalls.length > 0
+        ? findPreferredWallInList(
+            allReentrantWalls,
+            (w) =>
+              w.targetSide === 'back' &&
+              w.wallSide === 'right' &&
+              w.stepId !== reg.stepId &&
+              reg.startCol === Math.floor((w.xTop + 1e-6) / dx) &&
+              (reg.endCol + 1) * dx <= Math.max(w.xTop, w.xBot) + dx + 1 &&
+              reg.topYs[0] >= w.yBot - 5 &&
+              reg.bottomYs[0] > w.yTop + 5 &&
+              reg.bottomYs[lastIdx] < w.yBot - 5
+          )
+        : undefined;
 
     // Helper to look up a same-step neighbor region's top or bottom Y at an adjacent column within [yMin, yMax]
     const findNeighborEdgeY = (
@@ -8776,10 +9005,9 @@ export function buildRenderPolygons(
       yMin: number,
       yMax: number
     ): number | undefined => {
-      for (const other of activeRegions) {
-        if (other === reg || other.materialId !== reg.materialId || other.stepId !== reg.stepId) {
-          continue;
-        }
+      if (!sameStepRegs || sameStepRegs.length < 2) return undefined;
+      for (const other of sameStepRegs) {
+        if (other === reg) continue;
         if (col >= other.startCol && col <= other.endCol) {
           const idx = col - other.startCol;
           const val = edge === 'top' ? other.topYs[idx] : other.bottomYs[idx];
@@ -8803,12 +9031,11 @@ export function buildRenderPolygons(
     // Split outer re-entrant wall matchers for thin conformal coatings (< overhang width)
     // where a single underlying etched re-entrant wall spans across floor + detached diagonal ribbon(s).
     let partialOuterFrontLeft: { wall: ScallopWall; splitCol: number } | undefined;
-    for (const w of scallopWalls) {
+    for (const w of allReentrantWalls) {
       const wBotCol = getWallBotCol(w);
       if (
         w.targetSide !== 'front' ||
         w.wallSide !== 'left' ||
-        !w.isReentrant ||
         w.stepId === reg.stepId ||
         reg.startCol > w.colTop ||
         reg.startCol < wBotCol - 1 ||
@@ -8830,12 +9057,11 @@ export function buildRenderPolygons(
     }
 
     let partialOuterFrontRight: { wall: ScallopWall; splitCol: number } | undefined;
-    for (const w of scallopWalls) {
+    for (const w of allReentrantWalls) {
       const wBotCol = getWallBotCol(w);
       if (
         w.targetSide !== 'front' ||
         w.wallSide !== 'right' ||
-        !w.isReentrant ||
         w.stepId === reg.stepId ||
         reg.endCol < w.colTop ||
         reg.endCol > wBotCol + 1 ||
@@ -8857,12 +9083,11 @@ export function buildRenderPolygons(
     }
 
     let partialOuterBackRight: { wall: ScallopWall; splitCol: number } | undefined;
-    for (const w of scallopWalls) {
+    for (const w of allReentrantWalls) {
       const wBotCol = getWallBotCol(w);
       if (
         w.targetSide !== 'back' ||
         w.wallSide !== 'right' ||
-        !w.isReentrant ||
         w.stepId === reg.stepId ||
         reg.endCol < w.colTop ||
         reg.endCol > wBotCol + 1 ||
@@ -8884,12 +9109,11 @@ export function buildRenderPolygons(
     }
 
     let partialOuterBackLeft: { wall: ScallopWall; splitCol: number } | undefined;
-    for (const w of scallopWalls) {
+    for (const w of allReentrantWalls) {
       const wBotCol = getWallBotCol(w);
       if (
         w.targetSide !== 'back' ||
         w.wallSide !== 'left' ||
-        !w.isReentrant ||
         w.stepId === reg.stepId ||
         reg.startCol > w.colTop ||
         reg.startCol < wBotCol - 1 ||
@@ -8912,12 +9136,11 @@ export function buildRenderPolygons(
 
     // Detached diagonal ribbon regions resting against upper slice of an underlying re-entrant wall
     const diagOuterFrontLeft = (() => {
-      for (const w of scallopWalls) {
+      for (const w of allReentrantWalls) {
         const wBotCol = getWallBotCol(w);
         if (
           w.targetSide !== 'front' ||
           w.wallSide !== 'left' ||
-          !w.isReentrant ||
           w.stepId === reg.stepId ||
           reg.endCol !== w.colTop ||
           reg.startCol <= wBotCol ||
@@ -8934,12 +9157,11 @@ export function buildRenderPolygons(
     })();
 
     const diagOuterFrontRight = (() => {
-      for (const w of scallopWalls) {
+      for (const w of allReentrantWalls) {
         const wBotCol = getWallBotCol(w);
         if (
           w.targetSide !== 'front' ||
           w.wallSide !== 'right' ||
-          !w.isReentrant ||
           w.stepId === reg.stepId ||
           reg.startCol > w.colTop ||
           (reg.startCol < w.colTop && seamCols?.has(w.colTop + 1)) ||
@@ -8958,12 +9180,11 @@ export function buildRenderPolygons(
     })();
 
     const diagOuterBackLeft = (() => {
-      for (const w of scallopWalls) {
+      for (const w of allReentrantWalls) {
         const wBotCol = getWallBotCol(w);
         if (
           w.targetSide !== 'back' ||
           w.wallSide !== 'left' ||
-          !w.isReentrant ||
           w.stepId === reg.stepId ||
           reg.endCol !== w.colTop ||
           reg.topYs[lastIdx] >= w.yBot - 5
@@ -8984,12 +9205,11 @@ export function buildRenderPolygons(
     })();
 
     const diagOuterBackRight = (() => {
-      for (const w of scallopWalls) {
+      for (const w of allReentrantWalls) {
         const wBotCol = getWallBotCol(w);
         if (
           w.targetSide !== 'back' ||
           w.wallSide !== 'right' ||
-          !w.isReentrant ||
           w.stepId === reg.stepId ||
           reg.startCol !== w.colTop ||
           reg.topYs[0] >= w.yBot - 5
@@ -9011,13 +9231,13 @@ export function buildRenderPolygons(
 
     // Connected outer climbing / inner overhang walls
     const reentrantOuterFrontLeft =
-      partialOuterFrontLeft || diagOuterFrontLeft
+      partialOuterFrontLeft || diagOuterFrontLeft || allReentrantWalls.length === 0
         ? undefined
-        : findPreferredWall(
+        : findPreferredWallInList(
+            allReentrantWalls,
             (w) =>
               w.targetSide === 'front' &&
               w.wallSide === 'left' &&
-              Boolean(w.isReentrant) &&
               w.stepId !== reg.stepId &&
               reg.startCol <= w.colTop &&
               reg.endCol > w.colTop &&
@@ -9041,13 +9261,10 @@ export function buildRenderPolygons(
 
     const reentrantInnerFrontRightOverhang =
       !standaloneFrontRightInner && reg.stepId
-        ? scallopWalls.find(
+        ? frontRightByColTop.get(reg.startCol)?.find(
             (w) =>
               w.stepId === reg.stepId &&
-              w.targetSide === 'front' &&
-              w.wallSide === 'right' &&
               Boolean(w.isReentrant) &&
-              w.colTop === reg.startCol &&
               w.colBot > w.colTop &&
               reg.endCol > w.colBot &&
               reg.bottomYs[w.colBot + 1 - reg.startCol] >= w.yTop - 5 &&
@@ -9060,13 +9277,10 @@ export function buildRenderPolygons(
 
     const reentrantInnerBackRightOverhang =
       !standaloneBackRightInner && reg.stepId
-        ? scallopWalls.find(
+        ? backRightByColTop.get(reg.startCol)?.find(
             (w) =>
               w.stepId === reg.stepId &&
-              w.targetSide === 'back' &&
-              w.wallSide === 'right' &&
               Boolean(w.isReentrant) &&
-              w.colTop === reg.startCol &&
               w.colBot > w.colTop &&
               reg.endCol > w.colBot &&
               reg.topYs[w.colBot + 1 - reg.startCol] <= w.yTop + 5 &&
@@ -9078,13 +9292,13 @@ export function buildRenderPolygons(
         : undefined;
 
     const reentrantOuterBackLeft =
-      partialOuterBackLeft || diagOuterBackLeft
+      partialOuterBackLeft || diagOuterBackLeft || allReentrantWalls.length === 0
         ? undefined
-        : findPreferredWall(
+        : findPreferredWallInList(
+            allReentrantWalls,
             (w) =>
               w.targetSide === 'back' &&
               w.wallSide === 'left' &&
-              Boolean(w.isReentrant) &&
               w.stepId !== reg.stepId &&
               reg.startCol <= w.colTop &&
               reg.endCol > w.colTop &&
@@ -9454,13 +9668,13 @@ export function buildRenderPolygons(
         : -1;
 
     const reentrantOuterFrontRight =
-      partialOuterFrontRight || diagOuterFrontRight
+      partialOuterFrontRight || diagOuterFrontRight || allReentrantWalls.length === 0
         ? undefined
-        : findPreferredWall(
+        : findPreferredWallInList(
+            allReentrantWalls,
             (w) =>
               w.targetSide === 'front' &&
               w.wallSide === 'right' &&
-              Boolean(w.isReentrant) &&
               w.stepId !== reg.stepId &&
               reg.startCol < w.colTop &&
               reg.endCol >= w.colTop &&
@@ -9486,13 +9700,10 @@ export function buildRenderPolygons(
 
     const reentrantInnerBackLeftOverhang =
       !standaloneBackLeftInner && reg.stepId
-        ? scallopWalls.find(
+        ? backLeftByColTop.get(reg.endCol)?.find(
             (w) =>
               w.stepId === reg.stepId &&
-              w.targetSide === 'back' &&
-              w.wallSide === 'left' &&
               Boolean(w.isReentrant) &&
-              w.colTop === reg.endCol &&
               w.colBot < w.colTop &&
               reg.startCol < w.colBot &&
               (!w.isDepositionWall || reg.topYs[w.colBot - reg.startCol] > w.yTop + 5) &&
@@ -9593,17 +9804,20 @@ export function buildRenderPolygons(
         i > topStartIdx &&
         reg.topYs[i] < reg.topYs[i - 1] - 50
       ) {
-        const descendOuterRight = findPreferredWall(
-          (w) =>
-            w.targetSide === 'front' &&
-            w.wallSide === 'right' &&
-            Boolean(w.isReentrant) &&
-            w.stepId !== reg.stepId &&
-            Math.floor((w.xTop + 1e-6) / dx) === colIdx &&
-            reg.topYs[i - 1] >= w.yTop - 5 &&
-            reg.topYs[i] < w.yTop - 5 &&
-            reg.bottomYs[lastIdx] <= w.yBot + 5
-        );
+        const descendOuterRight =
+          allReentrantWalls.length > 0
+            ? findPreferredWallInList(
+                allReentrantWalls,
+                (w) =>
+                  w.targetSide === 'front' &&
+                  w.wallSide === 'right' &&
+                  w.stepId !== reg.stepId &&
+                  Math.floor((w.xTop + 1e-6) / dx) === colIdx &&
+                  reg.topYs[i - 1] >= w.yTop - 5 &&
+                  reg.topYs[i] < w.yTop - 5 &&
+                  reg.bottomYs[lastIdx] <= w.yBot + 5
+              )
+            : undefined;
         if (descendOuterRight) {
           pts.push({ x: descendOuterRight.xTop, y: descendOuterRight.yTop });
           pts.push(
@@ -9697,12 +9911,10 @@ export function buildRenderPolygons(
       }
 
       // Check for frontside left trench wall starting at colTop
-      const frontLeftWall = findPreferredWall(
+      const frontLeftWall = findPreferredWallInList(
+        frontLeftByColTop.get(colIdx),
         (w) =>
-          w.targetSide === 'front' &&
-          w.wallSide === 'left' &&
           canWallShapeRegion(w, reg) &&
-          w.colTop === colIdx &&
           (!w.isReentrant || (w.colBot >= w.colTop && (w.stepId === reg.stepId || reg.endCol > w.colBot))) &&
           reg.topYs[i] > w.yBot + 5 &&
           reg.bottomYs[i] < w.yTop - 5,
@@ -9823,12 +10035,10 @@ export function buildRenderPolygons(
       }
 
       // Check for frontside right trench wall starting at colBot
-      const frontRightWall = findPreferredWall(
+      const frontRightWall = findPreferredWallInList(
+        frontRightByColBot.get(colIdx),
         (w) =>
-          w.targetSide === 'front' &&
-          w.wallSide === 'right' &&
           canWallShapeRegion(w, reg) &&
-          w.colBot === colIdx &&
           (!w.isReentrant || (w.colBot <= w.colTop && (w.stepId === reg.stepId || reg.startCol < w.colTop))) &&
           reg.endCol >= w.colTop &&
           reg.topYs[w.colTop - reg.startCol] > w.yBot + 5 &&
@@ -9888,13 +10098,11 @@ export function buildRenderPolygons(
       }
 
       // Hug underlying backside scalloped / tapered / vertical / re-entrant trench walls on film top edge
-      const underlyingBackLeft = findLatestUnderlyingWall(
+      const underlyingBackLeft = findLatestUnderlyingWallInList(
+        backLeftByColTop.get(colIdx),
         (w) =>
-          w.targetSide === 'back' &&
-          w.wallSide === 'left' &&
           canWallUnderlieRegion(w, reg) &&
           (!w.isReentrant || w.colBot >= w.colTop) &&
-          w.colTop === colIdx &&
           reg.endCol >= w.colBot &&
           reg.topYs[i] <= w.yTop + 5 &&
           reg.topYs[w.colBot - reg.startCol] >= w.yBot - 5 &&
@@ -9923,13 +10131,11 @@ export function buildRenderPolygons(
         }
       }
 
-      const underlyingBackRight = findLatestUnderlyingWall(
+      const underlyingBackRight = findLatestUnderlyingWallInList(
+        backRightByColBot.get(colIdx),
         (w) =>
-          w.targetSide === 'back' &&
-          w.wallSide === 'right' &&
           canWallUnderlieRegion(w, reg) &&
           (!w.isReentrant || w.colBot <= w.colTop) &&
-          w.colBot === colIdx &&
           reg.startCol <= w.colTop &&
           reg.topYs[w.colTop - reg.startCol] <= w.yTop + 5 &&
           reg.topYs[i] >= w.yBot - 5 &&
@@ -10181,13 +10387,13 @@ export function buildRenderPolygons(
     }
 
     const reentrantOuterBackRight =
-      partialOuterBackRight || diagOuterBackRight
+      partialOuterBackRight || diagOuterBackRight || allReentrantWalls.length === 0
         ? undefined
-        : findPreferredWall(
+        : findPreferredWallInList(
+            allReentrantWalls,
             (w) =>
               w.targetSide === 'back' &&
               w.wallSide === 'right' &&
-              Boolean(w.isReentrant) &&
               w.stepId !== reg.stepId &&
               reg.startCol < w.colTop &&
               reg.endCol >= w.colTop &&
@@ -10258,12 +10464,10 @@ export function buildRenderPolygons(
       }
 
       // Backside right trench wall (iterating right-to-left: meets colTop first, goes up to colBot)
-      const backRightWall = findPreferredWall(
+      const backRightWall = findPreferredWallInList(
+        backRightByColTop.get(colIdx),
         (w) =>
-          w.targetSide === 'back' &&
-          w.wallSide === 'right' &&
           canWallShapeRegion(w, reg) &&
-          w.colTop === colIdx &&
           (!w.isReentrant || (w.colBot <= w.colTop && (w.stepId === reg.stepId || reg.startCol < w.colBot))) &&
           reg.topYs[i] > w.yTop + 5 &&
           reg.bottomYs[i] < w.yBot - 5,
@@ -10381,12 +10585,10 @@ export function buildRenderPolygons(
       }
 
       // Backside left trench wall (iterating right-to-left: meets colBot first, goes down to colTop)
-      const backLeftWall = findPreferredWall(
+      const backLeftWall = findPreferredWallInList(
+        backLeftByColBot.get(colIdx),
         (w) =>
-          w.targetSide === 'back' &&
-          w.wallSide === 'left' &&
           canWallShapeRegion(w, reg) &&
-          w.colBot === colIdx &&
           (!w.isReentrant || (w.colBot >= w.colTop && (w.stepId === reg.stepId || reg.endCol > w.colBot))) &&
           reg.startCol <= w.colTop &&
           reg.bottomYs[i] > w.yTop + 5,
@@ -10445,13 +10647,11 @@ export function buildRenderPolygons(
       }
 
       // Hug underlying frontside scalloped, tapered, vertical, or re-entrant trench walls cleanly
-      const underlyingFrontLeft = findLatestUnderlyingWall(
+      const underlyingFrontLeft = findLatestUnderlyingWallInList(
+        frontLeftByColBot.get(colIdx),
         (w) =>
-          w.targetSide === 'front' &&
-          w.wallSide === 'left' &&
           canWallUnderlieRegion(w, reg) &&
           (!w.isReentrant || w.colBot >= w.colTop) &&
-          w.colBot === colIdx &&
           reg.startCol <= w.colTop &&
           reg.bottomYs[w.colTop - reg.startCol] >= w.yTop - 5 &&
           reg.bottomYs[i] <= w.yBot + 5 &&
@@ -10480,13 +10680,11 @@ export function buildRenderPolygons(
         }
       }
 
-      const underlyingFrontRight = findLatestUnderlyingWall(
+      const underlyingFrontRight = findLatestUnderlyingWallInList(
+        frontRightByColTop.get(colIdx),
         (w) =>
-          w.targetSide === 'front' &&
-          w.wallSide === 'right' &&
           canWallUnderlieRegion(w, reg) &&
           (!w.isReentrant || w.colBot <= w.colTop) &&
-          w.colTop === colIdx &&
           reg.startCol <= w.colBot &&
           reg.bottomYs[i] >= w.yTop - 5 &&
           reg.bottomYs[w.colBot - reg.startCol] <= w.yBot + 5 &&
@@ -10569,10 +10767,91 @@ export function buildRenderPolygons(
 
     if (pts.length < 3) continue;
 
-    polygons.push(finalizeRenderedPolygon(`poly_${idCounter}`, reg.materialId, reg.stepId, pts));
+    const cleanedPts = cleanLoopPoints(pts);
+    if (cleanedPts.length < 3) continue;
+
+    polygons.push(finalizeRenderedPolygon(`poly_${idCounter}`, reg.materialId, reg.stepId, cleanedPts));
   }
 
   return stitchSameStepPolygons(polygons);
+}
+
+function cleanLoopPoints(pts: { x: number; y: number }[]): { x: number; y: number }[] {
+  const deduped: { x: number; y: number }[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    const prev = deduped[deduped.length - 1];
+    if (!prev || Math.abs(prev.x - p.x) > 0.05 || Math.abs(prev.y - p.y) > 0.05) {
+      deduped.push({ x: p.x, y: p.y });
+    }
+  }
+  while (deduped.length > 2) {
+    const first = deduped[0];
+    const last = deduped[deduped.length - 1];
+    if (Math.abs(first.x - last.x) <= 0.05 && Math.abs(first.y - last.y) <= 0.05) {
+      deduped.pop();
+    } else {
+      break;
+    }
+  }
+
+  const n = deduped.length;
+  if (n < 4) return deduped;
+
+  // O(N) doubly-linked ring pass removes spike folds and H/V collinear intermediates
+  const prev = new Int32Array(n);
+  const next = new Int32Array(n);
+  const alive = new Uint8Array(n);
+  const inStack = new Uint8Array(n);
+  const stack: number[] = new Array(n);
+
+  for (let i = 0; i < n; i++) {
+    prev[i] = i === 0 ? n - 1 : i - 1;
+    next[i] = i === n - 1 ? 0 : i + 1;
+    alive[i] = 1;
+    inStack[i] = 1;
+    stack[n - 1 - i] = i;
+  }
+
+  let remaining = n;
+  while (stack.length > 0 && remaining >= 4) {
+    const b = stack.pop()!;
+    inStack[b] = 0;
+    if (!alive[b]) continue;
+    const a = prev[b];
+    const c = next[b];
+    const pa = deduped[a];
+    const pb = deduped[b];
+    const pc = deduped[c];
+    const redundant =
+      (Math.abs(pa.x - pc.x) <= 0.05 && Math.abs(pa.y - pc.y) <= 0.05) ||
+      (Math.abs(pa.x - pb.x) <= 0.05 && Math.abs(pb.x - pc.x) <= 0.05) ||
+      (Math.abs(pa.y - pb.y) <= 0.05 && Math.abs(pb.y - pc.y) <= 0.05);
+    if (redundant) {
+      alive[b] = 0;
+      next[a] = c;
+      prev[c] = a;
+      remaining--;
+      if (!inStack[c]) {
+        inStack[c] = 1;
+        stack.push(c);
+      }
+      if (!inStack[a]) {
+        inStack[a] = 1;
+        stack.push(a);
+      }
+    }
+  }
+
+  const out: { x: number; y: number }[] = new Array(remaining);
+  let head = 0;
+  while (head < n && !alive[head]) head++;
+  let cur = head;
+  for (let k = 0; k < remaining; k++) {
+    out[k] = deduped[cur];
+    cur = next[cur];
+  }
+  return out;
 }
 
 function finalizeRenderedPolygon(
@@ -10592,7 +10871,8 @@ function finalizeRenderedPolygon(
   let xMin = Infinity;
   let xMax = -Infinity;
 
-  for (const p of pts) {
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
     if (p.y < yMin) yMin = p.y;
     if (p.y > yMax) yMax = p.y;
     if (p.x < xMin) xMin = p.x;
@@ -10614,59 +10894,6 @@ function finalizeRenderedPolygon(
 
 function stitchSameStepPolygons(polygons: RenderedPolygon[]): RenderedPolygon[] {
   const result = [...polygons];
-
-  const cleanLoop = (pts: { x: number; y: number }[]): { x: number; y: number }[] => {
-    const deduped: { x: number; y: number }[] = [];
-    for (const p of pts) {
-      const prev = deduped[deduped.length - 1];
-      if (!prev || Math.abs(prev.x - p.x) > 0.05 || Math.abs(prev.y - p.y) > 0.05) {
-        deduped.push({ x: p.x, y: p.y });
-      }
-    }
-    while (deduped.length > 2) {
-      const first = deduped[0];
-      const last = deduped[deduped.length - 1];
-      if (Math.abs(first.x - last.x) <= 0.05 && Math.abs(first.y - last.y) <= 0.05) {
-        deduped.pop();
-      } else {
-        break;
-      }
-    }
-    // Remove zero-area 180-degree spike folds
-    let trimmed = true;
-    while (trimmed && deduped.length >= 4) {
-      trimmed = false;
-      for (let i = 0; i < deduped.length; i++) {
-        const a = deduped[(i - 1 + deduped.length) % deduped.length];
-        const b = deduped[i];
-        const c = deduped[(i + 1) % deduped.length];
-        if (Math.abs(a.x - c.x) <= 0.05 && Math.abs(a.y - c.y) <= 0.05) {
-          deduped.splice(i, 1);
-          trimmed = true;
-          break;
-        }
-        // Collinear middle point on vertical/horizontal line (both fold-backs and same-direction intermediates)
-        if (Math.abs(a.x - b.x) <= 0.05 && Math.abs(b.x - c.x) <= 0.05) {
-          deduped.splice(i, 1);
-          trimmed = true;
-          break;
-        }
-        if (Math.abs(a.y - b.y) <= 0.05 && Math.abs(b.y - c.y) <= 0.05) {
-          deduped.splice(i, 1);
-          trimmed = true;
-          break;
-        }
-      }
-    }
-    return deduped;
-  };
-
-  for (let i = 0; i < result.length; i++) {
-    const cleaned = cleanLoop(result[i].points);
-    if (cleaned.length !== result[i].points.length && cleaned.length >= 3) {
-      result[i] = finalizeRenderedPolygon(result[i].id, result[i].materialId, result[i].stepId, cleaned);
-    }
-  }
 
   let mergedAny = true;
   while (mergedAny) {
@@ -10750,7 +10977,7 @@ function stitchSameStepPolygons(polygons: RenderedPolygon[]): RenderedPolygon[] 
             spliced.push(ptsA[k]);
           }
 
-          const cleaned = cleanLoop(spliced);
+          const cleaned = cleanLoopPoints(spliced);
           if (cleaned.length >= 3) {
             result[i] = finalizeRenderedPolygon(pA.id, pA.materialId, pA.stepId, cleaned);
             result.splice(j, 1);

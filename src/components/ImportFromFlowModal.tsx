@@ -53,6 +53,8 @@ interface ImportFromFlowModalProps {
   activeStepIndex: number;
   thicknessUnit?: ThicknessUnit;
   initialMode?: FlowImportMode;
+  renderMode?: 'hatch' | 'solid';
+  showOutlines?: boolean;
   onApplyImport: (nextFlow: ProcessFlow, nextActiveStepIndex?: number) => void;
   onClose: () => void;
   onOpenHelp?: () => void;
@@ -91,6 +93,8 @@ export const ImportFromFlowModal: React.FC<ImportFromFlowModalProps> = ({
   activeStepIndex,
   thicknessUnit = 'nm',
   initialMode = 'steps-and-masks',
+  renderMode = 'hatch',
+  showOutlines = true,
   onApplyImport,
   onClose,
   onOpenHelp,
@@ -461,9 +465,13 @@ export const ImportFromFlowModal: React.FC<ImportFromFlowModalProps> = ({
               <path
                 key={poly.id}
                 d={d}
-                fill={`url(#${patternPrefix}mat-fill-${mat.id})`}
-                stroke="#0f172a"
-                strokeWidth="0.85"
+                fill={
+                  renderMode === 'hatch'
+                    ? `url(#${patternPrefix}mat-fill-${mat.id})`
+                    : mat.color
+                }
+                stroke={showOutlines ? mat.strokeColor || '#1e293b' : 'none'}
+                strokeWidth={showOutlines ? '0.85' : '0'}
                 strokeLinejoin="round"
               />
             );

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useDeferredValue } from 'react';
 import {
   ProcessFlow,
   ProcessStep,
@@ -473,18 +473,28 @@ export default function App() {
 
   // Compute simulation mesh and polygons for the active step
   const activeMesh = useMemo(() => {
-    return simulateCrossSection(flow, activeStepIndex);
+    if (activeStepIndex < 0) {
+      return simulateCrossSection(flow, -1);
+    }
+    let enabledCount = 0;
+    for (let i = 0; i <= activeStepIndex && i < flow.steps.length; i++) {
+      if (flow.steps[i].enabled) enabledCount++;
+    }
+    return simulateCrossSection(flow, enabledCount - 1);
   }, [flow, activeStepIndex]);
 
   const activePolygons = useMemo(() => {
     return buildRenderPolygons(activeMesh, flow.materials);
   }, [activeMesh, flow.materials]);
 
+  // Defer secondary full-flow passes so active step edits and playback paint first
+  const deferredSecondaryFlow = useDeferredValue(flow);
+
   // Global vertical bounds shared across starting substrate and all enabled steps (lazy when Lock Y is active)
   const sharedYBounds = useMemo(() => {
     if (!lockSharedYScale) return undefined;
-    return computeFlowSharedYBounds(flow);
-  }, [flow, lockSharedYScale]);
+    return computeFlowSharedYBounds(deferredSecondaryFlow, true);
+  }, [deferredSecondaryFlow, lockSharedYScale]);
 
   // Identify the last enabled process step and all enabled steps after the currently selected step
   const finalEnabledStepIndex = useMemo(() => {
@@ -559,27 +569,28 @@ export default function App() {
     return laterInsetSteps[laterInsetSteps.length - 1].stepIndex;
   }, [laterInsetSteps, selectedInsetStepIndex]);
 
-  const insetEnabledSimIndex = useMemo(() => {
-    if (resolvedInsetStepIndex < 0) return -1;
-    let enabledCount = 0;
-    for (let i = 0; i <= resolvedInsetStepIndex && i < flow.steps.length; i++) {
-      if (flow.steps[i].enabled !== false) enabledCount++;
-    }
-    return enabledCount - 1;
-  }, [flow.steps, resolvedInsetStepIndex]);
-
   const isIntermediateStep =
     resolvedInsetStepIndex >= 0 && activeStepIndex < resolvedInsetStepIndex;
 
   const finalMesh = useMemo(() => {
-    if (!showFinalInset || !isIntermediateStep || insetEnabledSimIndex < 0) return null;
-    return simulateCrossSection(flow, insetEnabledSimIndex);
-  }, [showFinalInset, isIntermediateStep, flow, insetEnabledSimIndex]);
+    if (!showFinalInset || !isIntermediateStep || resolvedInsetStepIndex < 0) return null;
+    let enabledCount = 0;
+    for (
+      let i = 0;
+      i <= resolvedInsetStepIndex && i < deferredSecondaryFlow.steps.length;
+      i++
+    ) {
+      if (deferredSecondaryFlow.steps[i].enabled !== false) enabledCount++;
+    }
+    const simIdx = enabledCount - 1;
+    if (simIdx < 0) return null;
+    return simulateCrossSection(deferredSecondaryFlow, simIdx);
+  }, [showFinalInset, isIntermediateStep, deferredSecondaryFlow, resolvedInsetStepIndex]);
 
   const finalPolygons = useMemo(() => {
     if (!finalMesh) return [];
-    return buildRenderPolygons(finalMesh, flow.materials);
-  }, [finalMesh, flow.materials]);
+    return buildRenderPolygons(finalMesh, deferredSecondaryFlow.materials);
+  }, [finalMesh, deferredSecondaryFlow.materials]);
 
   const isSubstrateActive = activeStepIndex === -1;
   const activeStep = !isSubstrateActive ? flow.steps[activeStepIndex] : undefined;
@@ -1208,6 +1219,8 @@ export default function App() {
                 customZConfig={piecewiseCustomConfig}
                 sharedYBounds={sharedYBounds}
                 lockSharedYScale={lockSharedYScale}
+                renderMode={canvasRenderMode}
+                showOutlines={canvasShowOutlines}
                 isPlaying={isPlaying}
                 playSpeed={playSpeed}
                 onChangePlaySpeed={setPlaySpeed}
@@ -1299,6 +1312,8 @@ export default function App() {
                   isMaskTrackOpen={isMaskTrackOpen}
                   onToggleMaskTrack={() => setIsMaskTrackOpen((prev) => !prev)}
                   onOpenEdgeSimulator={() => setShowEdgeSimulator(true)}
+                  renderMode={canvasRenderMode}
+                  showOutlines={canvasShowOutlines}
                   onOpenMaskLevelsModal={(maskId) => {
                     setFocusMaskId(maskId);
                     setShowMaskLevels(true);
@@ -1446,6 +1461,7 @@ export default function App() {
               }
               activeStepSide={isSubstrateActive ? undefined : activeStep?.side}
               activeStepType={isSubstrateActive ? 'substrate' : activeStep?.type}
+              activeStepDisabled={!isSubstrateActive && Boolean(activeStep && !activeStep.enabled)}
               activeStepNotes={isSubstrateActive ? undefined : activeStep?.notes}
               activeLithography={
                 !isSubstrateActive && activeStep?.type === 'lithography'
@@ -1667,7 +1683,11 @@ export default function App() {
           <button
             type="button"
             onClick={handleTogglePlay}
-            className="min-h-[38px] flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 flex items-center justify-center gap-2 text-xs active:bg-slate-800 transition-colors"
+            className={`min-h-[38px] flex-1 min-w-0 px-2.5 py-1 rounded-lg border flex items-center justify-center gap-2 text-xs active:bg-slate-800 transition-colors ${
+              !isSubstrateActive && activeStep && !activeStep.enabled
+                ? 'bg-rose-950/25 border-rose-500/45'
+                : 'bg-slate-900 border-slate-700'
+            }`}
             title={isPlaying ? 'Pause Playback' : 'Play Process Sequence'}
           >
             {isPlaying ? (
@@ -1678,11 +1698,22 @@ export default function App() {
             <span className="font-mono text-sky-300 shrink-0 tabular-nums">
               {isSubstrateActive ? 'Sub' : `${activeStepIndex + 1}/${flow.steps.length}`}
             </span>
-            <span className="text-slate-200 font-medium truncate">
+            <span
+              className={`font-medium truncate ${
+                !isSubstrateActive && activeStep && !activeStep.enabled
+                  ? 'text-slate-400 line-through'
+                  : 'text-slate-200'
+              }`}
+            >
               {isSubstrateActive
                 ? 'Multi-Layer Starting Substrate Stack'
                 : activeStep?.title || 'Substrate'}
             </span>
+            {!isSubstrateActive && activeStep && !activeStep.enabled && (
+              <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 font-mono text-[9px] font-semibold shrink-0">
+                Disabled
+              </span>
+            )}
             {!isSubstrateActive && activeStep?.side === 'back' && (
               <span className="px-1 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono text-[9px] font-semibold shrink-0">
                 -Z
@@ -1820,6 +1851,8 @@ export default function App() {
           customZConfig={piecewiseCustomConfig}
           sharedYBounds={sharedYBounds}
           lockSharedYScale={lockSharedYScale}
+          renderMode={canvasRenderMode}
+          showOutlines={canvasShowOutlines}
           onOpenImportMasks={() =>
             setImportFlowModal({
               open: true,
@@ -1844,6 +1877,8 @@ export default function App() {
           flow={flow}
           isOpen={showVariantManager}
           thicknessUnit={thicknessUnit}
+          renderMode={canvasRenderMode}
+          showOutlines={canvasShowOutlines}
           onClose={() => setShowVariantManager(false)}
           onUpdateFlow={handleUpdateFlow}
           onSelectStepIndex={(idx) => {
@@ -1975,6 +2010,8 @@ export default function App() {
           onChangeAutoCompression={setPiecewiseAutoCompression}
           customZConfig={piecewiseCustomConfig}
           onChangeCustomZConfig={setPiecewiseCustomConfig}
+          defaultRenderMode={canvasRenderMode}
+          defaultShowOutlines={canvasShowOutlines}
           onSelectStepIndex={(idx) => setActiveStepIndex(idx)}
           onUpdateFlow={handleUpdateFlow}
           onOpenBatchExport={() => setShowBatchExport(true)}
@@ -1986,6 +2023,8 @@ export default function App() {
         <BatchExportModal
           flow={flow}
           thicknessUnit={thicknessUnit}
+          initialRenderMode={canvasRenderMode}
+          initialShowOutlines={canvasShowOutlines}
           onClose={() => setShowBatchExport(false)}
         />
       )}
@@ -2010,6 +2049,8 @@ export default function App() {
           activeStepIndex={activeStepIndex}
           thicknessUnit={thicknessUnit}
           initialMode={importFlowModal.initialMode}
+          renderMode={canvasRenderMode}
+          showOutlines={canvasShowOutlines}
           onApplyImport={(nextFlow, nextActiveStepIndex) => {
             setFlow(nextFlow);
             setIsPlaying(false);

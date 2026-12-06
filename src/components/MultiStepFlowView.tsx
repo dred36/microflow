@@ -60,6 +60,8 @@ interface MultiStepFlowViewProps {
   onChangeAutoCompression?: (next: number) => void;
   customZConfig?: CustomZZonesConfig;
   onChangeCustomZConfig?: (next: CustomZZonesConfig) => void;
+  defaultRenderMode?: 'hatch' | 'solid';
+  defaultShowOutlines?: boolean;
   onSelectStepIndex: (idx: number) => void;
   onUpdateFlow?: (updatedFlow: ProcessFlow) => void;
   onOpenBatchExport?: () => void;
@@ -204,6 +206,8 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
   onChangeAutoCompression,
   customZConfig: customZConfigProp,
   onChangeCustomZConfig,
+  defaultRenderMode = 'hatch',
+  defaultShowOutlines = true,
   onSelectStepIndex,
   onUpdateFlow,
   onOpenBatchExport,
@@ -219,8 +223,8 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
   const [milestonesOnly, setMilestonesOnly] = useState<boolean>(false);
   const [blockLastStepOnly, setBlockLastStepOnly] = useState<boolean>(false);
   const [includeBlockStepsDesc, setIncludeBlockStepsDesc] = useState<boolean>(false);
-  const [renderMode, setRenderMode] = useState<'hatch' | 'solid'>('hatch');
-  const [showOutlines, setShowOutlines] = useState<boolean>(true);
+  const [renderMode, setRenderMode] = useState<'hatch' | 'solid'>(defaultRenderMode);
+  const [showOutlines, setShowOutlines] = useState<boolean>(defaultShowOutlines);
 
   const [internalZScale, setInternalZScale] = useState<number>(2.0);
   const zScale = zScaleProp ?? internalZScale;
@@ -2327,27 +2331,6 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                         );
                       })}
                     </g>
-
-                    {/* Piecewise Z Breakpoint Guides (hidden in Custom Z mode to keep flowchart diagram clean) */}
-                    {cardZTransform &&
-                      cardZTransform.isActive &&
-                      piecewiseMode !== 'custom' &&
-                      cardZTransform.breakpoints.map((bp, bpIdx) => {
-                        const bpY = toScreenLocal(0, bp).y;
-                        return (
-                          <line
-                            key={`fc_bp_${bpIdx}`}
-                            x1={PAD_X}
-                            y1={bpY}
-                            x2={CARD_W - PAD_X}
-                            y2={bpY}
-                            stroke={theme === 'paper' ? '#0284c7' : '#38bdf8'}
-                            strokeOpacity="0.32"
-                            strokeWidth="0.9"
-                            strokeDasharray="4 3"
-                          />
-                        );
-                      })}
 
                     {/* Datum Line */}
                     <line
