@@ -4,6 +4,12 @@
  */
 
 import { ProcessFlow, ProcessStep, ProcessBlock } from '../types/microfab';
+import { detachVariantsForDuplicatedStep } from './variantUtils';
+import {
+  attachNewMaskToLithoStep,
+  formatMaskLevelTag,
+  getNextMaskLevelNumber,
+} from './maskUtils';
 
 export const BLOCK_PALETTE = [
   '#0ea5e9', // Sky
@@ -290,6 +296,136 @@ export function deleteBlock(flow: ProcessFlow, blockId: string): ProcessFlow {
     ...flow,
     blocks: currentBlocks,
     steps: updatedSteps,
+  };
+}
+
+/**
+ * Duplicates a fabrication block/module together with all its steps, variants,
+ * and independent lithography photomask levels, placing the copy immediately after the original.
+ */
+export function duplicateBlockInTimeline(
+  flow: ProcessFlow,
+  blockId: string
+): { flow: ProcessFlow; newBlockId: string; firstStepIndex: number } {
+  const norm = normalizeFlowBlocksOrder(flow);
+  const items = buildTimelineItems(norm);
+  const blockItemIdx = items.findIndex(
+    (it) => it.kind === 'block' && it.block.id === blockId
+  );
+  if (blockItemIdx < 0 || items[blockItemIdx].kind !== 'block') {
+    return { flow: norm, newBlockId: blockId, firstStepIndex: -1 };
+  }
+
+  const sourceItem = items[blockItemIdx];
+  const sourceBlock = sourceItem.block;
+  const now = Date.now();
+  const dupBlockId = `block_${now}_${Math.random().toString(36).slice(2, 6)}`;
+
+  const existingNamesLower = new Set(
+    (norm.blocks || []).map((b) => b.name.trim().toLowerCase())
+  );
+  let dupName = `${sourceBlock.name} (Copy)`;
+  let copyCounter = 2;
+  while (existingNamesLower.has(dupName.toLowerCase())) {
+    dupName = `${sourceBlock.name} (Copy ${copyCounter})`;
+    copyCounter += 1;
+  }
+
+  let nextMaskLvl = getNextMaskLevelNumber(norm.masks || []);
+  const lithoDupInfos: { stepId: string; dupMaskNameOverride?: string }[] = [];
+
+  const clonedSteps: ProcessStep[] = sourceItem.steps.map(({ step: original }, sIdx) => {
+    const rand = Math.random().toString(36).slice(2, 5);
+    const clonedBase: ProcessStep = {
+      ...(JSON.parse(JSON.stringify(original)) as ProcessStep),
+      id: `step_${now}_${sIdx}_${rand}`,
+      blockId: dupBlockId,
+      bookmarked: undefined,
+      bookmarkLabel: undefined,
+    };
+    const cloned = detachVariantsForDuplicatedStep(clonedBase, now + sIdx);
+
+    if (cloned.strip?.releaseRegions) {
+      cloned.strip = {
+        ...cloned.strip,
+        releaseRegions: cloned.strip.releaseRegions.map((r, rIdx) => ({
+          ...r,
+          id: `rel_${now}_${sIdx}_${rIdx}_${Math.random().toString(36).slice(2, 5)}`,
+        })),
+      };
+    }
+    if (cloned.dicing?.streets) {
+      cloned.dicing = {
+        ...cloned.dicing,
+        streets: cloned.dicing.streets.map((st, stIdx) => ({
+          ...st,
+          id: `st_${now}_${sIdx}_${stIdx}_${Math.random().toString(36).slice(2, 5)}`,
+        })),
+      };
+    }
+
+    if (cloned.type === 'lithography' && cloned.lithography) {
+      const tag = formatMaskLevelTag(nextMaskLvl);
+      nextMaskLvl += 1;
+      const rawMaskLabel = (cloned.lithography.maskName || '')
+        .replace(/^MASK\s+\d+:\s*/i, '')
+        .trim();
+      let dupMaskNameOverride: string | undefined;
+      if (rawMaskLabel) {
+        const copyLabel = /\(copy\)$/i.test(rawMaskLabel)
+          ? rawMaskLabel
+          : `${rawMaskLabel} (COPY)`;
+        dupMaskNameOverride = `MASK ${tag}: ${copyLabel.toUpperCase()}`;
+      }
+      cloned.lithography = {
+        ...cloned.lithography,
+        maskId: undefined,
+        maskName: undefined,
+        windows: (cloned.lithography.windows || []).map((w, wIdx) => ({
+          ...w,
+          id: `w_${now}_${sIdx}_${wIdx}`,
+        })),
+      };
+      lithoDupInfos.push({ stepId: cloned.id, dupMaskNameOverride });
+    }
+
+    return cloned;
+  });
+
+  const dupBlock: ProcessBlock = {
+    ...sourceBlock,
+    id: dupBlockId,
+    name: dupName,
+    collapsed: false,
+  };
+
+  const dupItem: TimelineItem = {
+    kind: 'block',
+    block: dupBlock,
+    steps: clonedSteps.map((step) => ({ step, idx: -1 })),
+  };
+
+  const nextItems = [...items];
+  nextItems.splice(blockItemIdx + 1, 0, dupItem);
+  let nextFlow = rebuildFlowFromTimelineItems(norm, nextItems);
+
+  for (const info of lithoDupInfos) {
+    nextFlow = attachNewMaskToLithoStep(
+      nextFlow,
+      info.stepId,
+      info.dupMaskNameOverride ? { name: info.dupMaskNameOverride } : undefined
+    );
+  }
+
+  const firstStepIndex =
+    clonedSteps.length > 0
+      ? nextFlow.steps.findIndex((s) => s.id === clonedSteps[0].id)
+      : -1;
+
+  return {
+    flow: nextFlow,
+    newBlockId: dupBlockId,
+    firstStepIndex,
   };
 }
 

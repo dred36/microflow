@@ -117,11 +117,13 @@ interface StepEditorProps {
   flow?: ProcessFlow;
   step: ProcessStep;
   waferWidth: number;
+  waferZBounds?: { minY: number; maxY: number };
   materials: Material[];
   etchRecipes?: EtchRecipe[];
   tools?: CleanroomTool[];
   thicknessUnit?: ThicknessUnit;
   onUpdateStep: (updated: ProcessStep) => void;
+  historyRevision?: number;
   onOpenMaterialsModal: () => void;
   onOpenEtchLibrary?: () => void;
   onOpenToolLibrary?: () => void;
@@ -148,6 +150,7 @@ interface RegionUmInputProps {
   valueNm: number;
   minNm?: number;
   maxNm: number;
+  decimals?: number;
   onCommitNm: (valNm: number) => void;
   ariaLabel?: string;
 }
@@ -156,10 +159,11 @@ const RegionUmInput: React.FC<RegionUmInputProps> = ({
   valueNm,
   minNm = 0,
   maxNm,
+  decimals = 2,
   onCommitNm,
   ariaLabel,
 }) => {
-  const formatted = (valueNm / 1000).toFixed(2);
+  const formatted = (valueNm / 1000).toFixed(decimals);
   const [isFocused, setIsFocused] = useState(false);
   const [draft, setDraft] = useState(formatted);
   const debounceRef = useRef<number | null>(null);
@@ -327,11 +331,13 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   flow,
   step: propStep,
   waferWidth,
+  waferZBounds,
   materials,
   etchRecipes,
   tools: toolsProp,
   thicknessUnit = 'nm',
   onUpdateStep,
+  historyRevision = 0,
   onOpenMaterialsModal,
   onOpenEtchLibrary,
   onOpenToolLibrary,
@@ -379,6 +385,19 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   }, []);
 
   useEffect(() => () => flushContinuousUpdate(), [flushContinuousUpdate]);
+
+  const prevHistoryRevisionRef = useRef(historyRevision);
+  useEffect(() => {
+    if (prevHistoryRevisionRef.current !== historyRevision) {
+      prevHistoryRevisionRef.current = historyRevision;
+      if (throttleTimerRef.current !== null) {
+        window.clearTimeout(throttleTimerRef.current);
+        throttleTimerRef.current = null;
+      }
+      pendingStepRef.current = null;
+      setOptimisticStep(null);
+    }
+  }, [historyRevision]);
 
   const prevPropStepIdRef = useRef(propStep.id);
   useEffect(() => {
@@ -4426,15 +4445,24 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                 <span className="text-emerald-300 font-medium">Pick Canvas</span> to select pockets or drag an X range to keep intact.
                               </p>
                             ) : (
-                              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                              <div className="space-y-1.5 max-h-64 overflow-y-auto pr-0.5">
                                 {regions.map((reg, rIdx) => {
                                   const lo = Math.min(reg.xStart, reg.xEnd);
                                   const hi = Math.max(reg.xStart, reg.xEnd);
                                   const hasZBand = reg.yMin !== undefined && reg.yMax !== undefined;
+                                  const zLo = hasZBand ? Math.min(reg.yMin!, reg.yMax!) : undefined;
+                                  const zHi = hasZBand ? Math.max(reg.yMin!, reg.yMax!) : undefined;
+                                  const defaultZMin = Math.round(waferZBounds?.minY ?? 0);
+                                  const defaultZMax = Math.max(
+                                    defaultZMin + 20,
+                                    Math.round(waferZBounds?.maxY ?? 3000)
+                                  );
+                                  const zBoundFloor = Math.min(-500000, defaultZMin - 10000);
+                                  const zBoundCeil = Math.max(500000, defaultZMax + 10000);
                                   return (
                                     <div
                                       key={reg.id}
-                                      className="p-1.5 rounded-md bg-slate-950/90 border border-slate-800 space-y-1"
+                                      className="p-1.5 rounded-md bg-slate-950/90 border border-slate-800 space-y-1.5"
                                     >
                                       <div className="flex items-center justify-between gap-1.5">
                                         <div className="flex items-center gap-1 min-w-0">
@@ -4442,11 +4470,12 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                             K{rIdx + 1}
                                           </span>
                                           <span className="text-[9.5px] font-mono text-slate-400 truncate tabular-nums">
-                                            Keep ΔX = {formatThickness(hi - lo, thicknessUnit)}
+                                            ΔX = {formatThickness(hi - lo, thicknessUnit)}
+                                            {hasZBand && ` · ΔZ = ${formatThickness(zHi! - zLo!, thicknessUnit)}`}
                                           </span>
                                         </div>
                                         <div className="flex items-center gap-0.5 shrink-0">
-                                          {hasZBand && (
+                                          {hasZBand ? (
                                             <button
                                               type="button"
                                               onClick={() =>
@@ -4459,9 +4488,26 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                                 })
                                               }
                                               className="px-1 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-[8.5px] font-mono"
-                                              title={`Protected Z-band: ${(reg.yMin! / 1000).toFixed(2)}–${(reg.yMax! / 1000).toFixed(2)} µm. Click to protect Full Z at this X range.`}
+                                              title={`Protected Z-band: ${(zLo! / 1000).toFixed(3)}–${(zHi! / 1000).toFixed(3)} µm. Click to protect Full Z at this X range.`}
                                             >
                                               Z-Band · Full Z
+                                            </button>
+                                          ) : (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                updateStripPatch({
+                                                  releaseRegions: regions.map((r) =>
+                                                    r.id === reg.id
+                                                      ? { ...r, yMin: defaultZMin, yMax: defaultZMax }
+                                                      : r
+                                                  ),
+                                                })
+                                              }
+                                              className="px-1 py-0.5 rounded bg-slate-800 hover:bg-cyan-950/60 border border-slate-700 hover:border-cyan-500/40 text-slate-300 hover:text-cyan-300 text-[8.5px] font-mono transition-colors"
+                                              title="Enable custom lower/upper Z limits for this kept region"
+                                            >
+                                              + Z Limits
                                             </button>
                                           )}
                                           <button
@@ -4482,7 +4528,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                       <div className="grid grid-cols-2 gap-1.5">
                                         <div>
                                           <label className="block text-[9px] text-slate-400 mb-0.5">
-                                            Start (µm)
+                                            X Start (µm)
                                           </label>
                                           <RegionUmInput
                                             valueNm={lo}
@@ -4503,7 +4549,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                         </div>
                                         <div>
                                           <label className="block text-[9px] text-slate-400 mb-0.5">
-                                            End (µm)
+                                            X End (µm)
                                           </label>
                                           <RegionUmInput
                                             valueNm={hi}
@@ -4523,6 +4569,61 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                           />
                                         </div>
                                       </div>
+
+                                      {hasZBand && (
+                                        <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-800/70">
+                                          <div>
+                                            <label className="block text-[9px] text-cyan-300/90 mb-0.5">
+                                              Z Min (µm)
+                                            </label>
+                                            <RegionUmInput
+                                              valueNm={zLo!}
+                                              minNm={zBoundFloor}
+                                              maxNm={zHi! - 10}
+                                              decimals={3}
+                                              ariaLabel={`Region ${rIdx + 1} Z Min in micrometers`}
+                                              onCommitNm={(valNm) => {
+                                                const nextYMin = Math.max(
+                                                  zBoundFloor,
+                                                  Math.min(zHi! - 10, valNm)
+                                                );
+                                                updateStripPatch({
+                                                  releaseRegions: regions.map((r) =>
+                                                    r.id === reg.id
+                                                      ? { ...r, yMin: nextYMin, yMax: zHi }
+                                                      : r
+                                                  ),
+                                                });
+                                              }}
+                                            />
+                                          </div>
+                                          <div>
+                                            <label className="block text-[9px] text-cyan-300/90 mb-0.5">
+                                              Z Max (µm)
+                                            </label>
+                                            <RegionUmInput
+                                              valueNm={zHi!}
+                                              minNm={zLo! + 10}
+                                              maxNm={zBoundCeil}
+                                              decimals={3}
+                                              ariaLabel={`Region ${rIdx + 1} Z Max in micrometers`}
+                                              onCommitNm={(valNm) => {
+                                                const nextYMax = Math.min(
+                                                  zBoundCeil,
+                                                  Math.max(zLo! + 10, valNm)
+                                                );
+                                                updateStripPatch({
+                                                  releaseRegions: regions.map((r) =>
+                                                    r.id === reg.id
+                                                      ? { ...r, yMin: zLo, yMax: nextYMax }
+                                                      : r
+                                                  ),
+                                                });
+                                              }}
+                                            />
+                                          </div>
+                                        </div>
+                                      )}
                                     </div>
                                   );
                                 })}

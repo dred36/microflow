@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo, useRef, useDeferredValue } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useDeferredValue, useCallback } from 'react';
 import {
   ProcessFlow,
   ProcessStep,
@@ -92,7 +92,7 @@ import { ListOrdered, Layers as LayersIcon, Sliders as SlidersIcon, X, Minimize,
 
 export default function App() {
   // Load initial process from localStorage if present, or fallback to CMOS preset
-  const [flow, setFlow] = useState<ProcessFlow>(() => {
+  const [flow, setFlowRaw] = useState<ProcessFlow>(() => {
     try {
       const saved = localStorage.getItem('microflow_current_flow') || localStorage.getItem('etchflow_current_flow');
       if (saved) {
@@ -206,9 +206,20 @@ export default function App() {
     ]
   );
 
-  const [activeStepIndex, setActiveStepIndex] = useState<number>(() =>
+  const [activeStepIndex, setActiveStepIndexRaw] = useState<number>(() =>
     flow.steps.length > 0 ? 0 : -1
   );
+  const flowRef = useRef<ProcessFlow>(flow);
+  flowRef.current = flow;
+  const activeStepIndexRef = useRef<number>(activeStepIndex);
+  activeStepIndexRef.current = activeStepIndex;
+
+  const setActiveStepIndex = useCallback((next: React.SetStateAction<number>) => {
+    const resolved =
+      typeof next === 'function' ? next(activeStepIndexRef.current) : next;
+    activeStepIndexRef.current = resolved;
+    setActiveStepIndexRaw(resolved);
+  }, []);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [playSpeed, setPlaySpeed] = useState<number>(() => appSettings.defaultPlaySpeed);
   const [thicknessUnit, setThicknessUnit] = useState<ThicknessUnit>(
@@ -281,6 +292,7 @@ export default function App() {
   const [showToolLibrary, setShowToolLibrary] = useState<boolean>(false);
   const [showMaskLevels, setShowMaskLevels] = useState<boolean>(false);
   const [focusMaskId, setFocusMaskId] = useState<string | undefined>(undefined);
+  const [maskLevelsInitialTab, setMaskLevelsInitialTab] = useState<'apertures' | 'stack' | 'gds'>('apertures');
   const [showVariables, setShowVariables] = useState<boolean>(false);
   const [showVariantManager, setShowVariantManager] = useState<boolean>(false);
   const [showPropertiesManager, setShowPropertiesManager] = useState<boolean>(false);
@@ -707,9 +719,220 @@ export default function App() {
     return buildRenderPolygons(preReleaseMesh, flow.materials);
   }, [preReleaseMesh, flow.materials]);
 
+  const activeWaferZBounds = useMemo(() => {
+    const srcPolys = preReleasePolygons ?? activePolygons;
+    const srcMesh = preReleaseMesh ?? activeMesh;
+    let minY = srcMesh.minY ?? 0;
+    let maxY = Math.max(srcMesh.maxY ?? 3000, 1000);
+    for (const poly of srcPolys) {
+      if (poly.yMin < minY) minY = poly.yMin;
+      if (poly.yMax > maxY) maxY = poly.yMax;
+    }
+    return { minY: Math.round(minY), maxY: Math.round(maxY) };
+  }, [preReleasePolygons, activePolygons, preReleaseMesh, activeMesh]);
+
+  // Process Flow Undo / Redo History Engine
+  interface FlowHistoryEntry {
+    flow: ProcessFlow;
+    activeStepIndex: number;
+  }
+
+  const MAX_FLOW_HISTORY = 60;
+  const undoStackRef = useRef<FlowHistoryEntry[]>([]);
+  const redoStackRef = useRef<FlowHistoryEntry[]>([]);
+  const lastUndoCommitRef = useRef<{ time: number; coalesceKey: string | null }>({
+    time: 0,
+    coalesceKey: null,
+  });
+  const [historyCounts, setHistoryCounts] = useState<{ undo: number; redo: number }>({
+    undo: 0,
+    redo: 0,
+  });
+  const historyCountsRef = useRef(historyCounts);
+  historyCountsRef.current = historyCounts;
+  const [historyRevision, setHistoryRevision] = useState<number>(0);
+
+  const syncHistoryCounts = useCallback(() => {
+    const undo = undoStackRef.current.length;
+    const redo = redoStackRef.current.length;
+    if (
+      historyCountsRef.current.undo !== undo ||
+      historyCountsRef.current.redo !== redo
+    ) {
+      const next = { undo, redo };
+      historyCountsRef.current = next;
+      setHistoryCounts(next);
+    }
+  }, []);
+
+  const isViewOnlyFlowChange = (prev: ProcessFlow, next: ProcessFlow): boolean => {
+    if (prev === next) return true;
+    const keys = new Set([
+      ...Object.keys(prev),
+      ...Object.keys(next),
+    ]) as Set<keyof ProcessFlow>;
+    for (const k of keys) {
+      if (k === 'blocks') {
+        const prevBlocks = prev.blocks || [];
+        const nextBlocks = next.blocks || [];
+        if (prevBlocks.length !== nextBlocks.length) return false;
+        for (let i = 0; i < prevBlocks.length; i++) {
+          const pb = prevBlocks[i];
+          const nb = nextBlocks[i];
+          if (pb === nb) continue;
+          if (
+            pb.id !== nb.id ||
+            pb.name !== nb.name ||
+            pb.color !== nb.color ||
+            pb.description !== nb.description
+          ) {
+            return false;
+          }
+        }
+        continue;
+      }
+      if (prev[k] !== next[k]) return false;
+    }
+    return true;
+  };
+
+  const canCoalesceFlowEdit = (prev: ProcessFlow, next: ProcessFlow): boolean => {
+    if (prev.steps.length !== next.steps.length) return false;
+    for (let i = 0; i < prev.steps.length; i++) {
+      const ps = prev.steps[i];
+      const ns = next.steps[i];
+      if (ps === ns) continue;
+      if (
+        ps.id !== ns.id ||
+        ps.enabled !== ns.enabled ||
+        ps.type !== ns.type ||
+        ps.blockId !== ns.blockId ||
+        ps.side !== ns.side ||
+        Boolean(ps.bookmarked) !== Boolean(ns.bookmarked) ||
+        ps.activeVariantId !== ns.activeVariantId ||
+        (ps.variants?.length ?? 0) !== (ns.variants?.length ?? 0) ||
+        (ps.strip?.releaseRegions?.length ?? 0) !== (ns.strip?.releaseRegions?.length ?? 0) ||
+        (ps.lithography?.windows?.length ?? 0) !== (ns.lithography?.windows?.length ?? 0)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const setFlowViewOnly = useCallback(
+    (updater: ProcessFlow | ((prev: ProcessFlow) => ProcessFlow)) => {
+      const prevFlow = flowRef.current;
+      const nextFlow =
+        typeof updater === 'function' ? updater(prevFlow) : updater;
+      if (nextFlow === prevFlow) return;
+      flowRef.current = nextFlow;
+      setFlowRaw(nextFlow);
+    },
+    []
+  );
+
+  const commitFlow = useCallback(
+    (
+      updater: ProcessFlow | ((prev: ProcessFlow) => ProcessFlow),
+      coalesceKey: string | null = null
+    ) => {
+      const prevFlow = flowRef.current;
+      const nextFlow =
+        typeof updater === 'function' ? updater(prevFlow) : updater;
+      if (nextFlow === prevFlow) return;
+      if (isViewOnlyFlowChange(prevFlow, nextFlow)) {
+        flowRef.current = nextFlow;
+        setFlowRaw(nextFlow);
+        return;
+      }
+
+      const now = Date.now();
+      const shouldCoalesce =
+        Boolean(coalesceKey) &&
+        lastUndoCommitRef.current.coalesceKey === coalesceKey &&
+        now - lastUndoCommitRef.current.time < 650 &&
+        canCoalesceFlowEdit(prevFlow, nextFlow);
+
+      if (!shouldCoalesce) {
+        undoStackRef.current.push({
+          flow: prevFlow,
+          activeStepIndex: activeStepIndexRef.current,
+        });
+        if (undoStackRef.current.length > MAX_FLOW_HISTORY) {
+          undoStackRef.current.shift();
+        }
+        lastUndoCommitRef.current = { time: now, coalesceKey };
+      } else {
+        lastUndoCommitRef.current.time = now;
+      }
+
+      if (redoStackRef.current.length > 0) {
+        redoStackRef.current = [];
+      }
+
+      flowRef.current = nextFlow;
+      setFlowRaw(nextFlow);
+      syncHistoryCounts();
+    },
+    [syncHistoryCounts]
+  );
+
+  const applyRestoredHistoryEntry = useCallback((entry: FlowHistoryEntry) => {
+    lastUndoCommitRef.current = { time: 0, coalesceKey: null };
+    const restoredFlow = entry.flow;
+    if (restoredFlow.id !== flowRef.current.id) {
+      skipNextZResetRef.current = true;
+    }
+    flowRef.current = restoredFlow;
+    setFlowRaw(restoredFlow);
+    const clampedIdx =
+      restoredFlow.steps.length === 0
+        ? -1
+        : Math.max(
+            -1,
+            Math.min(restoredFlow.steps.length - 1, entry.activeStepIndex)
+          );
+    setActiveStepIndex(clampedIdx);
+    setIsPlaying(false);
+    setHistoryRevision((r) => r + 1);
+  }, [setActiveStepIndex]);
+
+  const handleUndoFlow = useCallback(() => {
+    if (undoStackRef.current.length === 0) return;
+    const target = undoStackRef.current.pop()!;
+    redoStackRef.current.push({
+      flow: flowRef.current,
+      activeStepIndex: activeStepIndexRef.current,
+    });
+    if (redoStackRef.current.length > MAX_FLOW_HISTORY) {
+      redoStackRef.current.shift();
+    }
+    applyRestoredHistoryEntry(target);
+    syncHistoryCounts();
+  }, [applyRestoredHistoryEntry, syncHistoryCounts]);
+
+  const handleRedoFlow = useCallback(() => {
+    if (redoStackRef.current.length === 0) return;
+    const target = redoStackRef.current.pop()!;
+    undoStackRef.current.push({
+      flow: flowRef.current,
+      activeStepIndex: activeStepIndexRef.current,
+    });
+    if (undoStackRef.current.length > MAX_FLOW_HISTORY) {
+      undoStackRef.current.shift();
+    }
+    applyRestoredHistoryEntry(target);
+    syncHistoryCounts();
+  }, [applyRestoredHistoryEntry, syncHistoryCounts]);
+
   // Handlers
   const handleUpdateFlow = (updatedFlow: ProcessFlow) => {
-    setFlow(resolveFlowParameters(updatedFlow));
+    if (isViewOnlyFlowChange(flowRef.current, updatedFlow)) {
+      setFlowViewOnly(updatedFlow);
+      return;
+    }
+    commitFlow(resolveFlowParameters(updatedFlow));
   };
 
   const handleCreateVariable = (
@@ -718,7 +941,7 @@ export default function App() {
     unit: VariableUnit,
     description?: string
   ) => {
-    setFlow((prev) =>
+    commitFlow((prev) =>
       resolveFlowParameters({
         ...prev,
         variables: [
@@ -786,34 +1009,39 @@ export default function App() {
   };
 
   const handleUpdateStep = (updatedStep: ProcessStep) => {
-    if (activeStepIndex < 0) return;
-    const prevStep = flow.steps[activeStepIndex];
+    const curIdx = activeStepIndexRef.current;
+    if (curIdx < 0) return;
+    const curFlow = flowRef.current;
+    const prevStep = curFlow.steps[curIdx];
     const blockChanged = prevStep && updatedStep.blockId !== prevStep.blockId;
 
     if (blockChanged) {
-      const updatedFlow = applyStepUpdateToFlow(flow, activeStepIndex, updatedStep, true);
+      const updatedFlow = applyStepUpdateToFlow(curFlow, curIdx, updatedStep, true);
       const newIdx = updatedFlow.steps.findIndex((s) => s.id === updatedStep.id);
-      setFlow(updatedFlow);
-      if (newIdx >= 0 && newIdx !== activeStepIndex) {
+      commitFlow(updatedFlow);
+      if (newIdx >= 0 && newIdx !== curIdx) {
         setActiveStepIndex(newIdx);
       }
       return;
     }
 
-    setFlow((prev) => {
-      const idx = prev.steps.findIndex((s) => s.id === updatedStep.id);
-      const targetIdx = idx >= 0 ? idx : activeStepIndex;
-      if (targetIdx < 0 || targetIdx >= prev.steps.length) return prev;
-      return applyStepUpdateToFlow(prev, targetIdx, updatedStep, false);
-    });
+    commitFlow(
+      (prev) => {
+        const idx = prev.steps.findIndex((s) => s.id === updatedStep.id);
+        const targetIdx = idx >= 0 ? idx : activeStepIndexRef.current;
+        if (targetIdx < 0 || targetIdx >= prev.steps.length) return prev;
+        return applyStepUpdateToFlow(prev, targetIdx, updatedStep, false);
+      },
+      `step-edit:${updatedStep.id}`
+    );
   };
 
   const handleUpdateTitle = (title: string) => {
-    setFlow((prev) => ({ ...prev, title }));
+    commitFlow((prev) => ({ ...prev, title }), 'flow-title');
   };
 
   const handleUpdateDescription = (description: string) => {
-    setFlow((prev) => ({ ...prev, description }));
+    commitFlow((prev) => ({ ...prev, description }), 'flow-description');
   };
 
   const handleTogglePickReleaseMode = () => {
@@ -859,8 +1087,14 @@ export default function App() {
       solvent: 'HF Vapor / BOE',
       targetMaterialId: 'mat_sio2_thermal',
     };
-    const xLo = Math.max(0, Math.min(flow.substrateWidth, Math.round(Math.min(region.xStart, region.xEnd))));
-    const xHi = Math.max(0, Math.min(flow.substrateWidth, Math.round(Math.max(region.xStart, region.xEnd))));
+    const xLo = Math.max(
+      0,
+      Math.min(flow.substrateWidth, Math.round(Math.min(region.xStart, region.xEnd)))
+    );
+    const xHi = Math.max(
+      0,
+      Math.min(flow.substrateWidth, Math.round(Math.max(region.xStart, region.xEnd)))
+    );
     if (xHi - xLo < 5) return;
     const nextRegion: SacrificialReleaseRegion = {
       id: `rel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -880,6 +1114,48 @@ export default function App() {
         stripType: 'sacrificial-release',
         releaseScope: 'regions',
         releaseRegions: [...(prevStrip.releaseRegions || []), nextRegion],
+      },
+    });
+  };
+
+  const handleUpdateReleaseRegion = (
+    regionId: string,
+    patch: {
+      xStart: number;
+      xEnd: number;
+      yMin?: number;
+      yMax?: number;
+    }
+  ) => {
+    if (!activeStep || activeStep.type !== 'strip' || !activeStep.strip) return;
+    const xLo = Math.max(
+      0,
+      Math.min(flow.substrateWidth, Math.round(Math.min(patch.xStart, patch.xEnd)))
+    );
+    const xHi = Math.max(
+      0,
+      Math.min(flow.substrateWidth, Math.round(Math.max(patch.xStart, patch.xEnd)))
+    );
+    if (xHi - xLo < 5) return;
+    const hasZ = patch.yMin !== undefined && patch.yMax !== undefined;
+    const yLo = hasZ ? Math.round(Math.min(patch.yMin!, patch.yMax!)) : undefined;
+    const yHi = hasZ ? Math.round(Math.max(patch.yMin!, patch.yMax!)) : undefined;
+
+    handleUpdateStep({
+      ...activeStep,
+      strip: {
+        ...activeStep.strip,
+        releaseRegions: (activeStep.strip.releaseRegions || []).map((r) =>
+          r.id === regionId
+            ? {
+                ...r,
+                xStart: xLo,
+                xEnd: xHi,
+                yMin: yLo,
+                yMax: yHi,
+              }
+            : r
+        ),
       },
     });
   };
@@ -922,7 +1198,7 @@ export default function App() {
       ...(flow.etchLibrary?.length ? { etchLibrary: flow.etchLibrary } : {}),
       ...(flow.toolLibrary?.length ? { toolLibrary: flow.toolLibrary } : {}),
     };
-    setFlow(resolveFlowParameters(ensureFlowBlocks(ensureFlowMasks(withLibraries))));
+    commitFlow(resolveFlowParameters(ensureFlowBlocks(ensureFlowMasks(withLibraries))));
     setActiveStepIndex(preset.steps.length > 0 ? 0 : -1);
     setSelectedInsetStepIndex(null);
     setSaveSession({ omitGds: false });
@@ -931,7 +1207,7 @@ export default function App() {
   };
 
   const handleUpdateMaterials = (updatedMats: Material[]) => {
-    setFlow({ ...flow, materials: updatedMats });
+    commitFlow((prev) => ({ ...prev, materials: updatedMats }));
   };
 
   const handleUpdateEtchRecipes = (updatedCustom: EtchRecipe[]) => {
@@ -940,7 +1216,7 @@ export default function App() {
     } catch {
       // ignore
     }
-    setFlow({ ...flow, etchLibrary: updatedCustom });
+    commitFlow((prev) => ({ ...prev, etchLibrary: updatedCustom }));
   };
 
   const handleUpdateTools = (updatedCustom: CleanroomTool[]) => {
@@ -949,7 +1225,7 @@ export default function App() {
     } catch {
       // ignore
     }
-    setFlow({ ...flow, toolLibrary: updatedCustom });
+    commitFlow((prev) => ({ ...prev, toolLibrary: updatedCustom }));
   };
 
   const handleApplyToolToStep = (tool: CleanroomTool, syncSubMechanism?: boolean) => {
@@ -1222,7 +1498,7 @@ export default function App() {
         savedZ.customZConfig ?? { breakpointsNm: [], zoneGains: [1] }
       );
     }
-    setFlow(resolveFlowParameters(ensureFlowBlocks(ensureFlowMasks(newFlow))));
+    commitFlow(resolveFlowParameters(ensureFlowBlocks(ensureFlowMasks(newFlow))));
     setActiveStepIndex(newFlow.steps.length > 0 ? 0 : -1);
     setSelectedInsetStepIndex(null);
   };
@@ -1282,6 +1558,139 @@ export default function App() {
     });
   };
 
+  // Global Keyboard Shortcuts for Process Flow / Steps Undo (Ctrl/Cmd+Z) & Redo (Ctrl/Cmd+Y, Ctrl/Cmd+Shift+Z)
+  useEffect(() => {
+    const isTextEditingTarget = (target: EventTarget | null): boolean => {
+      const el = target as HTMLElement | null;
+      if (!el) return false;
+      if (el.isContentEditable) return true;
+      const tag = el.tagName;
+      if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (tag === 'INPUT') {
+        const inputType = ((el as HTMLInputElement).type || 'text').toLowerCase();
+        if (
+          inputType === 'range' ||
+          inputType === 'checkbox' ||
+          inputType === 'radio' ||
+          inputType === 'color' ||
+          inputType === 'button' ||
+          inputType === 'submit' ||
+          inputType === 'reset' ||
+          inputType === 'file'
+        ) {
+          return false;
+        }
+        return true;
+      }
+      return false;
+    };
+
+    const hasVisibleOverlay = (): boolean => {
+      const overlays = document.querySelectorAll('.fixed.inset-0');
+      for (let i = 0; i < overlays.length; i++) {
+        const el = overlays[i];
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) return true;
+      }
+      return false;
+    };
+
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+
+      const keyLower = e.key.toLowerCase();
+      const isUndo = keyLower === 'z' && !e.shiftKey;
+      const isRedo = (keyLower === 'z' && e.shiftKey) || (keyLower === 'y' && !e.shiftKey);
+      if (!isUndo && !isRedo) return;
+
+      if (
+        isTextEditingTarget(e.target) ||
+        isTextEditingTarget(document.activeElement)
+      ) {
+        return;
+      }
+
+      if (
+        showPresets ||
+        importFlowModal.open ||
+        showMaterials ||
+        showEtchLibrary ||
+        showToolLibrary ||
+        showMaskLevels ||
+        showVariables ||
+        showVariantManager ||
+        showPropertiesManager ||
+        showSpecManager ||
+        showEdgeSimulator ||
+        showRunSheet ||
+        showMultiStep ||
+        showBatchExport ||
+        showExportProcess ||
+        loadProcessModal.open ||
+        showSettings ||
+        showAbout ||
+        helpModal.open ||
+        isEditingMobileTitle ||
+        mobileDescOpen ||
+        hasVisibleOverlay()
+      ) {
+        return;
+      }
+
+      // When inline Photomask Track drawer is open on a lithography step, yield Ctrl+Z/Y to MaskEditor
+      if (
+        !isFocusFullscreen &&
+        isMaskTrackOpen &&
+        activeStep?.type === 'lithography'
+      ) {
+        return;
+      }
+
+      if (isUndo) {
+        if (undoStackRef.current.length === 0) return;
+        e.preventDefault();
+        handleUndoFlow();
+      } else if (isRedo) {
+        if (redoStackRef.current.length === 0) return;
+        e.preventDefault();
+        handleRedoFlow();
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [
+    handleUndoFlow,
+    handleRedoFlow,
+    showPresets,
+    importFlowModal.open,
+    showMaterials,
+    showEtchLibrary,
+    showToolLibrary,
+    showMaskLevels,
+    showVariables,
+    showVariantManager,
+    showPropertiesManager,
+    showSpecManager,
+    showEdgeSimulator,
+    showRunSheet,
+    showMultiStep,
+    showBatchExport,
+    showExportProcess,
+    loadProcessModal.open,
+    showSettings,
+    showAbout,
+    helpModal.open,
+    isEditingMobileTitle,
+    mobileDescOpen,
+    isFocusFullscreen,
+    isMaskTrackOpen,
+    activeStep?.type,
+  ]);
+
   return (
     <div
       style={{ backgroundColor: effectiveAppBg }}
@@ -1335,6 +1744,10 @@ export default function App() {
             })
           }
           onOpenHelp={() => openHelp('overview')}
+          canUndo={historyCounts.undo > 0}
+          canRedo={historyCounts.redo > 0}
+          onUndo={handleUndoFlow}
+          onRedo={handleRedoFlow}
         />
       )}
 
@@ -1417,6 +1830,10 @@ export default function App() {
                   }
                 }}
                 onOpenHelp={() => openHelp('timeline')}
+                canUndo={historyCounts.undo > 0}
+                canRedo={historyCounts.redo > 0}
+                onUndo={handleUndoFlow}
+                onRedo={handleRedoFlow}
               />
             </div>
           </aside>
@@ -1454,19 +1871,21 @@ export default function App() {
                   flow={flow}
                   step={activeStep}
                   waferWidth={flow.substrateWidth}
+                  waferZBounds={activeWaferZBounds}
                   materials={flow.materials}
                   etchRecipes={allEtchRecipes}
                   tools={allTools}
                   thicknessUnit={thicknessUnit}
                   onUpdateStep={handleUpdateStep}
+                  historyRevision={historyRevision}
                   onOpenMaterialsModal={() => setShowMaterials(true)}
                   onOpenEtchLibrary={() => setShowEtchLibrary(true)}
                   onOpenToolLibrary={() => setShowToolLibrary(true)}
                   onMergeMaterials={(incomingMats) => {
-                    const existingIds = new Set(flow.materials.map((m) => m.id));
+                    const existingIds = new Set(flowRef.current.materials.map((m) => m.id));
                     const missing = incomingMats.filter((m) => !existingIds.has(m.id));
                     if (missing.length > 0) {
-                      setFlow((prev) => {
+                      setFlowViewOnly((prev) => {
                         const prevIds = new Set(prev.materials.map((m) => m.id));
                         const toAdd = incomingMats.filter((m) => !prevIds.has(m.id));
                         if (toAdd.length === 0) return prev;
@@ -1489,20 +1908,23 @@ export default function App() {
                   showOutlines={canvasShowOutlines}
                   onOpenMaskLevelsModal={(maskId) => {
                     setFocusMaskId(maskId);
+                    setMaskLevelsInitialTab('apertures');
                     setShowMaskLevels(true);
                   }}
                   onCreateBlock={(name) => {
-                    const { flow: updated, block: newBlock } = createBlock(flow, name);
-                    const currentStep = updated.steps[activeStepIndex];
+                    const curFlow = flowRef.current;
+                    const curIdx = activeStepIndexRef.current;
+                    const { flow: updated, block: newBlock } = createBlock(curFlow, name);
+                    const currentStep = updated.steps[curIdx];
                     if (currentStep) {
                       const assignedFlow = assignStepToBlock(updated, currentStep.id, newBlock.id);
                       const newIdx = assignedFlow.steps.findIndex((s) => s.id === currentStep.id);
-                      setFlow(assignedFlow);
-                      if (newIdx >= 0 && newIdx !== activeStepIndex) {
+                      commitFlow(assignedFlow);
+                      if (newIdx >= 0 && newIdx !== curIdx) {
                         setActiveStepIndex(newIdx);
                       }
                     } else {
-                      setFlow(updated);
+                      commitFlow(updated);
                     }
                   }}
                   onOpenHelp={() => openHelp('steps')}
@@ -1527,17 +1949,20 @@ export default function App() {
                   onUpdateStep={handleUpdateStep}
                   onOpenMaskLevels={() => {
                     setFocusMaskId(activeStep.lithography?.maskId);
+                    setMaskLevelsInitialTab('apertures');
                     setShowMaskLevels(true);
                   }}
                   alignmentMarks={flow.alignmentMarks || []}
-                  onUpdateAlignmentMarks={(marks: GlobalAlignmentMark[]) =>
-                    setFlow((prev) =>
-                      resolveFlowParameters({
-                        ...prev,
-                        alignmentMarks: marks,
-                      })
-                    )
-                  }
+                  onUpdateAlignmentMarks={(marks: GlobalAlignmentMark[]) => {
+                    commitFlow(
+                      (prev) =>
+                        resolveFlowParameters({
+                          ...prev,
+                          alignmentMarks: marks,
+                        }),
+                      'alignment-marks'
+                    );
+                  }}
                   isMinimized={!isMaskTrackOpen}
                   onToggleMinimize={() => setIsMaskTrackOpen((prev) => !prev)}
                   isPinned={isMaskTrackPinned}
@@ -1587,6 +2012,7 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setFocusMaskId(nearbyLithoContext?.maskId);
+                      setMaskLevelsInitialTab('apertures');
                       setShowMaskLevels(true);
                     }}
                     className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-sky-400 hover:text-sky-300 transition-colors whitespace-nowrap shrink-0"
@@ -1697,6 +2123,7 @@ export default function App() {
               pickReleaseMode={pickReleaseMode}
               onTogglePickReleaseMode={handleTogglePickReleaseMode}
               onAddReleaseRegion={handleAddReleaseRegion}
+              onUpdateReleaseRegion={handleUpdateReleaseRegion}
               onRemoveReleaseRegion={handleRemoveReleaseRegion}
               onClearReleaseRegions={handleClearReleaseRegions}
               onOpenBatchExport={() => setShowBatchExport(true)}
@@ -2016,6 +2443,7 @@ export default function App() {
             setIsPlaying(false);
           }}
           initialMaskId={focusMaskId}
+          initialTab={maskLevelsInitialTab}
           onOpenVariablesModal={() => setShowVariables(true)}
           activeStepIndex={activeStepIndex}
           thicknessUnit={thicknessUnit}
@@ -2073,29 +2501,34 @@ export default function App() {
           allTools={allTools}
           onUpdateFlow={handleUpdateFlow}
           onUpdateStepAtIndex={(stepIdx, updatedStep) => {
-            const prevStep = flow.steps[stepIdx];
+            const curFlow = flowRef.current;
+            const curIdx = activeStepIndexRef.current;
+            const prevStep = curFlow.steps[stepIdx];
             const blockChanged = prevStep && updatedStep.blockId !== prevStep.blockId;
             if (blockChanged) {
               const activeStepId =
-                activeStepIndex >= 0 ? flow.steps[activeStepIndex]?.id : undefined;
-              const updatedFlow = applyStepUpdateToFlow(flow, stepIdx, updatedStep, true);
-              setFlow(updatedFlow);
+                curIdx >= 0 ? curFlow.steps[curIdx]?.id : undefined;
+              const updatedFlow = applyStepUpdateToFlow(curFlow, stepIdx, updatedStep, true);
+              commitFlow(updatedFlow);
               if (activeStepId) {
                 const newActiveIdx = updatedFlow.steps.findIndex(
                   (s) => s.id === activeStepId
                 );
-                if (newActiveIdx >= 0 && newActiveIdx !== activeStepIndex) {
+                if (newActiveIdx >= 0 && newActiveIdx !== curIdx) {
                   setActiveStepIndex(newActiveIdx);
                 }
               }
               return;
             }
-            setFlow((prev) => {
-              const idx = prev.steps.findIndex((s) => s.id === updatedStep.id);
-              const targetIdx = idx >= 0 ? idx : stepIdx;
-              if (targetIdx < 0 || targetIdx >= prev.steps.length) return prev;
-              return applyStepUpdateToFlow(prev, targetIdx, updatedStep, false);
-            });
+            commitFlow(
+              (prev) => {
+                const idx = prev.steps.findIndex((s) => s.id === updatedStep.id);
+                const targetIdx = idx >= 0 ? idx : stepIdx;
+                if (targetIdx < 0 || targetIdx >= prev.steps.length) return prev;
+                return applyStepUpdateToFlow(prev, targetIdx, updatedStep, false);
+              },
+              `props-step-edit:${updatedStep.id}`
+            );
           }}
           onCreateVariable={handleCreateVariable}
           onSelectStepIndex={(idx) => {
@@ -2136,12 +2569,15 @@ export default function App() {
           showOutlines={canvasShowOutlines}
           onUpdateFlow={handleUpdateFlow}
           onUpdateStepAtIndex={(stepIdx, updatedStep) => {
-            setFlow((prev) => {
-              const idx = prev.steps.findIndex((s) => s.id === updatedStep.id);
-              const targetIdx = idx >= 0 ? idx : stepIdx;
-              if (targetIdx < 0 || targetIdx >= prev.steps.length) return prev;
-              return applyStepUpdateToFlow(prev, targetIdx, updatedStep, false);
-            });
+            commitFlow(
+              (prev) => {
+                const idx = prev.steps.findIndex((s) => s.id === updatedStep.id);
+                const targetIdx = idx >= 0 ? idx : stepIdx;
+                if (targetIdx < 0 || targetIdx >= prev.steps.length) return prev;
+                return applyStepUpdateToFlow(prev, targetIdx, updatedStep, false);
+              },
+              `edge-step-edit:${updatedStep.id}`
+            );
           }}
           onSelectStepIndex={(idx) => {
             setActiveStepIndex(idx);
@@ -2252,7 +2688,7 @@ export default function App() {
           renderMode={canvasRenderMode}
           showOutlines={canvasShowOutlines}
           onApplyImport={(nextFlow, nextActiveStepIndex) => {
-            setFlow(nextFlow);
+            commitFlow(nextFlow);
             setIsPlaying(false);
             if (
               typeof nextActiveStepIndex === 'number' &&

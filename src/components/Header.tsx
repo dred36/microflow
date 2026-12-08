@@ -35,6 +35,8 @@ import {
   Target,
   Shield,
   Settings,
+  Undo2,
+  Redo2,
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -75,6 +77,10 @@ interface HeaderProps {
   isFullScreen?: boolean;
   onToggleFullScreen?: () => void;
   onOpenSettings?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -115,6 +121,10 @@ export const Header: React.FC<HeaderProps> = ({
   isFullScreen = false,
   onToggleFullScreen,
   onOpenSettings,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
 }) => {
   const [isEditingTitle, setIsEditingTitle] = useState<boolean>(false);
   const [titleInput, setTitleInput] = useState<string>(flow.title);
@@ -374,6 +384,40 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Primary Actions & Modals */}
       <div className="flex items-center justify-end gap-1 shrink-0 min-w-0 max-w-full flex-wrap">
+        {/* Process Flow Undo / Redo */}
+        {(onUndo || onRedo) && (
+          <div className="flex items-center bg-slate-950/90 border border-slate-700/80 rounded-md p-0.5 gap-0.5">
+            <button
+              type="button"
+              disabled={!canUndo}
+              onClick={onUndo}
+              className="p-1 rounded text-slate-300 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+              title={
+                canUndo
+                  ? 'Undo Process Step Change (Ctrl+Z / Cmd+Z)'
+                  : 'Nothing to Undo (Ctrl+Z / Cmd+Z)'
+              }
+              aria-label="Undo Process Step Change"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={!canRedo}
+              onClick={onRedo}
+              className="p-1 rounded text-slate-300 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+              title={
+                canRedo
+                  ? 'Redo Process Step Change (Ctrl+Y / Cmd+Shift+Z)'
+                  : 'Nothing to Redo (Ctrl+Y / Cmd+Shift+Z)'
+              }
+              aria-label="Redo Process Step Change"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Base Thickness Unit Switcher */}
         <div
           className="flex items-center bg-slate-950/90 border border-slate-700/80 rounded-md p-0.5 text-[10.5px]"

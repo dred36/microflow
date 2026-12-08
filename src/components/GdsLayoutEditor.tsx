@@ -355,6 +355,9 @@ interface GdsLayoutEditorProps {
 type DrawTool = 'select' | 'pan' | 'zoom' | 'rect' | 'path' | 'polygon' | 'circle' | 'section' | 'ruler';
 type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
+const MIN_GDS_CAMERA_SPAN_NM = 400;
+const MAX_GDS_CAMERA_SPAN_NM = 1_000_000_000; // 1 m (covers full 300mm+ wafers and beyond)
+
 export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
   flow,
   selectedMask,
@@ -570,6 +573,13 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
     }
   }, [selectedMask?.id]);
 
+  const maxCameraSpanNm = useMemo(() => {
+    const b = computeGdsBounds(layout.shapes, waferWidth);
+    const spanX = Number.isFinite(b.maxX - b.minX) ? Math.max(0, b.maxX - b.minX) : 0;
+    const spanY = Number.isFinite(b.maxY - b.minY) ? Math.max(0, b.maxY - b.minY) : 0;
+    return Math.max(MAX_GDS_CAMERA_SPAN_NM, waferWidth * 50, spanX * 20, spanY * 20);
+  }, [layout.shapes, waferWidth]);
+
   // Viewport camera in world nm (center + horizontal span)
   const svgContainerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -633,8 +643,8 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
       const spanY = Math.max(200, maxY - minY);
       const aspect = svgSize.w > 0 && svgSize.h > 0 ? svgSize.w / svgSize.h : 1.6;
       const neededSpanX = Math.max(
-        400,
-        Math.min(2000000, Math.max(spanX * 1.35, spanY * 1.35 * aspect))
+        MIN_GDS_CAMERA_SPAN_NM,
+        Math.min(maxCameraSpanNm, Math.max(spanX * 1.35, spanY * 1.35 * aspect))
       );
       setCamera({
         cx: (minX + maxX) * 0.5,
@@ -642,7 +652,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
         spanX: neededSpanX,
       });
     },
-    [svgSize.w, svgSize.h]
+    [svgSize.w, svgSize.h, maxCameraSpanNm]
   );
 
   // Coordinate conversions: GDS Y+ is UP; SVG Y+ is DOWN
@@ -954,7 +964,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
       layout.layers.filter((l) => l.visible).map((l) => gdsLayerKey(l.layer, l.datatype ?? 0))
     );
     const visibleLayers = new Set(layout.layers.filter((l) => l.visible).map((l) => l.layer));
-    const minHitRadius = 8 / Math.max(1e-6, pxPerNm);
+    const minHitRadius = 8 / Math.max(1e-9, pxPerNm);
     for (let i = orderedShapes.length - 1; i >= 0; i--) {
       const s = orderedShapes[i];
       const sKey = gdsLayerKey(s.layer, s.datatype ?? 0);
@@ -1249,10 +1259,10 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
       const { sx, sy } = getLocalCoords(midClientX, midClientY);
       const scale = dist / pinchStateRef.current.initialDistance;
       const nextSpanX = Math.max(
-        400,
-        Math.min(2000000, pinchStateRef.current.initialSpanX / Math.max(0.05, scale))
+        MIN_GDS_CAMERA_SPAN_NM,
+        Math.min(maxCameraSpanNm, pinchStateRef.current.initialSpanX / Math.max(0.05, scale))
       );
-      const nextPxPerNm = svgSize.w / nextSpanX;
+      const nextPxPerNm = svgSize.w > 0 ? svgSize.w / nextSpanX : pxPerNm;
       setCamera({
         cx: pinchStateRef.current.anchorWorldX - (sx - svgSize.w * 0.5) / nextPxPerNm,
         cy: pinchStateRef.current.anchorWorldY + (sy - svgSize.h * 0.5) / nextPxPerNm,
@@ -1456,17 +1466,17 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
           const boxW = Math.max(200, maxX - minX);
           const boxH = Math.max(200, maxY - minY);
           const aspect = svgSize.w > 0 && svgSize.h > 0 ? svgSize.w / svgSize.h : 1.6;
-          const boxSpanX = Math.max(400, Math.max(boxW, boxH * aspect));
+          const boxSpanX = Math.max(MIN_GDS_CAMERA_SPAN_NM, Math.max(boxW, boxH * aspect));
           if (isZoomOut) {
             const zoomOutRatio = Math.max(1.25, Math.min(8, camera.spanX / boxSpanX));
-            const nextSpanX = Math.min(2000000, camera.spanX * zoomOutRatio);
+            const nextSpanX = Math.min(maxCameraSpanNm, camera.spanX * zoomOutRatio);
             setCamera({
               cx: (minX + maxX) * 0.5,
               cy: (minY + maxY) * 0.5,
               spanX: nextSpanX,
             });
           } else {
-            const neededSpanX = Math.max(400, Math.min(2000000, boxSpanX));
+            const neededSpanX = Math.max(MIN_GDS_CAMERA_SPAN_NM, Math.min(maxCameraSpanNm, boxSpanX));
             setCamera({
               cx: (minX + maxX) * 0.5,
               cy: (minY + maxY) * 0.5,
@@ -1477,7 +1487,10 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
           const { sx, sy } = getLocalCoords(e.clientX, e.clientY);
           const anchor = screenToWorld(sx, sy, false);
           const factor = isZoomOut ? 1.65 : 0.55;
-          const nextSpanX = Math.max(400, Math.min(2000000, camera.spanX * factor));
+          const nextSpanX = Math.max(
+            MIN_GDS_CAMERA_SPAN_NM,
+            Math.min(maxCameraSpanNm, camera.spanX * factor)
+          );
           const nextPxPerNm = svgSize.w > 0 ? svgSize.w / nextSpanX : pxPerNm;
           setCamera({
             cx: anchor.x - (sx - svgSize.w * 0.5) / nextPxPerNm,
@@ -1632,19 +1645,38 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
     }
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+  const handleNativeWheelRef = useRef<(e: WheelEvent) => void>(() => {});
+  handleNativeWheelRef.current = (e: WheelEvent) => {
+    let deltaY = e.deltaY;
+    if (e.deltaMode === 1) deltaY *= 33.3;
+    else if (e.deltaMode === 2) deltaY *= 300;
+    if (Math.abs(deltaY) < 0.01) return;
+
     e.preventDefault();
     const { sx, sy } = getLocalCoords(e.clientX, e.clientY);
     const anchor = screenToWorld(sx, sy, false);
-    const factor = e.deltaY > 0 ? 1.15 : 0.87;
-    const nextSpanX = Math.max(400, Math.min(2000000, camera.spanX * factor));
-    const nextPxPerNm = svgSize.w / nextSpanX;
+    const factor = Math.pow(1.15, Math.max(-4, Math.min(4, deltaY / 100)));
+    const nextSpanX = Math.max(
+      MIN_GDS_CAMERA_SPAN_NM,
+      Math.min(maxCameraSpanNm, camera.spanX * factor)
+    );
+    const nextPxPerNm = svgSize.w > 0 ? svgSize.w / nextSpanX : pxPerNm;
     setCamera({
       cx: anchor.x - (sx - svgSize.w * 0.5) / nextPxPerNm,
       cy: anchor.y + (sy - svgSize.h * 0.5) / nextPxPerNm,
       spanX: nextSpanX,
     });
   };
+
+  useEffect(() => {
+    const el = svgContainerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => handleNativeWheelRef.current(e);
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+    };
+  }, []);
 
   // Import .gds binary file -> inspect cells and open top-cell picker + preview modal
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2224,8 +2256,12 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
     const labelSummary = useConcat
       ? `[${orderedConcatSections.map((s) => s.label).join(' → ')}]`
       : sectionLine.label;
+    const extraTabHint =
+      !useConcat && sectionLines.length >= 2
+        ? ` Separate 1:1 section tabs (${sectionLines.map((s) => s.label).join(', ')}) are available in the Cross-Section Viewer.`
+        : '';
     onNotify?.(
-      `Updated ${mapped.length} mapped reticle(s) with ${totalWins} aperture(s) along ${labelSummary}.`,
+      `Updated ${mapped.length} mapped reticle(s) with ${totalWins} aperture(s) along ${labelSummary}.${extraTabHint}`,
       'success'
     );
   };
@@ -2301,6 +2337,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
   }, [camera.spanX]);
 
   const gridLines = useMemo(() => {
+    if (!Number.isFinite(gridStepNm) || gridStepNm <= 0) return { xs: [], ys: [] };
     const viewMinX = camera.cx - camera.spanX * 0.5;
     const viewMaxX = camera.cx + camera.spanX * 0.5;
     const spanY = camera.spanX * (svgSize.h / Math.max(1, svgSize.w));
@@ -2311,8 +2348,8 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
     const ys: number[] = [];
     const startX = Math.floor(viewMinX / gridStepNm) * gridStepNm;
     const startY = Math.floor(viewMinY / gridStepNm) * gridStepNm;
-    for (let x = startX; x <= viewMaxX; x += gridStepNm) xs.push(x);
-    for (let y = startY; y <= viewMaxY; y += gridStepNm) ys.push(y);
+    for (let x = startX; x <= viewMaxX && xs.length < 200; x += gridStepNm) xs.push(x);
+    for (let y = startY; y <= viewMaxY && ys.length < 200; y += gridStepNm) ys.push(y);
     return { xs, ys };
   }, [camera, svgSize.w, svgSize.h, gridStepNm]);
 
@@ -3268,7 +3305,6 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
         {/* 2D GDS SVG Canvas */}
         <div
           ref={svgContainerRef}
-          onWheel={handleWheel}
           onContextMenu={(e) => e.preventDefault()}
           className={`relative flex-1 bg-[#050811] overflow-hidden select-none touch-none ${
             tool === 'pan' || pointerOp?.kind === 'pan'
@@ -3325,7 +3361,9 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                       fontSize="9"
                       fontFamily="JetBrains Mono, monospace"
                     >
-                      {(xNm / 1000).toFixed(1)}µm
+                      {gridStepNm >= 1_000_000
+                        ? `${+(xNm / 1_000_000).toFixed(2)}mm`
+                        : `${(xNm / 1000).toFixed(1)}µm`}
                     </text>
                   </g>
                 );
@@ -3350,7 +3388,9 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                       fontSize="9"
                       fontFamily="JetBrains Mono, monospace"
                     >
-                      {(yNm / 1000).toFixed(1)}µm
+                      {gridStepNm >= 1_000_000
+                        ? `${+(yNm / 1_000_000).toFixed(2)}mm`
+                        : `${(yNm / 1000).toFixed(1)}µm`}
                     </text>
                   </g>
                 );
@@ -4358,7 +4398,12 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
           <div className="absolute bottom-2 left-2 sm:bottom-3 sm:left-3 flex items-center gap-1.5 bg-slate-900/90 border border-slate-800 rounded-lg px-2 py-1 text-[10px] font-mono text-slate-300 backdrop-blur-sm">
             <button
               type="button"
-              onClick={() => setCamera((c) => ({ ...c, spanX: Math.max(400, c.spanX * 0.75) }))}
+              onClick={() =>
+                setCamera((c) => ({
+                  ...c,
+                  spanX: Math.max(MIN_GDS_CAMERA_SPAN_NM, c.spanX * 0.75),
+                }))
+              }
               className="p-0.5 hover:text-slate-50"
               title="Zoom In"
             >
@@ -4384,7 +4429,12 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setCamera((c) => ({ ...c, spanX: Math.min(2000000, c.spanX * 1.33) }))}
+              onClick={() =>
+                setCamera((c) => ({
+                  ...c,
+                  spanX: Math.min(maxCameraSpanNm, c.spanX * 1.33),
+                }))
+              }
               className="p-0.5 hover:text-slate-50"
               title="Zoom Out"
             >
@@ -6304,19 +6354,21 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={sectionLines.length === 0}
-                  onClick={handleToggleConcat}
-                  className={`flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold disabled:opacity-40 disabled:pointer-events-none ${
-                    concatConfig.enabled
-                      ? 'bg-indigo-600 border-indigo-400 text-white'
-                      : 'bg-slate-900 border-slate-700 text-slate-300'
-                  }`}
-                >
-                  <Link2 className="w-3 h-3" />
-                  <span>Concat</span>
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={sectionLines.length === 0}
+                    onClick={handleToggleConcat}
+                    className={`flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold disabled:opacity-40 disabled:pointer-events-none ${
+                      concatConfig.enabled
+                        ? 'bg-indigo-600 border-indigo-400 text-white'
+                        : 'bg-slate-900 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    <Link2 className="w-3 h-3" />
+                    <span>Concat</span>
+                  </button>
+                </div>
               </div>
 
               {/* Concatenation Order & Separation Gap */}
@@ -6619,7 +6671,7 @@ export const GdsLayoutEditor: React.FC<GdsLayoutEditorProps> = ({
                     ? 'bg-indigo-600 border-indigo-400 text-white shadow-sm'
                     : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-500'
                 }`}
-                title="Concatenate multiple section cuts into a single combined mask aperture"
+                title="Concatenate multiple section cuts into a single combined cross-section view"
               >
                 <Link2 className="w-3 h-3" />
                 <span>Concatenate Cuts</span>

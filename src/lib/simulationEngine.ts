@@ -146,7 +146,7 @@ interface PrefixSimCache {
   steps: CachedPrefixStep[];
 }
 
-const MAX_PREFIX_CACHES = 4;
+const MAX_PREFIX_CACHES = 8;
 const prefixSimCaches: PrefixSimCache[] = [];
 const stepSimSigCache = new WeakMap<ProcessStep, string>();
 const materialsSimSigCache = new WeakMap<Material[], string>();

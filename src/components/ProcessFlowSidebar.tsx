@@ -14,6 +14,7 @@ import {
   createBlock,
   updateBlock,
   deleteBlock,
+  duplicateBlockInTimeline,
   toggleBlockCollapsed,
   buildTimelineItems,
   moveBlockInTimeline,
@@ -94,6 +95,8 @@ import {
   GitBranch,
   FileInput,
   HelpCircle,
+  Undo2,
+  Redo2,
 } from 'lucide-react';
 
 interface ProcessFlowSidebarProps {
@@ -125,6 +128,10 @@ interface ProcessFlowSidebarProps {
   onOpenImportFlow?: () => void;
   onOpenParameters?: () => void;
   onOpenHelp?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
 }
 
 function getContrastTextColor(hex: string): string {
@@ -161,6 +168,10 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
   onOpenImportFlow,
   onOpenParameters,
   onOpenHelp,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
 }) => {
   type AddStepPlacement =
     | { mode: 'end' }
@@ -206,6 +217,9 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
   const [selectedStepIds, setSelectedStepIds] = useState<Set<string>>(() => new Set());
   const [lastBulkClickedStepId, setLastBulkClickedStepId] = useState<string | null>(null);
   const [bulkDeleteConfirm, setBulkDeleteConfirm] = useState<boolean>(false);
+  const [bulkNewModuleOpen, setBulkNewModuleOpen] = useState<boolean>(false);
+  const [bulkNewModuleName, setBulkNewModuleName] = useState<string>('');
+  const [bulkNewModuleColor, setBulkNewModuleColor] = useState<string>(BLOCK_PALETTE[0]);
   const bulkDragPreviewRef = useRef<HTMLDivElement | null>(null);
 
   const stepCardRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
@@ -1081,6 +1095,30 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
     onUpdateFlow(newFlow);
   };
 
+  const handleDuplicateBlock = (blockId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const { flow: nextFlow, firstStepIndex } = duplicateBlockInTimeline(flow, blockId);
+    onUpdateFlow(nextFlow);
+    if (firstStepIndex >= 0) {
+      onSelectStepIndex(firstStepIndex);
+      pendingScrollStepIdRef.current = nextFlow.steps[firstStepIndex]?.id ?? null;
+    }
+  };
+
+  const handleToggleBlockStepsEnabled = (blockId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const blockSteps = flow.steps.filter((s) => s.blockId === blockId);
+    if (blockSteps.length === 0) return;
+    const anyEnabled = blockSteps.some((s) => s.enabled !== false);
+    const nextEnabled = !anyEnabled;
+    onUpdateFlow({
+      ...flow,
+      steps: flow.steps.map((s) =>
+        s.blockId === blockId ? { ...s, enabled: nextEnabled } : s
+      ),
+    });
+  };
+
   const applyFlowWithActivePreserved = (nextFlow: ProcessFlow) => {
     if (nextFlow === flow) return;
     const activeStepId = activeStepIndex >= 0 ? flow.steps[activeStepIndex]?.id : null;
@@ -1104,9 +1142,12 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
         setSelectedStepIds(new Set());
         setLastBulkClickedStepId(null);
         setBulkDeleteConfirm(false);
+        setBulkNewModuleOpen(false);
+        setBulkNewModuleName('');
         clearDragState();
       } else {
         setBulkDeleteConfirm(false);
+        setBulkNewModuleOpen(false);
       }
       return !prev;
     });
@@ -1171,8 +1212,57 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
 
   const handleBulkAssignBlock = (targetBlockId: string | null) => {
     if (validSelectedIdsOrdered.length === 0) return;
-    const nextFlow = assignStepsToBlock(flow, validSelectedIdsOrdered, targetBlockId);
+    let nextFlow = assignStepsToBlock(flow, validSelectedIdsOrdered, targetBlockId);
+    if (targetBlockId && nextFlow.blocks) {
+      nextFlow = {
+        ...nextFlow,
+        blocks: nextFlow.blocks.map((b) =>
+          b.id === targetBlockId && b.collapsed ? { ...b, collapsed: false } : b
+        ),
+      };
+    }
     applyFlowWithActivePreserved(nextFlow);
+    setBulkNewModuleOpen(false);
+  };
+
+  const handleOpenBulkNewModule = () => {
+    const nextNum = blocks.length + 1;
+    setBulkDeleteConfirm(false);
+    setBulkNewModuleName(`Module ${nextNum}: `);
+    setBulkNewModuleColor(BLOCK_PALETTE[(nextNum - 1) % BLOCK_PALETTE.length]);
+    setBulkNewModuleOpen(true);
+  };
+
+  const handleConfirmBulkCreateModule = () => {
+    if (validSelectedIdsOrdered.length === 0) return;
+    const nextNum = blocks.length + 1;
+    const resolvedName = bulkNewModuleName.trim() || `Module ${nextNum}: Block`;
+    const firstSelectedIdx = flow.steps.findIndex((s) => validSelectedSet.has(s.id));
+    const { flow: withBlock, block: newBlock } = createBlock(
+      flow,
+      resolvedName,
+      bulkNewModuleColor
+    );
+    const positionedFlow: ProcessFlow = {
+      ...withBlock,
+      blocks: (withBlock.blocks || []).map((b) =>
+        b.id === newBlock.id
+          ? {
+              ...b,
+              placeholderStepIndex:
+                firstSelectedIdx >= 0 ? firstSelectedIdx : flow.steps.length,
+            }
+          : b
+      ),
+    };
+    const finalFlow = assignStepsToBlock(
+      positionedFlow,
+      validSelectedIdsOrdered,
+      newBlock.id
+    );
+    applyFlowWithActivePreserved(finalFlow);
+    setBulkNewModuleOpen(false);
+    setBulkNewModuleName('');
   };
 
   const handleBulkDeleteSteps = () => {
@@ -1193,6 +1283,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
     setSelectedStepIds(new Set());
     setLastBulkClickedStepId(null);
     setBulkDeleteConfirm(false);
+    setBulkNewModuleOpen(false);
   };
 
   const commitDrop = (indicator: DropIndicator | null) => {
@@ -1408,6 +1499,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
           onDrop={handleStepDrop}
           onDragEnd={clearDragState}
           onClick={(e) => {
+            clearStepPreview();
             if (bulkEditMode) {
               toggleBulkStepSelection(step.id, e.shiftKey);
               return;
@@ -1415,6 +1507,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
             onSelectStepIndex(globalIdx);
           }}
           onDoubleClick={() => {
+            clearStepPreview();
             if (bulkEditMode) {
               onSelectStepIndex(globalIdx);
               return;
@@ -1422,7 +1515,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
             onSelectStepIndex(globalIdx);
             onOpenParameters?.();
           }}
-          className={`group relative rounded-lg px-1.5 py-1 text-xs transition-all cursor-pointer border ${
+          className={`group relative rounded-lg px-1.5 py-1 text-xs cursor-pointer border ${
             isBeingDragged ? 'opacity-40 scale-[0.98]' : ''
           } ${
             isBulkSelected
@@ -1666,10 +1759,11 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
           {/* Step Quick Actions: hidden in Bulk Edit mode so selection/drag stays clean */}
           {!bulkEditMode && (
             <div
+              key={isSelected ? 'selected-actions' : 'overlay-actions'}
               className={
                 isSelected
-                  ? 'flex items-center justify-end gap-0.5 mt-1 pt-0.5 border-t border-sky-500/25'
-                  : 'hidden group-hover:flex items-center gap-0.5 absolute right-1 top-1 z-10 rounded-md bg-slate-900/95 border border-slate-700/90 px-0.5 py-0.5 shadow-lg'
+                  ? 'flex items-center justify-end gap-0.5 mt-1 pt-0.5 border-t border-sky-500/25 transition-none opacity-100 visible'
+                  : 'hidden lg:flex items-center gap-0.5 absolute right-1 top-1 z-10 rounded-md bg-slate-900/95 border border-slate-700/90 px-0.5 py-0.5 shadow-lg opacity-0 invisible pointer-events-none transition-[opacity,visibility] duration-150 delay-0 group-hover:opacity-100 group-hover:visible group-hover:pointer-events-auto group-hover:delay-[1100ms]'
               }
               onClick={(e) => e.stopPropagation()}
               onDoubleClick={(e) => e.stopPropagation()}
@@ -1778,6 +1872,39 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {(onUndo || onRedo) && (
+            <div className="flex items-center gap-0.5 mr-0.5">
+              <button
+                type="button"
+                disabled={!canUndo}
+                onClick={onUndo}
+                className="p-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 border border-slate-700 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                title={
+                  canUndo
+                    ? 'Undo Step / Flow Change (Ctrl+Z / Cmd+Z)'
+                    : 'Nothing to Undo'
+                }
+                aria-label="Undo Step Change"
+              >
+                <Undo2 className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                disabled={!canRedo}
+                onClick={onRedo}
+                className="p-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 border border-slate-700 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                title={
+                  canRedo
+                    ? 'Redo Step / Flow Change (Ctrl+Y / Cmd+Shift+Z)'
+                    : 'Nothing to Redo'
+                }
+                aria-label="Redo Step Change"
+              >
+                <Redo2 className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             disabled={flow.steps.length === 0}
@@ -2324,30 +2451,25 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                   <span>Mute</span>
                 </button>
 
-                {blocks.length > 0 && (
-                  <select
-                    value=""
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (!val) return;
-                      handleBulkAssignBlock(val === '__ungroup__' ? null : val);
-                    }}
-                    aria-label="Move selected steps to block"
-                    className="flex-1 min-w-[95px] px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] text-slate-200 focus:outline-none focus:border-indigo-400 cursor-pointer"
-                  >
-                    <option value="" disabled>
-                      Move to block...
-                    </option>
-                    {blocks.map((b) => (
-                      <option key={b.id} value={b.id} className="bg-slate-900">
-                        {b.name}
-                      </option>
-                    ))}
-                    <option value="__ungroup__" className="bg-slate-900">
-                      Ungroup from block
-                    </option>
-                  </select>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (bulkNewModuleOpen) {
+                      setBulkNewModuleOpen(false);
+                    } else {
+                      handleOpenBulkNewModule();
+                    }
+                  }}
+                  className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium transition-colors ${
+                    bulkNewModuleOpen
+                      ? 'bg-sky-600 border-sky-400 text-white'
+                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-sky-300'
+                  }`}
+                  title="Create a new module and add the selected steps to it"
+                >
+                  <FolderPlus className="w-3 h-3" />
+                  <span>+ Module</span>
+                </button>
 
                 {bulkDeleteConfirm ? (
                   <div className="flex items-center gap-1 ml-auto">
@@ -2378,6 +2500,100 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                   </button>
                 )}
               </div>
+
+              {blocks.length > 0 && (
+                <div className="flex items-center gap-1">
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) return;
+                      if (val === '__new__') {
+                        handleOpenBulkNewModule();
+                        return;
+                      }
+                      handleBulkAssignBlock(val === '__ungroup__' ? null : val);
+                    }}
+                    aria-label="Add selected steps to module"
+                    className="flex-1 min-w-[95px] px-1.5 py-1 rounded bg-slate-900 border border-slate-700 text-[10.5px] text-slate-200 focus:outline-none focus:border-indigo-400 cursor-pointer"
+                  >
+                    <option value="" disabled>
+                      Add {validSelectedIdsOrdered.length} step{validSelectedIdsOrdered.length === 1 ? '' : 's'} to module...
+                    </option>
+                    {blocks.map((b) => (
+                      <option key={b.id} value={b.id} className="bg-slate-900">
+                        {b.name}
+                      </option>
+                    ))}
+                    <option value="__new__" className="bg-slate-900 text-sky-300">
+                      + New module from selected...
+                    </option>
+                    <option value="__ungroup__" className="bg-slate-900">
+                      Ungroup from module
+                    </option>
+                  </select>
+                </div>
+              )}
+
+              {bulkNewModuleOpen && (
+                <div className="p-2 rounded-lg bg-slate-950/90 border border-sky-500/50 space-y-1.5 text-[10.5px]">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-semibold text-sky-300 flex items-center gap-1">
+                      <FolderPlus className="w-3 h-3" />
+                      <span>
+                        New module ({validSelectedIdsOrdered.length} step
+                        {validSelectedIdsOrdered.length === 1 ? '' : 's'})
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setBulkNewModuleOpen(false)}
+                      className="text-slate-400 hover:text-slate-200 p-0.5"
+                      aria-label="Cancel new module"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    autoFocus
+                    value={bulkNewModuleName}
+                    onChange={(e) => setBulkNewModuleName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleConfirmBulkCreateModule();
+                      if (e.key === 'Escape') setBulkNewModuleOpen(false);
+                    }}
+                    placeholder="Module name..."
+                    aria-label="New module name"
+                    className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 focus:border-sky-500 text-slate-100 text-[11px] focus:outline-none"
+                  />
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1">
+                      {BLOCK_PALETTE.map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() => setBulkNewModuleColor(c)}
+                          style={{ backgroundColor: c }}
+                          className={`w-3.5 h-3.5 rounded-full border transition-transform ${
+                            bulkNewModuleColor === c
+                              ? 'border-white scale-110 ring-1 ring-white/40'
+                              : 'border-slate-700 opacity-65 hover:opacity-100'
+                          }`}
+                          aria-label={`Select color ${c}`}
+                        />
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleConfirmBulkCreateModule}
+                      className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white font-semibold text-[10px] shrink-0 transition-colors"
+                    >
+                      Create &amp; Add
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="text-[10px] text-indigo-300/90 leading-tight">
                 {isFilterActive
@@ -2613,6 +2829,12 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
             const blockColor = block.color || '#0ea5e9';
             const modNum = blockSequenceById.get(block.id) || 1;
             const hasActiveStep = allBlockSteps.some(({ idx }) => idx === activeStepIndex);
+            const hasEnabledInBlock = allBlockSteps.some(({ step }) => step.enabled !== false);
+            const allDisabledInBlock = allBlockSteps.length > 0 && !hasEnabledInBlock;
+            const someDisabledInBlock =
+              allBlockSteps.length > 0 &&
+              hasEnabledInBlock &&
+              allBlockSteps.some(({ step }) => step.enabled === false);
             const isExpanded = !block.collapsed || isFilterActive;
             const stepRangeText =
               allBlockSteps.length === 0
@@ -2736,7 +2958,11 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                 {showBlockBefore && <DropLine />}
                 <div
                   className={`rounded-lg border overflow-hidden transition-all ${
-                    isBlockBeingDragged ? 'opacity-40 scale-[0.99]' : ''
+                    isBlockBeingDragged
+                      ? 'opacity-40 scale-[0.99]'
+                      : allDisabledInBlock
+                      ? 'opacity-75'
+                      : ''
                   } ${
                     isDropIntoBlock
                       ? 'border-sky-400 ring-2 ring-sky-500/60 bg-sky-950/25'
@@ -2916,6 +3142,14 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
 
                       {!isEditing && (
                         <div className="flex items-center gap-1 shrink-0">
+                          {allDisabledInBlock && (
+                            <span
+                              className="px-1 py-0 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 font-mono text-[8.5px] font-bold shrink-0"
+                              title="All steps in this module are disabled"
+                            >
+                              OFF
+                            </span>
+                          )}
                           {bulkEditMode && (() => {
                             const selInBlock = blockStepsWithIndex.filter(({ step }) =>
                               validSelectedSet.has(step.id)
@@ -2996,6 +3230,34 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                         <div className="flex items-center gap-0.5 shrink-0 opacity-70 group-hover:opacity-100 transition-opacity">
                           <button
                             type="button"
+                            disabled={allBlockSteps.length === 0}
+                            onClick={(e) => handleToggleBlockStepsEnabled(block.id, e)}
+                            className="p-0.5 rounded hover:bg-slate-700/80 text-slate-400 hover:text-slate-50 disabled:opacity-20 transition-colors"
+                            title={
+                              allBlockSteps.length === 0
+                                ? 'No steps in module'
+                                : allDisabledInBlock
+                                ? 'Enable All Steps in Module'
+                                : someDisabledInBlock
+                                ? 'Disable All Steps in Module (some already disabled)'
+                                : 'Disable All Steps in Module'
+                            }
+                            aria-label={
+                              allDisabledInBlock
+                                ? `Enable all steps in module ${block.name}`
+                                : `Disable all steps in module ${block.name}`
+                            }
+                          >
+                            {allDisabledInBlock ? (
+                              <EyeOff className="w-3 h-3 text-rose-400" />
+                            ) : someDisabledInBlock ? (
+                              <Eye className="w-3 h-3 text-amber-300" />
+                            ) : (
+                              <Eye className="w-3 h-3" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
                             disabled={timelineIdx === 0}
                             onClick={(e) => handleMoveBlock(block.id, 'up', e)}
                             className="p-0.5 rounded hover:bg-slate-700/80 text-slate-400 hover:text-slate-50 disabled:opacity-20 transition-colors"
@@ -3030,6 +3292,15 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                             title="Add Step inside this Module"
                           >
                             <Plus className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => handleDuplicateBlock(block.id, e)}
+                            className="p-0.5 rounded hover:bg-slate-700/80 text-slate-400 hover:text-slate-50 transition-colors"
+                            title="Duplicate Module & Steps"
+                            aria-label={`Duplicate module ${block.name}`}
+                          >
+                            <Copy className="w-3 h-3" />
                           </button>
                           <button
                             type="button"

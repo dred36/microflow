@@ -85,6 +85,7 @@ interface MaskLevelsModalProps {
   onUpdateFlow: (updatedFlow: ProcessFlow) => void;
   onSelectStepIndex?: (index: number) => void;
   initialMaskId?: string;
+  initialTab?: 'apertures' | 'stack' | 'gds';
   onOpenVariablesModal?: () => void;
   activeStepIndex?: number;
   thicknessUnit?: ThicknessUnit;
@@ -237,6 +238,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
   onUpdateFlow,
   onSelectStepIndex,
   initialMaskId,
+  initialTab,
   onOpenVariablesModal,
   activeStepIndex: _activeStepIndex,
   thicknessUnit = 'nm',
@@ -312,7 +314,12 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
   }
   const [conflictPrompt, setConflictPrompt] = useState<ConflictPromptData | null>(null);
   const [feedbackNotice, setFeedbackNotice] = useState<{ message: string; type: 'success' | 'warn' } | null>(null);
-  const [editorTab, setEditorTab] = useState<'apertures' | 'stack' | 'gds'>('apertures');
+  const [editorTab, setEditorTab] = useState<'apertures' | 'stack' | 'gds'>(initialTab || 'apertures');
+  useEffect(() => {
+    if (isOpen && initialTab) {
+      setEditorTab(initialTab);
+    }
+  }, [isOpen, initialTab]);
   const [mobileReticleDrawerOpen, setMobileReticleDrawerOpen] = useState<boolean>(false);
   const [desktopMasksSidebarOpen, setDesktopMasksSidebarOpen] = useState<boolean>(true);
   const [showSelectedMaskInset, setShowSelectedMaskInset] = useState<boolean>(true);

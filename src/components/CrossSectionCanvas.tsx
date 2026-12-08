@@ -254,6 +254,15 @@ interface CrossSectionCanvasProps {
     yMin?: number;
     yMax?: number;
   }) => void;
+  onUpdateReleaseRegion?: (
+    regionId: string,
+    patch: {
+      xStart: number;
+      xEnd: number;
+      yMin?: number;
+      yMax?: number;
+    }
+  ) => void;
   onRemoveReleaseRegion?: (regionId: string) => void;
   onClearReleaseRegions?: () => void;
   onOpenBatchExport?: () => void;
@@ -327,6 +336,8 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   pickReleaseMode = false,
   onTogglePickReleaseMode,
   onAddReleaseRegion,
+  onUpdateReleaseRegion,
+  onRemoveReleaseRegion,
   onClearReleaseRegions,
   onOpenBatchExport,
   onOpenHelp,
@@ -376,7 +387,8 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   }, []);
 
   // Pan and Zoom state
-  const PAN_BLEED_PX = 256;
+  const PAN_BLEED_PX = 512;
+  const PAN_COMMIT_THRESHOLD_PX = 200;
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState<boolean>(false);
@@ -385,14 +397,16 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   latestPanRef.current = pan;
   const latestZoomRef = useRef<number>(1);
   latestZoomRef.current = zoom;
+  // Exact pan/zoom currently committed in the SVG <g transform="..."> DOM node
+  const domPanRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const domZoomRef = useRef<number>(1);
+  const panCommitTargetRef = useRef<{ x: number; y: number } | null>(null);
   const panDragRef = useRef<{
     active: boolean;
     startClientX: number;
     startClientY: number;
     basePanX: number;
     basePanY: number;
-    committedDx: number;
-    committedDy: number;
     latestDx: number;
     latestDy: number;
     didLock: boolean;
@@ -559,9 +573,24 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
 
   // Atomically sync or clear temporary GPU transform on React pan/zoom commits
   useLayoutEffect(() => {
+    domPanRef.current = { x: pan.x, y: pan.y };
+    domZoomRef.current = zoom;
+    panCommitTargetRef.current = null;
+
     const svgEl = svgRef.current;
     if (!svgEl) return;
-    if (isPanning) return;
+
+    const drag = panDragRef.current;
+    if (drag && drag.active) {
+      const tx = drag.basePanX + drag.latestDx - pan.x;
+      const ty = drag.basePanY + drag.latestDy - pan.y;
+      svgEl.style.transform =
+        Math.abs(tx) < 0.01 && Math.abs(ty) < 0.01
+          ? 'translate3d(0px, 0px, 0)'
+          : `translate3d(${tx}px, ${ty}px, 0)`;
+      return;
+    }
+
     const zg = zoomGestureRef.current;
     if (zg) {
       const relScale = zg.targetZoom / zoom;
@@ -573,6 +602,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       svgEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${relScale})`;
       return;
     }
+
     const ps = pinchStateRef.current;
     if (ps) {
       const relScale = ps.targetZoom / zoom;
@@ -584,6 +614,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       svgEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${relScale})`;
       return;
     }
+
     if (svgEl.style.transform) {
       svgEl.style.transform = '';
     }
@@ -649,6 +680,26 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     endX: number;
     endY: number;
   } | null>(null);
+  const [hoveredReleaseRegionId, setHoveredReleaseRegionId] = useState<string | null>(null);
+  const [draggingReleaseRegion, setDraggingReleaseRegion] = useState<{
+    regionId: string;
+    mode: 'move' | 'w' | 'e' | 'n' | 's' | 'nw' | 'ne' | 'sw' | 'se';
+    startClientX: number;
+    startClientY: number;
+    startWorldX: number;
+    startWorldY: number;
+    origXStart: number;
+    origXEnd: number;
+    origYMin?: number;
+    origYMax?: number;
+    curXStart: number;
+    curXEnd: number;
+    curYMin?: number;
+    curYMax?: number;
+  } | null>(null);
+  const draggingReleaseRegionRef = useRef(draggingReleaseRegion);
+  draggingReleaseRegionRef.current = draggingReleaseRegion;
+  const releaseRegionThrottleRef = useRef<number | null>(null);
   const [stackProbes, setStackProbes] = useState<StackProbePoint[]>([]);
   const [draggingProbeId, setDraggingProbeId] = useState<string | null>(null);
   const [stackProbeVisibility, setStackProbeVisibility] = useState<'all' | 'lines-only' | 'hidden'>('all');
@@ -855,6 +906,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
 
   // Coordinate transforms: world nm -> SVG canvas coordinates
   const scaleX = effectiveContentWidth / waferWidth;
+  const waferScreenSpan = waferWidth * scaleX;
   // baseScaleY is normalized so that at 2.0x zScale, the wafer occupies ~62% of vertical contentHeight
   const baseScaleY = (effectiveContentHeight * 0.62) / (effectiveSpan * 2.0);
   const effectiveZScale =
@@ -862,6 +914,11 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       ? Math.max(0.05, Math.min(250, scaleX / baseScaleY))
       : zScale;
   const scaleY = baseScaleY * effectiveZScale;
+
+  const xTicksNm = useMemo(
+    () => Array.from({ length: 11 }, (_, i) => (waferWidth / 10) * i),
+    [waferWidth]
+  );
 
   const lockViewport = useCallback(() => {
     setLockedMetrics((prev) =>
@@ -1421,7 +1478,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     topPadding,
   ]);
 
-  // Reset viewport lock and probes when switching to a different flow preset or changing wafer width
+  // Reset viewport lock and probes when switching to a different flow preset
   useEffect(() => {
     setLockedMetrics(null);
     setStackProbes([]);
@@ -2213,6 +2270,208 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     };
   }, [releaseDragSelection !== null, clientToSvg, commitReleaseSelection, svgWidth, svgHeight]);
 
+  const startReleaseRegionDrag = useCallback(
+    (
+      e: React.PointerEvent<Element>,
+      reg: SacrificialReleaseRegion,
+      mode: 'move' | 'w' | 'e' | 'n' | 's' | 'nw' | 'ne' | 'sw' | 'se'
+    ) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      if (!onUpdateReleaseRegion) return;
+      e.stopPropagation();
+      const flushedZoom = flushPendingZoomGesture();
+      const curZoom = flushedZoom ? flushedZoom.zoom : latestZoomRef.current;
+      const curPanX = flushedZoom ? flushedZoom.panX : latestPanRef.current.x;
+      const curPanY = flushedZoom ? flushedZoom.panY : latestPanRef.current.y;
+      const svgP = clientToSvg(e.clientX, e.clientY);
+      if (!svgP) return;
+      lockViewport();
+      const worldPt = toWorld((svgP.x - curPanX) / curZoom, (svgP.y - curPanY) / curZoom);
+      const origXStart = Math.min(reg.xStart, reg.xEnd);
+      const origXEnd = Math.max(reg.xStart, reg.xEnd);
+      const hasZ = reg.yMin !== undefined && reg.yMax !== undefined;
+      const origYMin = hasZ ? Math.min(reg.yMin!, reg.yMax!) : undefined;
+      const origYMax = hasZ ? Math.max(reg.yMin!, reg.yMax!) : undefined;
+      setHoveredReleaseRegionId(reg.id);
+      setDraggingReleaseRegion({
+        regionId: reg.id,
+        mode,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startWorldX: worldPt.x,
+        startWorldY: worldPt.y,
+        origXStart,
+        origXEnd,
+        origYMin,
+        origYMax,
+        curXStart: origXStart,
+        curXEnd: origXEnd,
+        curYMin: origYMin,
+        curYMax: origYMax,
+      });
+    },
+    [onUpdateReleaseRegion, flushPendingZoomGesture, clientToSvg, lockViewport, toWorld]
+  );
+
+  // Interactive edge/corner/move drag for sacrificial release kept regions on canvas
+  useEffect(() => {
+    if (!draggingReleaseRegion) return;
+    const onUpdate = onUpdateReleaseRegion;
+    const MIN_X_SPAN = 10;
+    const MIN_Z_SPAN = 10;
+    const zPad = Math.max(1000, actualSpan * 0.35);
+    const zMinClamp = rawMinY - zPad;
+    const zMaxClamp = rawMaxY + zPad;
+
+    const computeUpdated = (clientX: number, clientY: number) => {
+      const drag = draggingReleaseRegionRef.current;
+      if (!drag) return null;
+      const svgP = clientToSvg(clientX, clientY);
+      if (!svgP) return null;
+      const curZoom = latestZoomRef.current;
+      const curPan = latestPanRef.current;
+      const worldPt = toWorld((svgP.x - curPan.x) / curZoom, (svgP.y - curPan.y) / curZoom);
+      const dx = worldPt.x - drag.startWorldX;
+      const dy = worldPt.y - drag.startWorldY;
+
+      let nextXStart = drag.origXStart;
+      let nextXEnd = drag.origXEnd;
+      let nextYMin = drag.origYMin;
+      let nextYMax = drag.origYMax;
+
+      if (drag.mode === 'move') {
+        const spanW = drag.origXEnd - drag.origXStart;
+        const clampedStart = Math.max(0, Math.min(waferWidth - spanW, drag.origXStart + dx));
+        nextXStart = Math.round(clampedStart);
+        nextXEnd = Math.round(clampedStart + spanW);
+        if (drag.origYMin !== undefined && drag.origYMax !== undefined) {
+          const spanH = drag.origYMax - drag.origYMin;
+          const clampedBot = Math.max(
+            zMinClamp,
+            Math.min(zMaxClamp - spanH, drag.origYMin + dy)
+          );
+          nextYMin = Math.round(clampedBot);
+          nextYMax = Math.round(clampedBot + spanH);
+        }
+      } else {
+        if (drag.mode.includes('w')) {
+          nextXStart = Math.round(
+            Math.max(0, Math.min(drag.origXEnd - MIN_X_SPAN, drag.origXStart + dx))
+          );
+        }
+        if (drag.mode.includes('e')) {
+          nextXEnd = Math.round(
+            Math.min(waferWidth, Math.max(drag.origXStart + MIN_X_SPAN, drag.origXEnd + dx))
+          );
+        }
+
+        const isPureVertical = drag.mode === 'n' || drag.mode === 's';
+        const isCornerVertical =
+          (drag.mode === 'nw' || drag.mode === 'ne' || drag.mode === 'sw' || drag.mode === 'se') &&
+          (drag.origYMin !== undefined || Math.abs(clientY - drag.startClientY) >= 4);
+
+        if (isPureVertical || isCornerVertical) {
+          const baseYMin = drag.origYMin ?? Math.round(rawMinY);
+          const baseYMax = drag.origYMax ?? Math.max(baseYMin + MIN_Z_SPAN, Math.round(rawMaxY));
+          nextYMin = baseYMin;
+          nextYMax = baseYMax;
+          if (drag.mode.includes('n')) {
+            nextYMax = Math.round(
+              Math.min(zMaxClamp, Math.max(baseYMin + MIN_Z_SPAN, baseYMax + dy))
+            );
+          }
+          if (drag.mode.includes('s')) {
+            nextYMin = Math.round(
+              Math.max(zMinClamp, Math.min(baseYMax - MIN_Z_SPAN, baseYMin + dy))
+            );
+          }
+        }
+      }
+
+      return {
+        xStart: nextXStart,
+        xEnd: nextXEnd,
+        yMin: nextYMin,
+        yMax: nextYMax,
+      };
+    };
+
+    const handleWindowPointerMove = (e: PointerEvent) => {
+      const next = computeUpdated(e.clientX, e.clientY);
+      if (!next) return;
+      setDraggingReleaseRegion((prev) =>
+        prev
+          ? {
+              ...prev,
+              curXStart: next.xStart,
+              curXEnd: next.xEnd,
+              curYMin: next.yMin,
+              curYMax: next.yMax,
+            }
+          : null
+      );
+      if (onUpdate && releaseRegionThrottleRef.current === null) {
+        releaseRegionThrottleRef.current = window.setTimeout(() => {
+          releaseRegionThrottleRef.current = null;
+          const latest = draggingReleaseRegionRef.current;
+          if (latest) {
+            onUpdate(latest.regionId, {
+              xStart: latest.curXStart,
+              xEnd: latest.curXEnd,
+              yMin: latest.curYMin,
+              yMax: latest.curYMax,
+            });
+          }
+        }, 55);
+      }
+    };
+
+    const handleWindowPointerUp = (e: PointerEvent) => {
+      if (releaseRegionThrottleRef.current !== null) {
+        window.clearTimeout(releaseRegionThrottleRef.current);
+        releaseRegionThrottleRef.current = null;
+      }
+      const isCancel = e.type === 'pointercancel';
+      const drag = draggingReleaseRegionRef.current;
+      const finalVals = !isCancel ? computeUpdated(e.clientX, e.clientY) : null;
+      if (drag && onUpdate) {
+        if (finalVals) {
+          onUpdate(drag.regionId, finalVals);
+        } else if (!isCancel) {
+          onUpdate(drag.regionId, {
+            xStart: drag.curXStart,
+            xEnd: drag.curXEnd,
+            yMin: drag.curYMin,
+            yMax: drag.curYMax,
+          });
+        }
+      }
+      setDraggingReleaseRegion(null);
+    };
+
+    window.addEventListener('pointermove', handleWindowPointerMove);
+    window.addEventListener('pointerup', handleWindowPointerUp);
+    window.addEventListener('pointercancel', handleWindowPointerUp);
+    return () => {
+      if (releaseRegionThrottleRef.current !== null) {
+        window.clearTimeout(releaseRegionThrottleRef.current);
+        releaseRegionThrottleRef.current = null;
+      }
+      window.removeEventListener('pointermove', handleWindowPointerMove);
+      window.removeEventListener('pointerup', handleWindowPointerUp);
+      window.removeEventListener('pointercancel', handleWindowPointerUp);
+    };
+  }, [
+    draggingReleaseRegion !== null,
+    onUpdateReleaseRegion,
+    clientToSvg,
+    toWorld,
+    waferWidth,
+    rawMinY,
+    rawMaxY,
+    actualSpan,
+  ]);
+
   // Drag floating step inset smoothly inside the cross-section viewport
   useEffect(() => {
     if (!insetDrag) return;
@@ -2559,6 +2818,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       let effectivePanY = curPanY;
       const activeDrag = panDragRef.current;
       panDragRef.current = null;
+      panCommitTargetRef.current = null;
       if (activeDrag && activeDrag.active) {
         effectivePanX = activeDrag.basePanX + activeDrag.latestDx;
         effectivePanY = activeDrag.basePanY + activeDrag.latestDy;
@@ -2697,7 +2957,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       // Check if grabbing an existing custom Z break line or spine zigzag
       const bpHitThreshold = 7 / Math.max(0.25, zoom);
       const hitHorizLeft = effectivePaddingX - 72 / Math.max(0.25, zoom);
-      const hitHorizRight = effectivePaddingX + effectiveContentWidth + 16 / Math.max(0.25, zoom);
+      const hitHorizRight = effectivePaddingX + waferScreenSpan + 16 / Math.max(0.25, zoom);
       if (clickX >= hitHorizLeft && clickX <= hitHorizRight && zTransform.breakpoints.length > 0) {
         let closestBpIdx: number | null = null;
         let closestDist = bpHitThreshold;
@@ -2739,14 +2999,13 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       window.cancelAnimationFrame(panRafRef.current);
       panRafRef.current = null;
     }
+    panCommitTargetRef.current = null;
     panDragRef.current = {
       active: true,
       startClientX: e.clientX,
       startClientY: e.clientY,
       basePanX: curPanX,
       basePanY: curPanY,
-      committedDx: 0,
-      committedDy: 0,
       latestDx: 0,
       latestDy: 0,
       didLock: false,
@@ -2865,7 +3124,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
         customZTool !== 'insert-break' &&
         zTransform.breakpoints.length > 0 &&
         unscaledX >= effectivePaddingX - 72 / Math.max(0.25, zoom) &&
-        unscaledX <= effectivePaddingX + effectiveContentWidth + 16 / Math.max(0.25, zoom)
+        unscaledX <= effectivePaddingX + waferScreenSpan + 16 / Math.max(0.25, zoom)
       ) {
         const bpHitThreshold = 7 / Math.max(0.25, zoom);
         let closestBpIdx: number | null = null;
@@ -2923,23 +3182,22 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
             const svgEl = svgRef.current;
             if (!cur || !svgEl) return;
 
-            const relScale = cur.targetZoom / cur.baseZoom;
-            const tx = cur.targetPanX - relScale * cur.basePanX;
-            const ty = cur.targetPanY - relScale * cur.basePanY;
+            const committedZoom = domZoomRef.current;
+            const committedPan = domPanRef.current;
+            const relScale = cur.targetZoom / committedZoom;
+            const tx = cur.targetPanX - relScale * committedPan.x;
+            const ty = cur.targetPanY - relScale * committedPan.y;
             const fitsInBleed =
               tx - relScale * PAN_BLEED_PX <= 2 &&
               tx + relScale * (svgWidth + PAN_BLEED_PX) >= svgWidth - 2 &&
               ty - relScale * PAN_BLEED_PX <= 2 &&
               ty + relScale * (svgHeight + PAN_BLEED_PX) >= svgHeight - 2;
 
+            svgEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${relScale})`;
+
             if (relScale > 1.75 || !fitsInBleed) {
-              cur.baseZoom = cur.targetZoom;
-              cur.basePanX = cur.targetPanX;
-              cur.basePanY = cur.targetPanY;
               setZoom(cur.targetZoom);
               setPan({ x: cur.targetPanX, y: cur.targetPanY });
-            } else {
-              svgEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${relScale})`;
             }
           });
         }
@@ -2975,20 +3233,25 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
           const svgEl = svgRef.current;
           if (!cur || !cur.active || !svgEl) return;
 
-          const relDx = cur.latestDx - cur.committedDx;
-          const relDy = cur.latestDy - cur.committedDy;
-          const maxBleed = PAN_BLEED_PX - 16;
+          const desiredPanX = cur.basePanX + cur.latestDx;
+          const desiredPanY = cur.basePanY + cur.latestDy;
+          const tx = desiredPanX - domPanRef.current.x;
+          const ty = desiredPanY - domPanRef.current.y;
 
-          if (Math.abs(relDx) >= maxBleed || Math.abs(relDy) >= maxBleed) {
-            cur.committedDx = cur.latestDx;
-            cur.committedDy = cur.latestDy;
-            svgEl.style.transform = 'translate3d(0px, 0px, 0)';
-            setPan({
-              x: cur.basePanX + cur.committedDx,
-              y: cur.basePanY + cur.committedDy,
-            });
-          } else {
-            svgEl.style.transform = `translate3d(${relDx}px, ${relDy}px, 0)`;
+          svgEl.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+
+          if (
+            Math.abs(tx) >= PAN_COMMIT_THRESHOLD_PX ||
+            Math.abs(ty) >= PAN_COMMIT_THRESHOLD_PX
+          ) {
+            const pending = panCommitTargetRef.current;
+            if (!pending || pending.x !== desiredPanX || pending.y !== desiredPanY) {
+              panCommitTargetRef.current = { x: desiredPanX, y: desiredPanY };
+              setPan({
+                x: desiredPanX,
+                y: desiredPanY,
+              });
+            }
           }
         });
       }
@@ -3037,11 +3300,22 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
 
     const drag = panDragRef.current;
     panDragRef.current = null;
+    panCommitTargetRef.current = null;
     if (drag && drag.active && (drag.latestDx !== 0 || drag.latestDy !== 0)) {
+      const finalPanX = drag.basePanX + drag.latestDx;
+      const finalPanY = drag.basePanY + drag.latestDy;
       setPan({
-        x: drag.basePanX + drag.latestDx,
-        y: drag.basePanY + drag.latestDy,
+        x: finalPanX,
+        y: finalPanY,
       });
+      if (svgRef.current) {
+        const tx = finalPanX - domPanRef.current.x;
+        const ty = finalPanY - domPanRef.current.y;
+        svgRef.current.style.transform =
+          Math.abs(tx) < 0.01 && Math.abs(ty) < 0.01
+            ? ''
+            : `translate3d(${tx}px, ${ty}px, 0)`;
+      }
     } else if (svgRef.current && svgRef.current.style.transform && !pinchStateRef.current) {
       svgRef.current.style.transform = '';
     }
@@ -3130,25 +3404,24 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
         const svgEl = svgRef.current;
         if (!cur || !svgEl) return;
 
-        const relScale = cur.targetZoom / cur.baseZoom;
-        const tx = cur.targetPanX - relScale * cur.basePanX;
-        const ty = cur.targetPanY - relScale * cur.basePanY;
+        const committedZoom = domZoomRef.current;
+        const committedPan = domPanRef.current;
+        const relScale = cur.targetZoom / committedZoom;
+        const tx = cur.targetPanX - relScale * committedPan.x;
+        const ty = cur.targetPanY - relScale * committedPan.y;
         const fitsInBleed =
           tx - relScale * PAN_BLEED_PX <= 2 &&
           tx + relScale * (svgWidth + PAN_BLEED_PX) >= svgWidth - 2 &&
           ty - relScale * PAN_BLEED_PX <= 2 &&
           ty + relScale * (svgHeight + PAN_BLEED_PX) >= svgHeight - 2;
 
+        svgEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${relScale})`;
+
         if (relScale > 1.75 || !fitsInBleed) {
-          cur.baseZoom = cur.targetZoom;
-          cur.basePanX = cur.targetPanX;
-          cur.basePanY = cur.targetPanY;
           latestZoomRef.current = cur.targetZoom;
           latestPanRef.current = { x: cur.targetPanX, y: cur.targetPanY };
           setZoom(cur.targetZoom);
           setPan({ x: cur.targetPanX, y: cur.targetPanY });
-        } else {
-          svgEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${relScale})`;
         }
       });
     }
@@ -3897,6 +4170,16 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
             ? ctrlKeyDown
               ? 'cursor-zoom-out'
               : 'cursor-zoom-in'
+            : draggingReleaseRegion
+            ? draggingReleaseRegion.mode === 'move'
+              ? 'cursor-grabbing'
+              : draggingReleaseRegion.mode === 'w' || draggingReleaseRegion.mode === 'e'
+              ? 'cursor-ew-resize'
+              : draggingReleaseRegion.mode === 'n' || draggingReleaseRegion.mode === 's'
+              ? 'cursor-ns-resize'
+              : draggingReleaseRegion.mode === 'nw' || draggingReleaseRegion.mode === 'se'
+              ? 'cursor-nwse-resize'
+              : 'cursor-nesw-resize'
             : draggingBreakpointIdx !== null || hoveredBreakpointIdx !== null
             ? 'cursor-ns-resize'
             : draggingMeasureLabel !== null
@@ -3953,9 +4236,8 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
             {/* Grid background */}
             {showAxesAndLabels && (
               <g opacity="0.15">
-                {/* Vertical grid lines (every 1 µm) */}
-                {Array.from({ length: 11 }).map((_, i) => {
-                  const xNm = (waferWidth / 10) * i;
+                {/* Adaptive vertical grid lines */}
+                {xTicksNm.map((xNm, i) => {
                   const pt = toScreen(xNm, 0);
                   const datumY = toScreen(0, rawMinY).y;
                   return (
@@ -4013,60 +4295,380 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                 const invZ = 1 / Math.max(0.12, zoom);
                 const fullTopY = toScreen(0, rawMaxY).y - 14 * invZ;
                 const fullBotY = toScreen(0, rawMinY).y + 6 * invZ;
+                const canAdjustRegions =
+                  Boolean(onUpdateReleaseRegion) &&
+                  !regionZoomMode &&
+                  !measureMode &&
+                  !stackProbeMode &&
+                  !(piecewiseMode === 'custom' && customZEditing);
+                const edgeHitW = 9 * invZ;
+                const hs = 6.5 * invZ;
 
                 return (
                   <g id="sacrificial-release-regions" pointerEvents="none">
                     {activeReleaseConfig.regions.map((reg, rIdx) => {
-                      const xLo = Math.max(0, Math.min(waferWidth, Math.min(reg.xStart, reg.xEnd)));
-                      const xHi = Math.max(0, Math.min(waferWidth, Math.max(reg.xStart, reg.xEnd)));
+                      const activeDrag =
+                        draggingReleaseRegion?.regionId === reg.id ? draggingReleaseRegion : null;
+                      const effXStart = activeDrag ? activeDrag.curXStart : reg.xStart;
+                      const effXEnd = activeDrag ? activeDrag.curXEnd : reg.xEnd;
+                      const effYMin = activeDrag ? activeDrag.curYMin : reg.yMin;
+                      const effYMax = activeDrag ? activeDrag.curYMax : reg.yMax;
+
+                      const xLo = Math.max(0, Math.min(waferWidth, Math.min(effXStart, effXEnd)));
+                      const xHi = Math.max(0, Math.min(waferWidth, Math.max(effXStart, effXEnd)));
                       if (xHi - xLo < 1) return null;
                       const sx1 = toScreen(xLo, 0).x;
                       const sx2 = toScreen(xHi, 0).x;
-                      const hasZBand = reg.yMin !== undefined && reg.yMax !== undefined;
-                      const yTopPx = hasZBand ? toScreen(0, Math.max(reg.yMin!, reg.yMax!)).y : fullTopY;
-                      const yBotPx = hasZBand ? toScreen(0, Math.min(reg.yMin!, reg.yMax!)).y : fullBotY;
+                      const hasZBand = effYMin !== undefined && effYMax !== undefined;
+                      const yLoWorld = hasZBand ? Math.min(effYMin!, effYMax!) : rawMinY;
+                      const yHiWorld = hasZBand ? Math.max(effYMin!, effYMax!) : rawMaxY;
+                      const yTopPx = hasZBand ? toScreen(0, yHiWorld).y : fullTopY;
+                      const yBotPx = hasZBand ? toScreen(0, yLoWorld).y : fullBotY;
                       const boxTop = Math.min(yTopPx, yBotPx);
-                      const boxH = Math.max(8 * invZ, Math.abs(yBotPx - yTopPx));
+                      const boxBot = Math.max(yTopPx, yBotPx);
+                      const boxH = Math.max(8 * invZ, boxBot - boxTop);
                       const boxW = Math.max(2 * invZ, sx2 - sx1);
                       const midX = (sx1 + sx2) * 0.5;
+                      const midY = (boxTop + boxBot) * 0.5;
+                      const isActive =
+                        Boolean(activeDrag) || hoveredReleaseRegionId === reg.id;
                       const badgeW = 28 * invZ;
                       const badgeH = 14 * invZ;
+                      const badgeY = boxTop - badgeH - 7 * invZ;
+                      const showQuickActions =
+                        canAdjustRegions && (isActive || pickReleaseMode);
 
                       return (
-                        <g key={reg.id}>
+                        <g
+                          key={reg.id}
+                          onPointerEnter={
+                            canAdjustRegions
+                              ? () => setHoveredReleaseRegionId(reg.id)
+                              : undefined
+                          }
+                          onPointerLeave={
+                            canAdjustRegions
+                              ? () =>
+                                  setHoveredReleaseRegionId((prev) =>
+                                    prev === reg.id ? null : prev
+                                  )
+                              : undefined
+                          }
+                        >
                           <rect
                             x={sx1}
                             y={boxTop}
                             width={boxW}
                             height={boxH}
                             fill="#10b981"
-                            fillOpacity={pickReleaseMode ? 0.16 : 0.08}
-                            stroke="#10b981"
-                            strokeWidth={1.3 * invZ}
+                            fillOpacity={isActive ? 0.2 : pickReleaseMode ? 0.14 : 0.07}
+                            stroke={isActive ? '#34d399' : '#10b981'}
+                            strokeWidth={(isActive ? 1.8 : 1.3) * invZ}
                             strokeDasharray={`${5 * invZ} ${3 * invZ}`}
+                            pointerEvents="none"
                           />
-                          <rect
-                            x={midX - badgeW / 2}
-                            y={boxTop - badgeH - 2 * invZ}
-                            width={badgeW}
-                            height={badgeH}
-                            rx={3 * invZ}
-                            fill="#064e3b"
-                            fillOpacity="0.95"
-                            stroke="#34d399"
-                            strokeWidth={1 * invZ}
-                          />
-                          <text
-                            x={midX}
-                            y={boxTop - 5.5 * invZ}
-                            fill="#a7f3d0"
-                            fontSize={8.5 * invZ}
-                            fontWeight="700"
-                            fontFamily="JetBrains Mono, monospace"
-                            textAnchor="middle"
+
+                          {/* Interactive Edge Hit Targets (X and Z resize) */}
+                          {canAdjustRegions && (
+                            <>
+                              {/* Left edge (X Start) */}
+                              <line
+                                x1={sx1}
+                                y1={boxTop}
+                                x2={sx1}
+                                y2={boxBot}
+                                stroke="transparent"
+                                strokeWidth={edgeHitW}
+                                pointerEvents="stroke"
+                                style={{ cursor: 'ew-resize' }}
+                                onPointerDown={(e) => startReleaseRegionDrag(e, reg, 'w')}
+                              />
+                              {/* Right edge (X End) */}
+                              <line
+                                x1={sx2}
+                                y1={boxTop}
+                                x2={sx2}
+                                y2={boxBot}
+                                stroke="transparent"
+                                strokeWidth={edgeHitW}
+                                pointerEvents="stroke"
+                                style={{ cursor: 'ew-resize' }}
+                                onPointerDown={(e) => startReleaseRegionDrag(e, reg, 'e')}
+                              />
+                              {/* Top edge (Z Max) */}
+                              <line
+                                x1={sx1}
+                                y1={boxTop}
+                                x2={sx2}
+                                y2={boxTop}
+                                stroke="transparent"
+                                strokeWidth={edgeHitW}
+                                pointerEvents="stroke"
+                                style={{ cursor: 'ns-resize' }}
+                                onPointerDown={(e) => startReleaseRegionDrag(e, reg, 'n')}
+                              />
+                              {/* Bottom edge (Z Min) */}
+                              <line
+                                x1={sx1}
+                                y1={boxBot}
+                                x2={sx2}
+                                y2={boxBot}
+                                stroke="transparent"
+                                strokeWidth={edgeHitW}
+                                pointerEvents="stroke"
+                                style={{ cursor: 'ns-resize' }}
+                                onPointerDown={(e) => startReleaseRegionDrag(e, reg, 's')}
+                              />
+
+                              {/* 4 Edge Midpoint Handles (W, E = emerald X; N, S = cyan Z) */}
+                              <rect
+                                x={sx1 - hs * 0.5}
+                                y={midY - hs * 0.5}
+                                width={hs}
+                                height={hs}
+                                rx={1.5 * invZ}
+                                fill="#34d399"
+                                stroke="#064e3b"
+                                strokeWidth={1 * invZ}
+                                pointerEvents="all"
+                                style={{ cursor: 'ew-resize' }}
+                                onPointerDown={(e) => startReleaseRegionDrag(e, reg, 'w')}
+                              />
+                              <rect
+                                x={sx2 - hs * 0.5}
+                                y={midY - hs * 0.5}
+                                width={hs}
+                                height={hs}
+                                rx={1.5 * invZ}
+                                fill="#34d399"
+                                stroke="#064e3b"
+                                strokeWidth={1 * invZ}
+                                pointerEvents="all"
+                                style={{ cursor: 'ew-resize' }}
+                                onPointerDown={(e) => startReleaseRegionDrag(e, reg, 'e')}
+                              />
+                              <rect
+                                x={midX - hs * 0.5}
+                                y={boxTop - hs * 0.5}
+                                width={hs}
+                                height={hs}
+                                rx={1.5 * invZ}
+                                fill={hasZBand ? '#22d3ee' : '#0f172a'}
+                                stroke="#22d3ee"
+                                strokeWidth={1.2 * invZ}
+                                pointerEvents="all"
+                                style={{ cursor: 'ns-resize' }}
+                                onPointerDown={(e) => startReleaseRegionDrag(e, reg, 'n')}
+                              >
+                                <title>
+                                  {hasZBand
+                                    ? 'Drag to adjust upper Z limit'
+                                    : 'Drag down to set upper Z limit'}
+                                </title>
+                              </rect>
+                              <rect
+                                x={midX - hs * 0.5}
+                                y={boxBot - hs * 0.5}
+                                width={hs}
+                                height={hs}
+                                rx={1.5 * invZ}
+                                fill={hasZBand ? '#22d3ee' : '#0f172a'}
+                                stroke="#22d3ee"
+                                strokeWidth={1.2 * invZ}
+                                pointerEvents="all"
+                                style={{ cursor: 'ns-resize' }}
+                                onPointerDown={(e) => startReleaseRegionDrag(e, reg, 's')}
+                              >
+                                <title>
+                                  {hasZBand
+                                    ? 'Drag to adjust lower Z limit'
+                                    : 'Drag up to set lower Z limit'}
+                                </title>
+                              </rect>
+
+                              {/* 4 Corner Handles */}
+                              {(
+                                [
+                                  { mode: 'nw', cx: sx1, cy: boxTop, cursor: 'nwse-resize' },
+                                  { mode: 'ne', cx: sx2, cy: boxTop, cursor: 'nesw-resize' },
+                                  { mode: 'sw', cx: sx1, cy: boxBot, cursor: 'nesw-resize' },
+                                  { mode: 'se', cx: sx2, cy: boxBot, cursor: 'nwse-resize' },
+                                ] as const
+                              ).map((h) => (
+                                <rect
+                                  key={h.mode}
+                                  x={h.cx - hs * 0.5}
+                                  y={h.cy - hs * 0.5}
+                                  width={hs}
+                                  height={hs}
+                                  rx={1.5 * invZ}
+                                  fill="#a7f3d0"
+                                  stroke="#064e3b"
+                                  strokeWidth={1 * invZ}
+                                  pointerEvents="all"
+                                  style={{ cursor: h.cursor }}
+                                  onPointerDown={(e) => startReleaseRegionDrag(e, reg, h.mode)}
+                                />
+                              ))}
+                            </>
+                          )}
+
+                          {/* K-Region Badge (also acts as Move handle) */}
+                          <g
+                            pointerEvents={canAdjustRegions ? 'all' : 'none'}
+                            style={
+                              canAdjustRegions
+                                ? { cursor: activeDrag?.mode === 'move' ? 'grabbing' : 'grab' }
+                                : undefined
+                            }
+                            onPointerDown={
+                              canAdjustRegions
+                                ? (e) => startReleaseRegionDrag(e, reg, 'move')
+                                : undefined
+                            }
                           >
-                            K{rIdx + 1}
-                          </text>
+                            <rect
+                              x={midX - badgeW / 2}
+                              y={badgeY}
+                              width={badgeW}
+                              height={badgeH}
+                              rx={3 * invZ}
+                              fill={isActive ? '#047857' : '#064e3b'}
+                              fillOpacity="0.96"
+                              stroke={hasZBand ? '#22d3ee' : '#34d399'}
+                              strokeWidth={1.1 * invZ}
+                            />
+                            <text
+                              x={midX}
+                              y={badgeY + badgeH - 4 * invZ}
+                              fill="#a7f3d0"
+                              fontSize={8.5 * invZ}
+                              fontWeight="700"
+                              fontFamily="JetBrains Mono, monospace"
+                              textAnchor="middle"
+                            >
+                              K{rIdx + 1}
+                            </text>
+                          </g>
+
+                          {/* Quick Canvas Actions: Reset Full Z & Delete */}
+                          {showQuickActions && hasZBand && !activeDrag && (
+                            <g
+                              pointerEvents="all"
+                              style={{ cursor: 'pointer' }}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onUpdateReleaseRegion?.(reg.id, {
+                                  xStart: xLo,
+                                  xEnd: xHi,
+                                  yMin: undefined,
+                                  yMax: undefined,
+                                });
+                              }}
+                            >
+                              <title>Reset to Full Z at this X range</title>
+                              <rect
+                                x={midX + badgeW / 2 + 3 * invZ}
+                                y={badgeY}
+                                width={30 * invZ}
+                                height={badgeH}
+                                rx={3 * invZ}
+                                fill="#0f172a"
+                                fillOpacity="0.95"
+                                stroke="#22d3ee"
+                                strokeWidth={0.9 * invZ}
+                              />
+                              <text
+                                x={midX + badgeW / 2 + 18 * invZ}
+                                y={badgeY + badgeH - 4 * invZ}
+                                fill="#67e8f9"
+                                fontSize={7.5 * invZ}
+                                fontWeight="600"
+                                fontFamily="JetBrains Mono, monospace"
+                                textAnchor="middle"
+                              >
+                                Full Z
+                              </text>
+                            </g>
+                          )}
+
+                          {showQuickActions && onRemoveReleaseRegion && !activeDrag && (() => {
+                            const delX =
+                              midX +
+                              badgeW / 2 +
+                              (hasZBand ? 36 * invZ : 3 * invZ);
+                            return (
+                              <g
+                                pointerEvents="all"
+                                style={{ cursor: 'pointer' }}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onRemoveReleaseRegion(reg.id);
+                                }}
+                              >
+                                <title>Remove kept region K{rIdx + 1}</title>
+                                <rect
+                                  x={delX}
+                                  y={badgeY}
+                                  width={14 * invZ}
+                                  height={badgeH}
+                                  rx={3 * invZ}
+                                  fill="#0f172a"
+                                  fillOpacity="0.95"
+                                  stroke="#fb7185"
+                                  strokeWidth={0.9 * invZ}
+                                />
+                                <text
+                                  x={delX + 7 * invZ}
+                                  y={badgeY + badgeH - 3.5 * invZ}
+                                  fill="#fda4af"
+                                  fontSize={9 * invZ}
+                                  fontWeight="700"
+                                  fontFamily="JetBrains Mono, monospace"
+                                  textAnchor="middle"
+                                >
+                                  ×
+                                </text>
+                              </g>
+                            );
+                          })()}
+
+                          {/* Live X/Z coordinate readout while dragging */}
+                          {activeDrag && (() => {
+                            const labelText = hasZBand
+                              ? `X: ${(xLo / 1000).toFixed(2)}–${(xHi / 1000).toFixed(2)} µm · Z: ${(yLoWorld / 1000).toFixed(3)}–${(yHiWorld / 1000).toFixed(3)} µm`
+                              : `X: ${(xLo / 1000).toFixed(2)}–${(xHi / 1000).toFixed(2)} µm · Full Z`;
+                            const pillW = Math.max(130, labelText.length * 5.6 + 14) * invZ;
+                            const pillH = 15 * invZ;
+                            return (
+                              <g pointerEvents="none">
+                                <rect
+                                  x={midX - pillW * 0.5}
+                                  y={boxBot + 8 * invZ}
+                                  width={pillW}
+                                  height={pillH}
+                                  rx={3 * invZ}
+                                  fill="#022c22"
+                                  fillOpacity="0.96"
+                                  stroke="#34d399"
+                                  strokeWidth={1 * invZ}
+                                />
+                                <text
+                                  x={midX}
+                                  y={boxBot + 8 * invZ + pillH - 4.2 * invZ}
+                                  fill="#a7f3d0"
+                                  fontSize={8.5 * invZ}
+                                  fontWeight="600"
+                                  fontFamily="JetBrains Mono, monospace"
+                                  textAnchor="middle"
+                                >
+                                  {labelText}
+                                </text>
+                              </g>
+                            );
+                          })()}
                         </g>
                       );
                     })}
@@ -4182,16 +4784,15 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                       <line
                         x1={effectivePaddingX}
                         y1={datumY}
-                        x2={effectivePaddingX + effectiveContentWidth}
+                        x2={effectivePaddingX + waferScreenSpan}
                         y2={datumY}
                         stroke={canvasAxisLineStroke}
                         strokeWidth="1.5"
                       />
 
                       {/* Ticks along X */}
-                      {Array.from({ length: 11 }).map((_, i) => {
-                        const xNm = (waferWidth / 10) * i;
-                        const xUm = (xNm / 1000).toFixed(1);
+                      {xTicksNm.map((xNm, i) => {
+                        const xUm = Number((xNm / 1000).toFixed(2));
                         const pt = toScreen(xNm, 0);
                         return (
                           <g key={`xtick_${i}`} transform={`translate(${pt.x}, ${datumY})`}>
@@ -4261,7 +4862,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                                 <line
                                   x1={effectivePaddingX}
                                   y1={topY}
-                                  x2={effectivePaddingX + effectiveContentWidth}
+                                  x2={effectivePaddingX + waferScreenSpan}
                                   y2={topY}
                                   stroke="#fbbf24"
                                   strokeOpacity="0.45"
@@ -4269,7 +4870,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                                   strokeDasharray={`${5 * invZ} ${4 * invZ}`}
                                 />
                                 <text
-                                  x={effectivePaddingX + effectiveContentWidth}
+                                  x={effectivePaddingX + waferScreenSpan}
                                   y={topY - 6 * invZ}
                                   textAnchor="end"
                                   fill="#fbbf24"
@@ -4286,7 +4887,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                               <line
                                 x1={effectivePaddingX}
                                 y1={botY}
-                                x2={effectivePaddingX + effectiveContentWidth}
+                                x2={effectivePaddingX + waferScreenSpan}
                                 y2={botY}
                                 stroke="#fbbf24"
                                 strokeOpacity="0.38"
@@ -4390,7 +4991,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                                   <line
                                     x1={spineX}
                                     y1={bpY}
-                                    x2={effectivePaddingX + effectiveContentWidth}
+                                    x2={effectivePaddingX + waferScreenSpan}
                                     y2={bpY}
                                     stroke={isHighlighted ? '#fbbf24' : '#38bdf8'}
                                     strokeOpacity={isHighlighted ? 0.9 : isCustom ? 0.48 : 0.28}
@@ -4566,7 +5167,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                         const outerTopY = toScreen(0, rawMaxY).y;
                         const outerBotY = toScreen(0, rawMinY).y;
                         const leftX = effectivePaddingX;
-                        const rightX = effectivePaddingX + effectiveContentWidth;
+                        const rightX = effectivePaddingX + waferScreenSpan;
                         const bandH = Math.max(2 * invZ, bandBotY - bandTopY);
 
                         const bandMats = getMaterialsInZBand(
@@ -4604,7 +5205,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                               <rect
                                 x={leftX}
                                 y={outerTopY - 6 * invZ}
-                                width={effectiveContentWidth}
+                                width={waferScreenSpan}
                                 height={bandTopY - (outerTopY - 6 * invZ)}
                                 fill="#060a12"
                                 fillOpacity={0.55}
@@ -4614,7 +5215,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                               <rect
                                 x={leftX}
                                 y={bandBotY}
-                                width={effectiveContentWidth}
+                                width={waferScreenSpan}
                                 height={outerBotY + 6 * invZ - bandBotY}
                                 fill="#060a12"
                                 fillOpacity={0.55}
@@ -4623,7 +5224,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                             <rect
                               x={leftX}
                               y={bandTopY}
-                              width={effectiveContentWidth}
+                              width={waferScreenSpan}
                               height={bandH}
                               fill="#22d3ee"
                               fillOpacity={0.09}
@@ -4718,14 +5319,14 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                           }`;
                           const badgeW = Math.max(96, zOffsetLabel.length * 5.8 + 14) * invZ;
                           const badgeH = 16 * invZ;
-                          const badgeX = effectivePaddingX + effectiveContentWidth - badgeW - 6 * invZ;
+                          const badgeX = effectivePaddingX + waferScreenSpan - badgeW - 6 * invZ;
 
                           return (
                             <g id="piecewise-break-insert-preview" pointerEvents="none">
                               <line
                                 x1={effectivePaddingX - 18 * invZ}
                                 y1={previewY}
-                                x2={effectivePaddingX + effectiveContentWidth}
+                                x2={effectivePaddingX + waferScreenSpan}
                                 y2={previewY}
                                 stroke={color}
                                 strokeWidth={1.6 * invZ}
@@ -5892,7 +6493,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                   : activeReleaseConfig.side === 'back'
                   ? 'Back -Z'
                   : 'Both ±Z'}
-                ): Click dashed pocket or drag X-range to protect (not etched)
+                ): Click dashed pocket or drag box to protect · Drag edges/handles to adjust X &amp; Z
               </span>
               <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-mono text-[10px]">
                 {activeReleaseConfig.regions.length} kept

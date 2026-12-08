@@ -356,7 +356,7 @@ const SHORTCUTS: { keys: string; action: string }[] = [
   { keys: 'Shift (Measure)', action: 'Lock caliper angle (when Ortho is on)' },
   { keys: '← / →', action: 'Nudge selected 1D mask aperture' },
   { keys: 'Shift + ← / →', action: 'Coarse nudge 1D mask aperture' },
-  { keys: 'Ctrl/Cmd + Z / Y', action: 'Undo / Redo mask or 2D GDS edit' },
+  { keys: 'Ctrl/Cmd + Z / Y', action: 'Undo / Redo process step, mask, or 2D GDS edit' },
   { keys: 'Arrows / Del (GDS)', action: 'Nudge or delete selected 2D GDS shapes' },
   { keys: 'Ctrl/Cmd + A / F (GDS)', action: 'Select visible / Zoom-fit 2D GDS' },
   { keys: 'Esc', action: 'Clear selection, exit Full Screen, or close dialog' },
