@@ -9,7 +9,17 @@ import {
   ProcessStep,
   ProcessStepType,
   ProcessBlock,
+  ProjectSubstrate,
+  SimulationProjectContext,
+  SubstrateRole,
 } from '../types/microfab';
+import {
+  SUBSTRATE_CUTOFF_INITIAL_ID,
+  SUBSTRATE_PALETTE,
+  SUBSTRATE_ROLE_OPTIONS,
+  SubstrateUsageRef,
+  getSubstrateRoleLabel,
+} from '../lib/projectUtils';
 import {
   createBlock,
   updateBlock,
@@ -80,10 +90,6 @@ import {
   Check,
   Link2,
   GripVertical,
-  Play,
-  Pause,
-  SkipBack,
-  SkipForward,
   Search,
   X,
   Frame,
@@ -93,10 +99,11 @@ import {
   Square,
   Minus,
   GitBranch,
-  FileInput,
   HelpCircle,
-  Undo2,
-  Redo2,
+  Pencil,
+  FolderTree,
+  CornerDownRight,
+  ArrowUpRight,
 } from 'lucide-react';
 
 interface ProcessFlowSidebarProps {
@@ -118,20 +125,23 @@ interface ProcessFlowSidebarProps {
   lockSharedYScale?: boolean;
   renderMode?: 'hatch' | 'solid';
   showOutlines?: boolean;
-  isPlaying: boolean;
-  playSpeed: number;
-  onChangePlaySpeed: (speed: number) => void;
-  onTogglePlay: () => void;
   onSelectStepIndex: (index: number) => void;
   onUpdateFlow: (updated: ProcessFlow) => void;
-  onOpenPresets: () => void;
-  onOpenImportFlow?: () => void;
   onOpenParameters?: () => void;
   onOpenHelp?: () => void;
-  canUndo?: boolean;
-  canRedo?: boolean;
-  onUndo?: () => void;
-  onRedo?: () => void;
+  projectTitle?: string;
+  onRenameProject?: (title: string) => void;
+  projectSubstrates?: ProjectSubstrate[];
+  activeSubstrateId?: string;
+  projectContext?: SimulationProjectContext;
+  substrateUsageMap?: Record<string, SubstrateUsageRef[]>;
+  onSelectSubstrate?: (substrateId: string, stepIndex?: number) => void;
+  onAddSubstrate?: (opts?: { name?: string; role?: SubstrateRole; cloneFromSubstrateId?: string }) => void;
+  onRenameSubstrate?: (substrateId: string, patch: { name?: string; role?: SubstrateRole; color?: string }) => void;
+  onDeleteSubstrate?: (substrateId: string) => void;
+  onOpenMaskLevels?: () => void;
+  onOpenVariables?: () => void;
+  onOpenMaterials?: () => void;
 }
 
 function getContrastTextColor(hex: string): string {
@@ -158,21 +168,50 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
   lockSharedYScale = false,
   renderMode = 'hatch',
   showOutlines = true,
-  isPlaying,
-  playSpeed,
-  onChangePlaySpeed,
-  onTogglePlay,
   onSelectStepIndex,
   onUpdateFlow,
-  onOpenPresets,
-  onOpenImportFlow,
   onOpenParameters,
   onOpenHelp,
-  canUndo = false,
-  canRedo = false,
-  onUndo,
-  onRedo,
+  projectTitle,
+  onRenameProject,
+  projectSubstrates,
+  activeSubstrateId,
+  projectContext,
+  substrateUsageMap,
+  onSelectSubstrate,
+  onAddSubstrate,
+  onRenameSubstrate,
+  onDeleteSubstrate,
+  onOpenMaskLevels,
+  onOpenVariables,
+  onOpenMaterials,
 }) => {
+  const [projectExplorerOpen, setProjectExplorerOpen] = useState<boolean>(true);
+  const [treeWaferExpandOverrides, setTreeWaferExpandOverrides] = useState<Record<string, boolean>>({});
+  const [isRenamingProject, setIsRenamingProject] = useState<boolean>(false);
+  const [projectTitleDraft, setProjectTitleDraft] = useState<string>(projectTitle || flow.title || 'Project');
+  const [substrateManagerOpen, setSubstrateManagerOpen] = useState<boolean>(false);
+  const [editingSubName, setEditingSubName] = useState<string>('');
+  const [deleteSubConfirm, setDeleteSubConfirm] = useState<boolean>(false);
+
+  const activeSubstrateObj = useMemo(() => {
+    if (!projectSubstrates || projectSubstrates.length === 0) return null;
+    return (
+      projectSubstrates.find((s) => s.id === activeSubstrateId) ||
+      projectSubstrates[0]
+    );
+  }, [projectSubstrates, activeSubstrateId]);
+
+  useEffect(() => {
+    if (activeSubstrateObj) {
+      setEditingSubName(activeSubstrateObj.name);
+      setDeleteSubConfirm(false);
+    }
+  }, [activeSubstrateObj?.id, activeSubstrateObj?.name]);
+
+  useEffect(() => {
+    setProjectTitleDraft(projectTitle || flow.title || 'Project');
+  }, [projectTitle, flow.title]);
   type AddStepPlacement =
     | { mode: 'end' }
     | { mode: 'after-selected' }
@@ -208,7 +247,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
   const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(null);
   const [stepSearchQuery, setStepSearchQuery] = useState<string>('');
   const [showBookmarksOnly, setShowBookmarksOnly] = useState<boolean>(false);
-  const [isMilestonesExpanded, setIsMilestonesExpanded] = useState<boolean>(true);
+  const [isMilestonesExpanded, setIsMilestonesExpanded] = useState<boolean>(false);
   const [editingBookmarkStepId, setEditingBookmarkStepId] = useState<string | null>(null);
   const [editingBookmarkLabel, setEditingBookmarkLabel] = useState<string>('');
 
@@ -335,7 +374,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
       }
     });
     return () => cancelAnimationFrame(rafId);
-  }, [activeStepIndex, flow.blocks, showBookmarksOnly, stepSearchQuery]);
+  }, [activeStepIndex, flow.id, flow.steps, flow.blocks, showBookmarksOnly, stepSearchQuery]);
 
   const hoveredPreviewData = useMemo(() => {
     if (!hoveredStepPreview) return null;
@@ -349,7 +388,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
     }
     const simUpToIdx = stepIndex < 0 ? -1 : enabledCountUpTo - 1;
 
-    const mesh = simulateCrossSection(flow, simUpToIdx);
+    const mesh = simulateCrossSection(flow, simUpToIdx, projectContext);
     const rawPolygons = buildRenderPolygons(mesh, flow.materials);
     const waferWidth = Math.max(1, mesh.width || flow.substrateWidth || 10000);
 
@@ -551,6 +590,9 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
       step.strip?.solvent || '',
       step.bonding?.bondingMethod || '',
       step.bonding?.importedFlowTitle || '',
+      step.bonding?.sourceType === 'project-substrate' && step.bonding.sourceSubstrateId
+        ? projectSubstrates?.find((s) => s.id === step.bonding?.sourceSubstrateId)?.name || ''
+        : '',
       step.dicing?.method || '',
       step.dicing ? `dicing kerf ${step.dicing.cutMode}` : '',
       step.tapeFrame ? `tape frame ${step.tapeFrame.action}` : '',
@@ -1702,12 +1744,18 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                 {step.type === 'strip' && `${step.strip?.stripType || 'Resist Strip'}`}
                 {step.type === 'liftoff' && 'Metal Lift-off'}
                 {step.type === 'cmp' && 'Grind/Polish/Planarize'}
-                {step.type === 'bonding' &&
-                  `Bond (${step.bonding?.bondingMethod || 'fusion'}) · ${
-                    step.bonding?.sourceType === 'imported-flow'
-                      ? step.bonding?.importedFlowTitle || 'Imported Flow'
-                      : `${step.bonding?.customLayers?.length || 1}L Custom`
-                  }`}
+                {step.type === 'bonding' && (() => {
+                  const b = step.bonding;
+                  const srcLabel =
+                    b?.sourceType === 'project-substrate'
+                      ? projectSubstrates?.find((s) => s.id === b.sourceSubstrateId)?.name ||
+                        b.importedFlowTitle ||
+                        'Project Wafer'
+                      : b?.sourceType === 'imported-flow'
+                      ? b?.importedFlowTitle || 'Imported Flow'
+                      : `${b?.customLayers?.length || 1}L Custom`;
+                  return `Bond (${b?.bondingMethod || 'fusion'}) · ${srcLabel}`;
+                })()}
                 {step.type === 'dicing' &&
                   `Dice (${step.dicing?.method || 'blade'}) · ${
                     step.dicing?.streets?.length || 1
@@ -1860,57 +1908,698 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
         Moving steps
       </div>
 
-      {/* Sidebar Top Header */}
-      <div className="px-2 py-1 border-b border-slate-800 flex flex-wrap items-center justify-between gap-1 shrink-0">
+      {/* Collapsible Project Explorer Tree (Approach 1) */}
+      {projectSubstrates && projectSubstrates.length > 0 && activeSubstrateObj && (() => {
+        const totalProjectSteps = projectSubstrates.reduce(
+          (sum, s) => sum + (s.id === activeSubstrateObj.id ? flow.steps.length : s.flow.steps.length),
+          0
+        );
+        const sharedVarsCount = (flow.variables || []).length;
+        const sharedMatsCount = (flow.materials || []).length;
+        const totalProjectMasks = projectSubstrates.reduce(
+          (sum, s) =>
+            sum + ((s.id === activeSubstrateObj.id ? flow.masks : s.flow.masks)?.length || 0),
+          0
+        );
+        const displayProjectTitle = (projectTitle || flow.title || 'Project').trim();
+
+        const handleTreeJump = (targetSubId: string, stepIdx: number, targetStepId?: string) => {
+          if (targetSubId === activeSubstrateObj.id) {
+            if (stepIdx < 0) {
+              onSelectStepIndex(-1);
+            } else {
+              jumpToStep(stepIdx);
+            }
+          } else {
+            if (targetStepId) {
+              pendingScrollStepIdRef.current = targetStepId;
+            }
+            onSelectSubstrate?.(targetSubId, stepIdx);
+          }
+        };
+
+        const commitProjectRename = () => {
+          const trimmed = projectTitleDraft.trim();
+          if (trimmed && trimmed !== displayProjectTitle) {
+            onRenameProject?.(trimmed);
+          } else {
+            setProjectTitleDraft(displayProjectTitle);
+          }
+          setIsRenamingProject(false);
+        };
+
+        return (
+          <div className="border-b border-slate-800 bg-slate-950/90 shrink-0">
+            {/* Project Root Bar */}
+            <div className="px-2 py-1.5 flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1 min-w-0 flex-1">
+                <button
+                  type="button"
+                  onClick={() => setProjectExplorerOpen((v) => !v)}
+                  className="p-0.5 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors shrink-0"
+                  title={projectExplorerOpen ? 'Collapse Project Explorer' : 'Expand Project Explorer'}
+                  aria-label="Toggle Project Explorer"
+                  aria-expanded={projectExplorerOpen}
+                >
+                  {projectExplorerOpen ? (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  )}
+                </button>
+                <FolderTree className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                {isRenamingProject && onRenameProject ? (
+                  <input
+                    type="text"
+                    autoFocus
+                    value={projectTitleDraft}
+                    onChange={(e) => setProjectTitleDraft(e.target.value)}
+                    onBlur={commitProjectRename}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') commitProjectRename();
+                      if (e.key === 'Escape') {
+                        setProjectTitleDraft(displayProjectTitle);
+                        setIsRenamingProject(false);
+                      }
+                    }}
+                    className="flex-1 min-w-0 px-1.5 py-0.5 rounded bg-slate-900 border border-sky-500 text-[11px] font-semibold text-slate-100 focus:outline-none"
+                    aria-label="Project title"
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setProjectExplorerOpen((v) => !v)}
+                    onDoubleClick={(e) => {
+                      if (!onRenameProject) return;
+                      e.stopPropagation();
+                      setProjectTitleDraft(displayProjectTitle);
+                      setIsRenamingProject(true);
+                    }}
+                    className="flex items-baseline gap-1.5 min-w-0 flex-1 text-left group/proj"
+                    title={
+                      onRenameProject
+                        ? `${displayProjectTitle} (double-click to rename)`
+                        : displayProjectTitle
+                    }
+                  >
+                    <span className="text-[11px] font-bold text-slate-100 truncate group-hover/proj:text-sky-300 transition-colors">
+                      {displayProjectTitle}
+                    </span>
+                    <span className="text-[9.5px] font-mono text-slate-500 tabular-nums whitespace-nowrap shrink-0">
+                      {projectSubstrates.length}W · {totalProjectSteps}S
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                {onRenameProject && !isRenamingProject && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProjectTitleDraft(displayProjectTitle);
+                      setIsRenamingProject(true);
+                    }}
+                    className="p-0.5 rounded text-slate-500 hover:text-slate-200 hover:bg-slate-800 transition-colors"
+                    title="Rename Project"
+                    aria-label="Rename Project"
+                  >
+                    <Pencil className="w-2.5 h-2.5" />
+                  </button>
+                )}
+                {onAddSubstrate && (
+                  <button
+                    type="button"
+                    onClick={() => onAddSubstrate()}
+                    className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-semibold text-sky-400 hover:text-sky-300 transition-colors whitespace-nowrap shrink-0"
+                    title="Add another substrate/wafer to this project for multi-wafer bonding"
+                  >
+                    <Plus className="w-2.5 h-2.5" />
+                    <span>Wafer</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Project Tree Body */}
+            {projectExplorerOpen && (
+              <div className="border-t border-slate-800/80 bg-slate-950/60">
+                <div className="max-h-56 overflow-y-auto px-1.5 py-1 space-y-0.5">
+                  {projectSubstrates.map((sub) => {
+                    const isActive = sub.id === activeSubstrateObj.id;
+                    const subFlow = isActive ? flow : sub.flow;
+                    const subColor = sub.color || '#38bdf8';
+                    const isWaferExpanded =
+                      treeWaferExpandOverrides[sub.id] ??
+                      (isActive || projectSubstrates.length <= 3);
+                    const subLayersList = subFlow.substrateLayers || [
+                      {
+                        id: `${sub.id}_base`,
+                        name: 'Substrate',
+                        materialId: subFlow.substrateMaterialId || 'mat_si_sub',
+                        thickness: subFlow.substrateThickness || 3000,
+                      },
+                    ];
+                    const subThick = subLayersList.reduce(
+                      (acc, l) => acc + (l.thickness || 0),
+                      0
+                    );
+                    const subTimeline = buildTimelineItems(subFlow);
+                    const subBlockItems = subTimeline.filter(
+                      (item): item is Extract<typeof item, { kind: 'block' }> =>
+                        item.kind === 'block'
+                    );
+                    const ungroupedBondSteps = subTimeline.filter(
+                      (item): item is Extract<typeof item, { kind: 'step' }> =>
+                        item.kind === 'step' &&
+                        item.step.type === 'bonding' &&
+                        item.step.bonding?.sourceType === 'project-substrate' &&
+                        Boolean(item.step.bonding.sourceSubstrateId)
+                    );
+                    const subMilestones = subFlow.steps
+                      .map((step, idx) => ({ step, idx }))
+                      .filter(({ step }) => Boolean(step.bookmarked));
+                    const inboundUsages = substrateUsageMap?.[sub.id] || [];
+                    const subMaskCount = (subFlow.masks || []).length;
+
+                    const resolveBondMeta = (step: ProcessStep) => {
+                      const srcId = step.bonding?.sourceSubstrateId;
+                      const srcSub = projectSubstrates.find((s) => s.id === srcId);
+                      const cutoffId = step.bonding?.sourceUpToStepId;
+                      let cutoffLabel = 'Final';
+                      let srcJumpIdx: number | undefined = undefined;
+                      if (cutoffId === SUBSTRATE_CUTOFF_INITIAL_ID) {
+                        cutoffLabel = 'Substrate';
+                        srcJumpIdx = -1;
+                      } else if (cutoffId && srcSub) {
+                        const foundIdx = srcSub.flow.steps.findIndex((st) => st.id === cutoffId);
+                        if (foundIdx >= 0) {
+                          cutoffLabel = `#${foundIdx + 1}`;
+                          srcJumpIdx = foundIdx;
+                        }
+                      }
+                      return { srcSub, cutoffLabel, srcJumpIdx };
+                    };
+
+                    return (
+                      <div key={sub.id} className="space-y-0.5">
+                        {/* Wafer Tree Node */}
+                        <div
+                          onClick={() => onSelectSubstrate?.(sub.id)}
+                          className={`group/wafer flex items-center justify-between gap-1 px-1 py-1 rounded-md cursor-pointer transition-colors ${
+                            isActive
+                              ? 'bg-slate-800/90 text-slate-50'
+                              : 'text-slate-300 hover:bg-slate-900/90 hover:text-slate-100'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1 min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setTreeWaferExpandOverrides((prev) => ({
+                                  ...prev,
+                                  [sub.id]: !isWaferExpanded,
+                                }));
+                              }}
+                              className="p-0.5 rounded text-slate-500 hover:text-slate-200 hover:bg-slate-700/60 shrink-0"
+                              title={isWaferExpanded ? 'Collapse wafer tree' : 'Expand wafer tree'}
+                              aria-label={`Toggle ${sub.name} tree`}
+                            >
+                              {isWaferExpanded ? (
+                                <ChevronDown className="w-3 h-3" />
+                              ) : (
+                                <ChevronRight className="w-3 h-3" />
+                              )}
+                            </button>
+                            <span
+                              className="w-2 h-2 rounded-[2px] shrink-0"
+                              style={{ backgroundColor: subColor }}
+                            />
+                            <span className="text-[11px] font-semibold truncate">
+                              {sub.name}
+                            </span>
+                            <span className="text-[9.5px] text-slate-500 font-mono tabular-nums whitespace-nowrap shrink-0">
+                              {getSubstrateRoleLabel(sub.role)} · {subFlow.steps.length}S
+                              {subMaskCount > 0 ? ` · ${subMaskCount}Msk` : ''}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            {inboundUsages.length > 0 && !isWaferExpanded && (
+                              <span
+                                title={`Bonded into ${inboundUsages.map((u) => u.substrateName).join(', ')}`}
+                                className="inline-flex shrink-0"
+                              >
+                                <Link2 className="w-2.5 h-2.5 text-indigo-400" />
+                              </span>
+                            )}
+                            {isActive && (
+                              <span className="text-[9px] font-semibold text-sky-400 uppercase tracking-wide whitespace-nowrap">
+                                Active
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (!isActive) {
+                                  onSelectSubstrate?.(sub.id);
+                                  setSubstrateManagerOpen(true);
+                                } else {
+                                  setSubstrateManagerOpen((v) => !v);
+                                }
+                                setDeleteSubConfirm(false);
+                              }}
+                              className={`p-0.5 rounded transition-colors ${
+                                isActive && substrateManagerOpen
+                                  ? 'bg-sky-600 text-white'
+                                  : isActive
+                                  ? 'text-slate-400 hover:text-slate-100 hover:bg-slate-700'
+                                  : 'opacity-0 group-hover/wafer:opacity-100 text-slate-400 hover:text-slate-100 hover:bg-slate-800'
+                              }`}
+                              title={`Configure ${sub.name} (name, role, color, clone, delete)`}
+                              aria-label={`Configure ${sub.name}`}
+                            >
+                              <Pencil className="w-2.5 h-2.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Inline Active Wafer Config Drawer */}
+                        {isActive && substrateManagerOpen && (
+                          <div className="ml-3 px-2 pb-2 pt-1.5 rounded-md border border-slate-800 bg-slate-900/95 space-y-1.5 text-[10.5px]">
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="text"
+                                value={editingSubName}
+                                onChange={(e) => setEditingSubName(e.target.value)}
+                                onBlur={() => {
+                                  if (
+                                    editingSubName.trim() &&
+                                    editingSubName.trim() !== activeSubstrateObj.name
+                                  ) {
+                                    onRenameSubstrate?.(activeSubstrateObj.id, {
+                                      name: editingSubName.trim(),
+                                    });
+                                  }
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && editingSubName.trim()) {
+                                    onRenameSubstrate?.(activeSubstrateObj.id, {
+                                      name: editingSubName.trim(),
+                                    });
+                                  }
+                                }}
+                                placeholder="Wafer name..."
+                                className="flex-1 min-w-0 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 focus:border-sky-500 text-slate-100 text-[11px] focus:outline-none"
+                              />
+                              <select
+                                value={activeSubstrateObj.role || 'primary'}
+                                onChange={(e) =>
+                                  onRenameSubstrate?.(activeSubstrateObj.id, {
+                                    role: e.target.value as SubstrateRole,
+                                  })
+                                }
+                                className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-slate-200 text-[10.5px] focus:outline-none focus:border-sky-500"
+                                title="Wafer Role"
+                              >
+                                {SUBSTRATE_ROLE_OPTIONS.map((r) => (
+                                  <option key={r.value} value={r.value} className="bg-slate-900">
+                                    {r.shortLabel}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            {inboundUsages.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1 text-[9.5px] text-indigo-300 bg-indigo-950/35 border border-indigo-500/30 rounded px-1.5 py-1">
+                                <Link2 className="w-2.5 h-2.5 shrink-0" />
+                                <span>Bonded into:</span>
+                                {inboundUsages.map((u) => (
+                                  <button
+                                    key={`${u.substrateId}_${u.stepId}`}
+                                    type="button"
+                                    onClick={() => onSelectSubstrate?.(u.substrateId, u.stepIndex)}
+                                    className="underline hover:text-indigo-200 font-medium"
+                                  >
+                                    {u.substrateName} (#{u.stepIndex + 1})
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+
+                            <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                              <div className="flex items-center gap-1">
+                                {SUBSTRATE_PALETTE.map((c) => (
+                                  <button
+                                    key={c}
+                                    type="button"
+                                    onClick={() =>
+                                      onRenameSubstrate?.(activeSubstrateObj.id, { color: c })
+                                    }
+                                    style={{ backgroundColor: c }}
+                                    className={`w-3 h-3 rounded-full border transition-transform ${
+                                      (activeSubstrateObj.color || '#38bdf8') === c
+                                        ? 'border-white scale-110'
+                                        : 'border-slate-700 opacity-65 hover:opacity-100'
+                                    }`}
+                                    aria-label={`Set wafer color ${c}`}
+                                  />
+                                ))}
+                              </div>
+
+                              <div className="flex items-center gap-1">
+                                {onAddSubstrate && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onAddSubstrate({
+                                        name: `${activeSubstrateObj.name} Copy`,
+                                        role: activeSubstrateObj.role,
+                                        cloneFromSubstrateId: activeSubstrateObj.id,
+                                      })
+                                    }
+                                    className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] text-slate-200"
+                                    title="Clone this wafer and all its steps"
+                                  >
+                                    <Copy className="w-2.5 h-2.5" />
+                                    <span>Clone</span>
+                                  </button>
+                                )}
+                                {projectSubstrates.length > 1 && onDeleteSubstrate && (
+                                  deleteSubConfirm ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onDeleteSubstrate(activeSubstrateObj.id);
+                                        setDeleteSubConfirm(false);
+                                        setSubstrateManagerOpen(false);
+                                      }}
+                                      className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-semibold"
+                                    >
+                                      Confirm Del
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setDeleteSubConfirm(true)}
+                                      className="p-0.5 rounded bg-slate-800 hover:bg-rose-500/20 border border-slate-700 hover:border-rose-500/40 text-slate-400 hover:text-rose-300"
+                                      title="Delete this wafer from project"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  )
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Wafer Child Tree Nodes */}
+                        {isWaferExpanded && (
+                          <div className="ml-3 pl-2 border-l border-slate-800/80 space-y-0.5 pb-0.5">
+                            {/* Starting Substrate Stack Leaf */}
+                            <button
+                              type="button"
+                              onClick={() => handleTreeJump(sub.id, -1)}
+                              className={`w-full flex items-center justify-between gap-1.5 px-1.5 py-0.5 rounded text-left text-[10px] transition-colors ${
+                                isActive && activeStepIndex === -1
+                                  ? 'bg-emerald-950/60 text-emerald-200'
+                                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/70'
+                              }`}
+                              title={`Jump to ${sub.name} starting substrate (${subLayersList.length} layers)`}
+                            >
+                              <span className="flex items-center gap-1.5 min-w-0 truncate">
+                                <Layers className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
+                                <span className="truncate font-medium">Starting Substrate</span>
+                              </span>
+                              <span className="font-mono text-[9px] text-slate-500 tabular-nums shrink-0">
+                                {subLayersList.length}L · {formatThickness(subThick, thicknessUnit)}
+                              </span>
+                            </button>
+
+                            {/* Fabrication Modules & Nested Bonding Links */}
+                            {subBlockItems.map((bItem) => {
+                              const { block, steps: bSteps } = bItem;
+                              const firstStep = bSteps[0];
+                              const lastStep = bSteps[bSteps.length - 1];
+                              const isBlockActive =
+                                isActive && bSteps.some(({ idx }) => idx === activeStepIndex);
+                              const rangeText =
+                                bSteps.length === 0
+                                  ? 'Empty'
+                                  : bSteps.length === 1
+                                  ? `#${firstStep.idx + 1}`
+                                  : `#${firstStep.idx + 1}–${lastStep.idx + 1}`;
+                              const bondStepsInBlock = bSteps.filter(
+                                ({ step }) =>
+                                  step.type === 'bonding' &&
+                                  step.bonding?.sourceType === 'project-substrate' &&
+                                  Boolean(step.bonding.sourceSubstrateId)
+                              );
+
+                              return (
+                                <div key={block.id} className="space-y-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleTreeJump(
+                                        sub.id,
+                                        firstStep ? firstStep.idx : -1,
+                                        firstStep?.step.id
+                                      )
+                                    }
+                                    className={`w-full flex items-center justify-between gap-1.5 px-1.5 py-0.5 rounded text-left text-[10px] transition-colors ${
+                                      isBlockActive
+                                        ? 'bg-slate-800/80 text-slate-100'
+                                        : 'text-slate-300 hover:text-slate-100 hover:bg-slate-900/70'
+                                    }`}
+                                    title={`${block.name} (${rangeText})`}
+                                  >
+                                    <span className="flex items-center gap-1.5 min-w-0 truncate">
+                                      <span
+                                        className="w-1.5 h-1.5 rounded-[1px] shrink-0"
+                                        style={{ backgroundColor: block.color || '#0ea5e9' }}
+                                      />
+                                      <span className="truncate font-medium">{block.name}</span>
+                                    </span>
+                                    <span className="font-mono text-[9px] text-slate-500 tabular-nums shrink-0">
+                                      {rangeText}
+                                    </span>
+                                  </button>
+
+                                  {bondStepsInBlock.map(({ step, idx }) => {
+                                    const { srcSub, cutoffLabel, srcJumpIdx } = resolveBondMeta(step);
+                                    const isBondStepSelected = isActive && activeStepIndex === idx;
+                                    return (
+                                      <div
+                                        key={step.id}
+                                        className={`ml-2.5 flex items-center justify-between gap-1 px-1.5 py-0.5 rounded text-[9.5px] transition-colors ${
+                                          isBondStepSelected
+                                            ? 'bg-indigo-950/60 text-indigo-200'
+                                            : 'text-indigo-300/90 hover:bg-slate-900/70'
+                                        } ${step.enabled === false ? 'opacity-55' : ''}`}
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() => handleTreeJump(sub.id, idx, step.id)}
+                                          className="flex items-center gap-1 min-w-0 flex-1 text-left"
+                                          title={`Step #${idx + 1}: Bonds ${srcSub?.name || 'Missing Wafer'} (${cutoffLabel})`}
+                                        >
+                                          <CornerDownRight className="w-2.5 h-2.5 text-indigo-400/80 shrink-0" />
+                                          <span className="truncate">
+                                            Bond {srcSub?.name || 'Missing'} @ {cutoffLabel}
+                                          </span>
+                                          <span className="font-mono text-[8.5px] text-slate-500 shrink-0">
+                                            #{idx + 1}
+                                          </span>
+                                        </button>
+                                        {srcSub && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleTreeJump(srcSub.id, srcJumpIdx ?? 0)}
+                                            className="p-0.5 rounded text-indigo-400 hover:text-indigo-200 hover:bg-indigo-500/20 shrink-0"
+                                            title={`Switch to ${srcSub.name}`}
+                                            aria-label={`Jump to ${srcSub.name}`}
+                                          >
+                                            <ArrowUpRight className="w-2.5 h-2.5" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              );
+                            })}
+
+                            {/* Ungrouped Project-Substrate Bonding Steps */}
+                            {ungroupedBondSteps.map(({ step, idx }) => {
+                              const { srcSub, cutoffLabel, srcJumpIdx } = resolveBondMeta(step);
+                              const isBondStepSelected = isActive && activeStepIndex === idx;
+                              return (
+                                <div
+                                  key={step.id}
+                                  className={`flex items-center justify-between gap-1 px-1.5 py-0.5 rounded text-[9.5px] transition-colors ${
+                                    isBondStepSelected
+                                      ? 'bg-indigo-950/60 text-indigo-200'
+                                      : 'text-indigo-300/90 hover:bg-slate-900/70'
+                                  } ${step.enabled === false ? 'opacity-55' : ''}`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => handleTreeJump(sub.id, idx, step.id)}
+                                    className="flex items-center gap-1 min-w-0 flex-1 text-left"
+                                    title={`Step #${idx + 1}: Bonds ${srcSub?.name || 'Missing Wafer'} (${cutoffLabel})`}
+                                  >
+                                    <Link2 className="w-2.5 h-2.5 text-indigo-400 shrink-0" />
+                                    <span className="truncate">
+                                      Bond {srcSub?.name || 'Missing'} @ {cutoffLabel}
+                                    </span>
+                                    <span className="font-mono text-[8.5px] text-slate-500 shrink-0">
+                                      #{idx + 1}
+                                    </span>
+                                  </button>
+                                  {srcSub && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleTreeJump(srcSub.id, srcJumpIdx ?? 0)}
+                                      className="p-0.5 rounded text-indigo-400 hover:text-indigo-200 hover:bg-indigo-500/20 shrink-0"
+                                      title={`Switch to ${srcSub.name}`}
+                                      aria-label={`Jump to ${srcSub.name}`}
+                                    >
+                                      <ArrowUpRight className="w-2.5 h-2.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+
+                            {/* Bookmarked Milestones */}
+                            {subMilestones.map(({ step, idx }) => {
+                              const isBmActive = isActive && activeStepIndex === idx;
+                              return (
+                                <button
+                                  key={`tree_bm_${step.id}`}
+                                  type="button"
+                                  onClick={() => handleTreeJump(sub.id, idx, step.id)}
+                                  className={`w-full flex items-center justify-between gap-1.5 px-1.5 py-0.5 rounded text-left text-[9.5px] transition-colors ${
+                                    isBmActive
+                                      ? 'bg-amber-950/50 text-amber-200'
+                                      : 'text-amber-300/85 hover:text-amber-200 hover:bg-slate-900/70'
+                                  }`}
+                                  title={`Milestone #${idx + 1}: ${step.bookmarkLabel || step.title}`}
+                                >
+                                  <span className="flex items-center gap-1 min-w-0 truncate">
+                                    <Bookmark className="w-2.5 h-2.5 text-amber-400 fill-amber-400/80 shrink-0" />
+                                    <span className="truncate">
+                                      {step.bookmarkLabel || step.title}
+                                    </span>
+                                  </span>
+                                  <span className="font-mono text-[9px] text-slate-500 tabular-nums shrink-0">
+                                    #{idx + 1}
+                                  </span>
+                                </button>
+                              );
+                            })}
+
+                            {/* Inbound References (Where this wafer is bonded into another wafer) */}
+                            {inboundUsages.map((u) => (
+                              <button
+                                key={`in_${u.substrateId}_${u.stepId}`}
+                                type="button"
+                                onClick={() => handleTreeJump(u.substrateId, u.stepIndex, u.stepId)}
+                                className="w-full flex items-center justify-between gap-1.5 px-1.5 py-0.5 rounded text-left text-[9.5px] text-slate-400 hover:text-indigo-300 hover:bg-slate-900/70 transition-colors"
+                                title={`${sub.name} is bonded into ${u.substrateName} at Step #${u.stepIndex + 1}`}
+                              >
+                                <span className="flex items-center gap-1 min-w-0 truncate">
+                                  <ArrowUpRight className="w-2.5 h-2.5 text-indigo-400 shrink-0" />
+                                  <span className="truncate">
+                                    Bonded into {u.substrateName}
+                                  </span>
+                                </span>
+                                <span className="font-mono text-[9px] text-slate-500 tabular-nums shrink-0">
+                                  #{u.stepIndex + 1}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Project-Wide Shared Resources Footer */}
+                {(onOpenMaskLevels || onOpenVariables || onOpenMaterials) && (
+                  <div className="px-2 py-1 border-t border-slate-800/70 bg-slate-950/75 flex items-center justify-between gap-2 text-[9.5px] text-slate-500">
+                    <span className="font-semibold uppercase tracking-wider text-[8.5px] text-slate-500 shrink-0">
+                      Project
+                    </span>
+                    <div className="flex items-center gap-2 font-mono tabular-nums truncate">
+                      {onOpenMaskLevels && (
+                        <button
+                          type="button"
+                          onClick={onOpenMaskLevels}
+                          className="hover:text-sky-300 transition-colors whitespace-nowrap"
+                          title="Open Cross-Project Photomask Manager"
+                        >
+                          Masks ({totalProjectMasks})
+                        </button>
+                      )}
+                      {onOpenMaskLevels && (onOpenVariables || onOpenMaterials) && (
+                        <span aria-hidden="true" className="text-slate-700">·</span>
+                      )}
+                      {onOpenVariables && (
+                        <button
+                          type="button"
+                          onClick={onOpenVariables}
+                          className="hover:text-violet-300 transition-colors whitespace-nowrap"
+                          title="Open Project Design Variables"
+                        >
+                          Vars ({sharedVarsCount})
+                        </button>
+                      )}
+                      {onOpenVariables && onOpenMaterials && (
+                        <span aria-hidden="true" className="text-slate-700">·</span>
+                      )}
+                      {onOpenMaterials && (
+                        <button
+                          type="button"
+                          onClick={onOpenMaterials}
+                          className="hover:text-emerald-300 transition-colors whitespace-nowrap"
+                          title="Open Project Materials Library"
+                        >
+                          Mats ({sharedMatsCount})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Process Flow Timeline Sub-Header */}
+      <div className="px-2 py-1 border-b border-slate-800 flex items-center justify-between gap-1.5 shrink-0">
         <div className="flex items-baseline gap-1.5 min-w-0">
           <span className="text-[10.5px] font-bold text-slate-200 tracking-wider uppercase leading-tight truncate">
-            Process Traveller
+            Process Flow
           </span>
           <span className="text-[9.5px] text-slate-500 font-mono leading-tight shrink-0 tabular-nums">
-            {blocks.length > 0 ? `${blocks.length}M·` : ''}{flow.steps.length}S
+            {blocks.length > 0 ? `${blocks.length}M · ` : ''}{flow.steps.length}S
           </span>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          {(onUndo || onRedo) && (
-            <div className="flex items-center gap-0.5 mr-0.5">
-              <button
-                type="button"
-                disabled={!canUndo}
-                onClick={onUndo}
-                className="p-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 border border-slate-700 disabled:opacity-30 disabled:pointer-events-none transition-colors"
-                title={
-                  canUndo
-                    ? 'Undo Step / Flow Change (Ctrl+Z / Cmd+Z)'
-                    : 'Nothing to Undo'
-                }
-                aria-label="Undo Step Change"
-              >
-                <Undo2 className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                disabled={!canRedo}
-                onClick={onRedo}
-                className="p-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-slate-50 border border-slate-700 disabled:opacity-30 disabled:pointer-events-none transition-colors"
-                title={
-                  canRedo
-                    ? 'Redo Step / Flow Change (Ctrl+Y / Cmd+Shift+Z)'
-                    : 'Nothing to Redo'
-                }
-                aria-label="Redo Step Change"
-              >
-                <Redo2 className="w-3 h-3" />
-              </button>
-            </div>
-          )}
-
           <button
             type="button"
             disabled={flow.steps.length === 0}
             onClick={toggleBulkEditMode}
             aria-pressed={bulkEditMode}
-            className={`flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium rounded border transition-colors disabled:opacity-40 disabled:pointer-events-none ${
+            className={`flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium rounded border transition-colors disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap ${
               bulkEditMode
                 ? 'bg-indigo-600 border-indigo-400 text-white shadow-sm'
                 : 'bg-slate-800 hover:bg-slate-700 text-indigo-300 border-slate-700'
@@ -1922,32 +2611,14 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
           </button>
 
           <button
+            type="button"
             onClick={() => handleOpenCreateBlock(false)}
-            className="flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium rounded bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700 transition-colors"
+            className="flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium rounded bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700 transition-colors whitespace-nowrap"
             title="Create New Fabrication Block / Module"
           >
             <FolderPlus className="w-3 h-3" />
-            <span className="hidden sm:inline">+Mod</span>
+            <span>+Mod</span>
           </button>
-
-          <button
-            onClick={onOpenPresets}
-            className="flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors"
-          >
-            <span>Presets</span>
-          </button>
-
-          {onOpenImportFlow && (
-            <button
-              type="button"
-              onClick={onOpenImportFlow}
-              className="flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 transition-colors"
-              title="Preview & import selected steps or masks from another process flow"
-            >
-              <FileInput className="w-3 h-3" />
-              <span>Import</span>
-            </button>
-          )}
 
           {onOpenHelp && (
             <button
@@ -1955,118 +2626,11 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
               onClick={onOpenHelp}
               className="p-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-sky-300 border border-slate-700 transition-colors"
               title="Help: Timeline, Process Blocks & Variants"
-              aria-label="Help for Process Traveller"
+              aria-label="Help for Process Flow"
             >
               <HelpCircle className="w-3 h-3" />
             </button>
           )}
-        </div>
-      </div>
-
-      {/* Play Flow Transport & Playback Options (Compact Single Row) */}
-      <div className="px-2 py-1 border-b border-slate-800 bg-slate-950/70 flex items-center justify-between gap-1 shrink-0">
-        <div className="flex items-center gap-1 min-w-0 flex-1">
-          <button
-            type="button"
-            disabled={flow.steps.length === 0 || activeStepIndex === 0}
-            onClick={() => onSelectStepIndex(flow.steps.length > 0 ? 0 : -1)}
-            className="p-1 rounded-md bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors shrink-0"
-            title="First Process Step (Step 1)"
-          >
-            <SkipBack className="w-3 h-3" />
-          </button>
-
-          <button
-            type="button"
-            disabled={activeStepIndex <= -1}
-            onClick={() => onSelectStepIndex(activeStepIndex - 1)}
-            className="p-1 rounded-md bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors shrink-0"
-            title="Previous Step"
-          >
-            <ChevronLeft className="w-3 h-3" />
-          </button>
-
-          <button
-            type="button"
-            disabled={flow.steps.length === 0}
-            onClick={onTogglePlay}
-            className={`flex-1 min-w-0 flex items-center justify-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold transition-colors disabled:opacity-35 disabled:pointer-events-none ${
-              isPlaying
-                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                : 'bg-sky-600 hover:bg-sky-500 text-white shadow-sm'
-            }`}
-            title={
-              flow.steps.length === 0
-                ? 'Add at least one process step to play'
-                : isPlaying
-                ? 'Pause Playback'
-                : 'Play Process Sequence'
-            }
-          >
-            {isPlaying ? (
-              <>
-                <Pause className="w-3 h-3 fill-current shrink-0" />
-                <span className="truncate">Pause</span>
-              </>
-            ) : (
-              <>
-                <Play className="w-3 h-3 fill-current shrink-0" />
-                <span className="truncate">Play</span>
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
-            disabled={activeStepIndex >= flow.steps.length - 1}
-            onClick={() => onSelectStepIndex(activeStepIndex + 1)}
-            className="p-1 rounded-md bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors shrink-0"
-            title="Next Step"
-          >
-            <ChevronRight className="w-3 h-3" />
-          </button>
-
-          <button
-            type="button"
-            disabled={flow.steps.length === 0 || activeStepIndex >= flow.steps.length - 1}
-            onClick={() => onSelectStepIndex(flow.steps.length - 1)}
-            className="p-1 rounded-md bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-50 hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors shrink-0"
-            title={`Last Process Step (Step ${flow.steps.length})`}
-          >
-            <SkipForward className="w-3 h-3" />
-          </button>
-        </div>
-
-        <div className="flex items-center gap-1 shrink-0">
-          <span
-            className="text-[10px] font-mono text-slate-400 tabular-nums px-1"
-            title={
-              activeStepIndex === -1
-                ? `Substrate (0/${flow.steps.length})`
-                : `Step ${activeStepIndex + 1} / ${flow.steps.length}`
-            }
-          >
-            {activeStepIndex === -1 ? 0 : activeStepIndex + 1}/{flow.steps.length}
-          </span>
-
-          <div
-            className="flex items-center px-1.5 py-0.5 rounded-md bg-slate-900 border border-slate-800 text-slate-300"
-            title="Playback Speed"
-          >
-            <select
-              value={playSpeed}
-              onChange={(e) => onChangePlaySpeed(parseFloat(e.target.value))}
-              aria-label="Playback Speed"
-              className="bg-transparent text-sky-400 font-mono font-semibold text-[10px] focus:outline-none cursor-pointer"
-            >
-              <option value="0.5" className="bg-slate-900 text-slate-200">0.5×</option>
-              <option value="1" className="bg-slate-900 text-slate-200">1×</option>
-              <option value="1.5" className="bg-slate-900 text-slate-200">1.5×</option>
-              <option value="2" className="bg-slate-900 text-slate-200">2×</option>
-              <option value="3" className="bg-slate-900 text-slate-200">3×</option>
-              <option value="5" className="bg-slate-900 text-slate-200">5×</option>
-            </select>
-          </div>
         </div>
       </div>
 

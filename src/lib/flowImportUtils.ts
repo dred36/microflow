@@ -14,6 +14,7 @@ import {
   ProcessStep,
   ProcessStepType,
   ProcessStepVariant,
+  SimulationProjectContext,
 } from '../types/microfab';
 import { DEFAULT_MATERIALS, getMaterialById } from './materials';
 import { BLOCK_PALETTE, normalizeFlowBlocksOrder, ensureFlowBlocks } from './blockUtils';
@@ -112,7 +113,8 @@ export function normalizeIncomingFlow(raw: unknown): ProcessFlow | null {
 export function describeProcessStep(
   step: ProcessStep,
   materials: Material[],
-  masks?: PhotomaskLevel[]
+  masks?: PhotomaskLevel[],
+  projectContext?: SimulationProjectContext
 ): string {
   const getMatLabel = (matId?: string) => {
     if (!matId) return '';
@@ -181,8 +183,14 @@ export function describeProcessStep(
         : 'Thermal Anneal / Reflow';
     case 'bonding': {
       const cfg = step.bonding;
+      const projSubName =
+        cfg?.sourceType === 'project-substrate' && cfg.sourceSubstrateId
+          ? projectContext?.substratesById[cfg.sourceSubstrateId]?.name
+          : undefined;
       const src =
-        cfg?.sourceType === 'imported-flow'
+        cfg?.sourceType === 'project-substrate'
+          ? projSubName || cfg.importedFlowTitle || cfg.sourceSubstrateId || 'Project Wafer'
+          : cfg?.sourceType === 'imported-flow'
           ? cfg.importedFlowTitle || cfg.importedFlow?.title || 'Imported Wafer'
           : `${cfg?.customLayers?.length || 1} layer wafer`;
       return `${cfg?.bondingMethod || 'Fusion'} Bond · ${src}`;
@@ -234,7 +242,10 @@ function collectMaterialIdsFromStep(step: ProcessStep, out: Set<string>) {
 /**
  * Generates an analytical summary + simulated final-state metrics for previewing an incoming flow.
  */
-export function summarizeFlowForPreview(sourceFlow: ProcessFlow): FlowPreviewSummary {
+export function summarizeFlowForPreview(
+  sourceFlow: ProcessFlow,
+  projectContext?: SimulationProjectContext
+): FlowPreviewSummary {
   const typeCounts: Partial<Record<ProcessStepType, number>> = {};
   const touchedMatIds = new Set<string>();
 
@@ -272,7 +283,8 @@ export function summarizeFlowForPreview(sourceFlow: ProcessFlow): FlowPreviewSum
   }
   const finalMesh = simulateCrossSection(
     sourceFlow,
-    enabledCount > 0 ? enabledCount - 1 : -1
+    enabledCount > 0 ? enabledCount - 1 : -1,
+    projectContext
   );
 
   const finalMatIds = new Set<string>();

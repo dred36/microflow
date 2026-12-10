@@ -9,6 +9,7 @@ import {
   ProcessStep,
   CrossSectionMesh,
   RenderedPolygon,
+  SimulationProjectContext,
 } from '../types/microfab';
 import { simulateCrossSection, buildRenderPolygons } from '../lib/simulationEngine';
 import { switchStepVariant, getActiveStepVariant } from '../lib/variantUtils';
@@ -47,6 +48,7 @@ import {
 
 interface MultiStepFlowViewProps {
   flow: ProcessFlow;
+  projectContext?: SimulationProjectContext;
   thicknessUnit?: ThicknessUnit;
   zScale?: number;
   onChangeZScale?: (next: number) => void;
@@ -193,6 +195,7 @@ const STEP_ACCENT_COLORS: Record<string, string> = {
 
 export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
   flow,
+  projectContext,
   thicknessUnit = 'nm',
   zScale: zScaleProp,
   onChangeZScale,
@@ -356,7 +359,9 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
       if (step.type === 'cmp') return `${sidePrefix}Grind / Polish / Planarize`;
       if (step.type === 'bonding') {
         return `${sidePrefix}Wafer Bonding (${step.bonding?.bondingMethod || 'fusion'}) · ${
-          step.bonding?.sourceType === 'imported-flow'
+          step.bonding?.sourceType === 'project-substrate'
+            ? step.bonding?.importedFlowTitle || step.bonding?.sourceSubstrateId || 'Project Wafer'
+            : step.bonding?.sourceType === 'imported-flow'
             ? step.bonding?.importedFlowTitle || 'Imported Wafer'
             : 'Custom Substrate'
         }`;
@@ -394,7 +399,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
     ];
 
     if (includeSubstrateFrame && !(milestonesOnly && hasBookmarkedSteps)) {
-      const subMesh = simulateCrossSection(flow, -1);
+      const subMesh = simulateCrossSection(flow, -1, projectContext);
       const subPolys = buildRenderPolygons(subMesh, flow.materials);
       const subDesc = subLayers
         .map((l) => `${l.name || l.materialId} (${formatThickness(l.thickness, thicknessUnit)})`)
@@ -434,7 +439,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
     const letterOffset = list.length;
 
     filtered.forEach(({ step, stepIndex, enabledSimIndex }, renderIdx) => {
-      const mesh = simulateCrossSection(flow, enabledSimIndex);
+      const mesh = simulateCrossSection(flow, enabledSimIndex, projectContext);
       const polygons = buildRenderPolygons(mesh, flow.materials);
       const block = flow.blocks?.find((b) => b.id === step.blockId);
       const maskId = step.lithography?.maskId;
@@ -455,7 +460,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
             ...flow,
             steps: flow.steps.map((s, idx) => (idx === stepIndex ? variantStep : s)),
           };
-          const vMesh = simulateCrossSection(variantFlow, enabledSimIndex);
+          const vMesh = simulateCrossSection(variantFlow, enabledSimIndex, projectContext);
           const vPolys = buildRenderPolygons(vMesh, flow.materials);
           const vMaskId = variantStep.lithography?.maskId;
           const vMask = vMaskId ? flow.masks?.find((m) => m.id === vMaskId) : undefined;
@@ -549,6 +554,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
     thicknessUnit,
     formatStepSubtitle,
     showVariants,
+    projectContext,
   ]);
 
   // Global vertical mesh/polygon bounds across all trunk & variant cross-sections

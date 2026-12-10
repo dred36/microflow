@@ -4,7 +4,11 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ProcessFlow, ProcessStepType } from '../types/microfab';
+import {
+  ProcessFlow,
+  ProcessProject,
+  ProcessStepType,
+} from '../types/microfab';
 import { simulateCrossSection, buildRenderPolygons } from '../lib/simulationEngine';
 import { getMaterialById } from '../lib/materials';
 import {
@@ -12,6 +16,7 @@ import {
   summarizeFlowForPreview,
 } from '../lib/flowImportUtils';
 import { formatByteSize } from '../lib/processExportUtils';
+import { buildSimulationProjectContext, getSubstrateRoleLabel } from '../lib/projectUtils';
 import { ThicknessUnit, formatThickness } from '../lib/units';
 import { computePiecewiseZTransform } from '../lib/piecewiseZScale';
 import { SvgPatterns } from './SvgPatterns';
@@ -30,6 +35,7 @@ import {
 
 interface LoadProcessModalProps {
   previewFlow: ProcessFlow | null;
+  previewProject?: ProcessProject | null;
   sourceFilename?: string;
   fileSizeBytes?: number;
   loadError?: string | null;
@@ -38,6 +44,7 @@ interface LoadProcessModalProps {
   showOutlines?: boolean;
   onSelectFile: (file: File) => void;
   onConfirmLoad: (flow: ProcessFlow, filename?: string) => void;
+  onConfirmLoadProject?: (project: ProcessProject, filename?: string) => void;
   onClose: () => void;
 }
 
@@ -71,6 +78,7 @@ const STEP_TYPE_DOT: Record<ProcessStepType, string> = {
 
 export const LoadProcessModal: React.FC<LoadProcessModalProps> = ({
   previewFlow,
+  previewProject = null,
   sourceFilename,
   fileSizeBytes,
   loadError,
@@ -79,28 +87,55 @@ export const LoadProcessModal: React.FC<LoadProcessModalProps> = ({
   showOutlines = true,
   onSelectFile,
   onConfirmLoad,
+  onConfirmLoadProject,
   onClose,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
   const [inspectedStepIndex, setInspectedStepIndex] = useState<number>(-1);
+  const [selectedSubstrateId, setSelectedSubstrateId] = useState<string>('');
 
-  // Default to the final enabled step whenever a new previewFlow arrives
   useEffect(() => {
-    if (!previewFlow) {
+    if (previewProject && previewProject.substrates.length > 0) {
+      setSelectedSubstrateId(
+        previewProject.activeSubstrateId || previewProject.substrates[0].id
+      );
+    } else {
+      setSelectedSubstrateId('');
+    }
+  }, [previewProject]);
+
+  const activePreviewFlow = useMemo(() => {
+    if (previewProject && previewProject.substrates.length > 0) {
+      return (
+        previewProject.substrates.find((s) => s.id === selectedSubstrateId)?.flow ||
+        previewProject.substrates[0].flow
+      );
+    }
+    return previewFlow;
+  }, [previewProject, selectedSubstrateId, previewFlow]);
+
+  const previewProjectContext = useMemo(
+    () => (previewProject ? buildSimulationProjectContext(previewProject) : undefined),
+    [previewProject]
+  );
+
+  // Default to the final enabled step whenever a new activePreviewFlow arrives
+  useEffect(() => {
+    if (!activePreviewFlow) {
       setInspectedStepIndex(-1);
       return;
     }
     let lastEnabled = -1;
-    previewFlow.steps.forEach((step, idx) => {
+    activePreviewFlow.steps.forEach((step, idx) => {
       if (step.enabled !== false) {
         lastEnabled = idx;
       }
     });
     setInspectedStepIndex(
-      lastEnabled >= 0 ? lastEnabled : previewFlow.steps.length - 1
+      lastEnabled >= 0 ? lastEnabled : activePreviewFlow.steps.length - 1
     );
-  }, [previewFlow]);
+  }, [activePreviewFlow]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -113,46 +148,53 @@ export const LoadProcessModal: React.FC<LoadProcessModalProps> = ({
   }, [onClose]);
 
   const flowSummary = useMemo(
-    () => (previewFlow ? summarizeFlowForPreview(previewFlow) : null),
-    [previewFlow]
+    () =>
+      activePreviewFlow
+        ? summarizeFlowForPreview(activePreviewFlow, previewProjectContext)
+        : null,
+    [activePreviewFlow, previewProjectContext]
   );
 
   const previewRender = useMemo(() => {
-    if (!previewFlow) return null;
+    if (!activePreviewFlow) return null;
     const clampedRawIdx = Math.max(
       -1,
-      Math.min(previewFlow.steps.length - 1, inspectedStepIndex)
+      Math.min(activePreviewFlow.steps.length - 1, inspectedStepIndex)
     );
     let enabledUpToRaw = 0;
     for (let i = 0; i <= clampedRawIdx; i++) {
-      if (previewFlow.steps[i]?.enabled !== false) {
+      if (activePreviewFlow.steps[i]?.enabled !== false) {
         enabledUpToRaw++;
       }
     }
     const simIdx = clampedRawIdx < 0 ? -1 : enabledUpToRaw - 1;
-    const mesh = simulateCrossSection(previewFlow, simIdx);
-    const polygons = buildRenderPolygons(mesh, previewFlow.materials);
+    const mesh = simulateCrossSection(
+      activePreviewFlow,
+      simIdx,
+      previewProjectContext
+    );
+    const polygons = buildRenderPolygons(mesh, activePreviewFlow.materials);
     return { mesh, polygons, stepIndex: clampedRawIdx };
-  }, [previewFlow, inspectedStepIndex]);
+  }, [activePreviewFlow, inspectedStepIndex, previewProjectContext]);
 
   const gdsStats = useMemo(() => {
-    if (!previewFlow?.gdsLayout) return null;
-    const shapes = previewFlow.gdsLayout.shapes?.length || 0;
-    const layers = previewFlow.gdsLayout.layers?.length || 0;
+    if (!activePreviewFlow?.gdsLayout) return null;
+    const shapes = activePreviewFlow.gdsLayout.shapes?.length || 0;
+    const layers = activePreviewFlow.gdsLayout.layers?.length || 0;
     if (shapes === 0 && layers === 0) return null;
     return { shapes, layers };
-  }, [previewFlow]);
+  }, [activePreviewFlow]);
 
   const blockMap = useMemo(() => {
     const map = new Map<string, string>();
-    (previewFlow?.blocks || []).forEach((b) => {
+    (activePreviewFlow?.blocks || []).forEach((b) => {
       map.set(b.id, b.name);
     });
     return map;
-  }, [previewFlow]);
+  }, [activePreviewFlow]);
 
   const zScalingSummary = useMemo(() => {
-    const zs = previewFlow?.zScaling;
+    const zs = activePreviewFlow?.zScaling;
     if (!zs) return null;
     const parts: string[] = [];
     if (zs.zAspect1to1) {
@@ -176,15 +218,15 @@ export const LoadProcessModal: React.FC<LoadProcessModalProps> = ({
       parts.push('Linear Z');
     }
     return parts.length > 0 ? parts.join(' · ') : null;
-  }, [previewFlow]);
+  }, [activePreviewFlow]);
 
   const inspectedStep =
-    previewFlow && inspectedStepIndex >= 0
-      ? previewFlow.steps[inspectedStepIndex]
+    activePreviewFlow && inspectedStepIndex >= 0
+      ? activePreviewFlow.steps[inspectedStepIndex]
       : null;
 
   const renderCrossSectionSvg = () => {
-    if (!previewFlow || !previewRender) return null;
+    if (!activePreviewFlow || !previewRender) return null;
 
     const vbW = 760;
     const vbH = 260;
@@ -192,7 +234,7 @@ export const LoadProcessModal: React.FC<LoadProcessModalProps> = ({
     const padY = 16;
     const availW = vbW - padX * 2;
     const availH = vbH - padY * 2;
-    const waferWidth = previewFlow.substrateWidth || 10000;
+    const waferWidth = activePreviewFlow.substrateWidth || 10000;
 
     let fMinX = 0;
     let fMaxX = waferWidth;
@@ -211,7 +253,7 @@ export const LoadProcessModal: React.FC<LoadProcessModalProps> = ({
       }
     }
 
-    const zs = previewFlow.zScaling;
+    const zs = activePreviewFlow.zScaling;
     const zTransform = computePiecewiseZTransform({
       mode: zs?.piecewiseMode || 'linear',
       polygons: previewRender.polygons,
@@ -260,10 +302,10 @@ export const LoadProcessModal: React.FC<LoadProcessModalProps> = ({
         className="w-full h-full block select-none"
         preserveAspectRatio="xMidYMid meet"
       >
-        <SvgPatterns materials={previewFlow.materials} idPrefix="load-prev-" />
+        <SvgPatterns materials={activePreviewFlow.materials} idPrefix="load-prev-" />
         <g>
           {previewRender.polygons.map((poly) => {
-            const mat = getMaterialById(previewFlow.materials, poly.materialId);
+            const mat = getMaterialById(activePreviewFlow.materials, poly.materialId);
             const d = buildPath(poly.points);
             if (!d) return null;
             return (
@@ -390,7 +432,7 @@ export const LoadProcessModal: React.FC<LoadProcessModalProps> = ({
         )}
 
         {/* Main Content */}
-        {!previewFlow ? (
+        {!activePreviewFlow ? (
           <div className="flex-1 flex items-center justify-center p-6">
             <div
               onClick={() => fileInputRef.current?.click()}
@@ -408,18 +450,58 @@ export const LoadProcessModal: React.FC<LoadProcessModalProps> = ({
             </div>
           </div>
         ) : (
-          <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
+          <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+            {previewProject && previewProject.substrates.length > 1 && (
+              <div className="px-3.5 py-2 bg-slate-900/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-indigo-300 shrink-0">
+                    Multi-Wafer Project ({previewProject.substrates.length})
+                  </span>
+                  <span className="text-xs font-semibold text-slate-100 truncate">
+                    {previewProject.title}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 overflow-x-auto">
+                  {previewProject.substrates.map((sub) => {
+                    const isSubActive = sub.id === activePreviewFlow.id || sub.id === selectedSubstrateId;
+                    return (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => setSelectedSubstrateId(sub.id)}
+                        className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          isSubActive
+                            ? 'bg-indigo-600/25 border-indigo-400/70 text-indigo-100'
+                            : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                        }`}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: sub.color || '#38bdf8' }}
+                        />
+                        <span>{sub.name}</span>
+                        <span className="text-[9.5px] font-mono text-slate-400">
+                          ({getSubstrateRoleLabel(sub.role)} · {sub.flow.steps.length})
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
             {/* LEFT COLUMN: Process Metadata & Step List */}
             <div className="lg:w-[44%] flex flex-col min-h-0 border-b lg:border-b-0 lg:border-r border-slate-800 overflow-hidden">
               {/* Summary Header */}
               <div className="p-3.5 bg-slate-900/60 border-b border-slate-800 space-y-2.5 shrink-0">
                 <div>
                   <h3 className="text-sm font-bold text-slate-50 leading-snug">
-                    {previewFlow.title}
+                    {activePreviewFlow.title}
                   </h3>
-                  {previewFlow.description && previewFlow.description.trim() && (
+                  {activePreviewFlow.description && activePreviewFlow.description.trim() && (
                     <p className="text-[11.5px] text-slate-300 mt-1 leading-relaxed whitespace-pre-line line-clamp-3">
-                      {previewFlow.description}
+                      {activePreviewFlow.description}
                     </p>
                   )}
                 </div>
@@ -527,7 +609,7 @@ export const LoadProcessModal: React.FC<LoadProcessModalProps> = ({
                   )}
                 </button>
 
-                {previewFlow.steps.map((step, idx) => {
+                {activePreviewFlow.steps.map((step, idx) => {
                   const isSelected = inspectedStepIndex === idx;
                   const isDisabled = step.enabled === false;
                   const moduleName = step.blockId ? blockMap.get(step.blockId) : undefined;
@@ -576,8 +658,9 @@ export const LoadProcessModal: React.FC<LoadProcessModalProps> = ({
                           <div className="text-[10.5px] text-slate-400 truncate">
                             {describeProcessStep(
                               step,
-                              previewFlow.materials,
-                              previewFlow.masks
+                              activePreviewFlow.materials,
+                              activePreviewFlow.masks,
+                              previewProjectContext
                             )}
                           </div>
                         </div>
@@ -600,7 +683,7 @@ export const LoadProcessModal: React.FC<LoadProcessModalProps> = ({
                   <span>Cross-Section Preview</span>
                 </span>
 
-                {previewFlow.steps.length > 0 && (
+                {activePreviewFlow.steps.length > 0 && (
                   <div className="flex items-center gap-1 text-[11px] font-mono tabular-nums">
                     <button
                       type="button"
@@ -626,16 +709,16 @@ export const LoadProcessModal: React.FC<LoadProcessModalProps> = ({
                     </button>
                     <span className="px-1.5 text-slate-300">
                       {inspectedStepIndex < 0
-                        ? `0 / ${previewFlow.steps.length}`
-                        : `${inspectedStepIndex + 1} / ${previewFlow.steps.length}`}
+                        ? `0 / ${activePreviewFlow.steps.length}`
+                        : `${inspectedStepIndex + 1} / ${activePreviewFlow.steps.length}`}
                     </span>
                     <button
                       type="button"
                       onClick={() =>
-                        setInspectedStepIndex(previewFlow.steps.length - 1)
+                        setInspectedStepIndex(activePreviewFlow.steps.length - 1)
                       }
                       className={`px-2 py-0.5 rounded border ${
-                        inspectedStepIndex === previewFlow.steps.length - 1
+                        inspectedStepIndex === activePreviewFlow.steps.length - 1
                           ? 'bg-sky-950/60 border-sky-500/60 text-sky-300'
                           : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
                       }`}
@@ -645,11 +728,11 @@ export const LoadProcessModal: React.FC<LoadProcessModalProps> = ({
                     <button
                       type="button"
                       disabled={
-                        inspectedStepIndex >= previewFlow.steps.length - 1
+                        inspectedStepIndex >= activePreviewFlow.steps.length - 1
                       }
                       onClick={() =>
                         setInspectedStepIndex((i) =>
-                          Math.min(previewFlow.steps.length - 1, i + 1)
+                          Math.min(activePreviewFlow.steps.length - 1, i + 1)
                         )
                       }
                       className="p-1 rounded bg-slate-900 border border-slate-800 text-slate-300 hover:text-slate-50 disabled:opacity-35"
@@ -678,7 +761,7 @@ export const LoadProcessModal: React.FC<LoadProcessModalProps> = ({
                       )}
                     </span>
                     <span className="font-mono tabular-nums text-slate-400 shrink-0">
-                      {formatThickness(previewFlow.substrateWidth, thicknessUnit)} wide
+                      {formatThickness(activePreviewFlow.substrateWidth, thicknessUnit)} wide
                     </span>
                   </div>
 
@@ -690,8 +773,9 @@ export const LoadProcessModal: React.FC<LoadProcessModalProps> = ({
                     {inspectedStep
                       ? describeProcessStep(
                           inspectedStep,
-                          previewFlow.materials,
-                          previewFlow.masks
+                          activePreviewFlow.materials,
+                          activePreviewFlow.masks,
+                          previewProjectContext
                         )
                       : flowSummary?.substrateSummary}
                   </div>
@@ -732,13 +816,16 @@ export const LoadProcessModal: React.FC<LoadProcessModalProps> = ({
                 )}
               </div>
             </div>
+            </div>
           </div>
         )}
 
         {/* Footer */}
         <div className="px-4 py-3 bg-slate-900 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <span className="text-[11px] text-slate-400">
-            {previewFlow
+            {previewProject && previewProject.substrates.length > 1
+              ? `Loading will replace the current workspace with this ${previewProject.substrates.length}-wafer project.`
+              : activePreviewFlow
               ? 'Loading will replace the current workspace process flow.'
               : 'Select a MicroFlow .json process file to preview before loading.'}
           </span>
@@ -752,16 +839,22 @@ export const LoadProcessModal: React.FC<LoadProcessModalProps> = ({
             </button>
             <button
               type="button"
-              disabled={!previewFlow}
+              disabled={!activePreviewFlow}
               onClick={() => {
-                if (previewFlow) {
-                  onConfirmLoad(previewFlow, sourceFilename);
+                if (previewProject && onConfirmLoadProject) {
+                  onConfirmLoadProject(previewProject, sourceFilename);
+                } else if (activePreviewFlow) {
+                  onConfirmLoad(activePreviewFlow, sourceFilename);
                 }
               }}
               className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-semibold whitespace-nowrap transition-colors shadow-sm"
             >
               <Check className="w-3.5 h-3.5 shrink-0" />
-              <span>Load into Workspace</span>
+              <span>
+                {previewProject && previewProject.substrates.length > 1
+                  ? `Load Project (${previewProject.substrates.length} Wafers)`
+                  : 'Load into Workspace'}
+              </span>
             </button>
           </div>
         </div>

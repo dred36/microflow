@@ -22,6 +22,7 @@ import {
   DicingConfig,
   TapeFrameConfig,
   ToolRecipe,
+  SimulationProjectContext,
 } from '../types/microfab';
 import {
   buildTimelineItems,
@@ -118,6 +119,7 @@ interface ProcessPropertiesModalProps {
   onOpenMaskLevelsModal: (maskId?: string) => void;
   onExportCsv: () => void;
   onClose: () => void;
+  projectContext?: SimulationProjectContext;
 }
 
 type PropertiesTab = 'process' | 'tools' | 'substrate';
@@ -466,6 +468,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
   onOpenMaskLevelsModal,
   onExportCsv,
   onClose,
+  projectContext,
 }) => {
   const [activeTab, setActiveTab] = useState<PropertiesTab>('process');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -1688,7 +1691,13 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                 <option value="back">Face: Incoming Back</option>
               </select>
               <span className="block text-[10px] text-slate-400 truncate">
-                {bonding.sourceType === 'imported-flow'
+                {bonding.sourceType === 'project-substrate'
+                  ? (bonding.sourceSubstrateId &&
+                      projectContext?.substratesById[bonding.sourceSubstrateId]?.name) ||
+                    bonding.importedFlowTitle ||
+                    bonding.sourceSubstrateId ||
+                    'Project Wafer'
+                  : bonding.sourceType === 'imported-flow'
                   ? bonding.importedFlowTitle || 'Imported Flow Wafer'
                   : `${bonding.customLayers?.length || 0} cap layer(s)`}
               </span>

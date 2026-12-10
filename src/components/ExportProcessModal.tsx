@@ -4,13 +4,15 @@
  */
 
 import React, { useMemo, useState, useEffect } from 'react';
-import { ProcessFlow } from '../types/microfab';
+import { ProcessFlow, ProcessProject } from '../types/microfab';
 import {
   buildDefaultProcessFilename,
   estimateProcessJsonBytes,
   exportProcessWithDestination,
   FileSystemFileHandleLike,
   formatByteSize,
+  getExportTargetTitle,
+  ProcessExportScope,
   supportsSaveFilePicker,
 } from '../lib/processExportUtils';
 import {
@@ -25,31 +27,62 @@ import {
 
 interface ExportProcessModalProps {
   flow: ProcessFlow;
+  project?: ProcessProject;
   initialOmitGds?: boolean;
   initialFilename?: string;
   onSaveComplete?: (meta: {
     filename: string;
     omitGds: boolean;
     fileHandle?: FileSystemFileHandleLike;
+    exportScope?: ProcessExportScope;
   }) => void;
   onClose: () => void;
 }
 
 export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
   flow,
+  project,
   initialOmitGds = false,
   initialFilename,
   onSaveComplete,
   onClose,
 }) => {
-  const hasGdsData = Boolean(
-    flow.gdsLayout &&
-      (flow.gdsLayout.shapes.length > 0 ||
-        flow.gdsLayout.layers.length > 0 ||
-        (flow.gdsLayout.sectionLines && flow.gdsLayout.sectionLines.length > 0))
-  );
-  const gdsShapeCount = flow.gdsLayout?.shapes.length ?? 0;
-  const gdsLayerCount = flow.gdsLayout?.layers.length ?? 0;
+  const isMultiWaferProject = Boolean(project && project.substrates.length > 1);
+  const [exportScope, setExportScope] = useState<ProcessExportScope>('project');
+  const exportTarget = project || flow;
+
+  const { hasGdsData, gdsShapeCount, gdsLayerCount } = useMemo(() => {
+    if (isMultiWaferProject && project && exportScope === 'project') {
+      let shapes = 0;
+      let layers = 0;
+      let any = false;
+      for (const s of project.substrates) {
+        const gds = s.flow.gdsLayout;
+        if (gds) {
+          shapes += gds.shapes.length;
+          layers += gds.layers.length;
+          if (
+            gds.shapes.length > 0 ||
+            gds.layers.length > 0 ||
+            (gds.sectionLines && gds.sectionLines.length > 0)
+          ) {
+            any = true;
+          }
+        }
+      }
+      return { hasGdsData: any, gdsShapeCount: shapes, gdsLayerCount: layers };
+    }
+    return {
+      hasGdsData: Boolean(
+        flow.gdsLayout &&
+          (flow.gdsLayout.shapes.length > 0 ||
+            flow.gdsLayout.layers.length > 0 ||
+            (flow.gdsLayout.sectionLines && flow.gdsLayout.sectionLines.length > 0))
+      ),
+      gdsShapeCount: flow.gdsLayout?.shapes.length ?? 0,
+      gdsLayerCount: flow.gdsLayout?.layers.length ?? 0,
+    };
+  }, [isMultiWaferProject, project, exportScope, flow]);
 
   const pickerSupported = useMemo(() => supportsSaveFilePicker(), []);
 
@@ -60,7 +93,10 @@ export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
   const [filename, setFilename] = useState<string>(() =>
     initialFilename && initialFilename.trim().length > 0
       ? initialFilename
-      : buildDefaultProcessFilename(flow.title, initialOmitGds)
+      : buildDefaultProcessFilename(
+          getExportTargetTitle(exportTarget, 'project'),
+          initialOmitGds
+        )
   );
   const [useDestinationPicker, setUseDestinationPicker] = useState<boolean>(
     pickerSupported
@@ -80,15 +116,38 @@ export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
   }, [onClose]);
 
   const { fullBytes, noGdsBytes } = useMemo(() => {
-    const full = estimateProcessJsonBytes(flow, { omitGds: false });
-    const noGds = estimateProcessJsonBytes(flow, { omitGds: true });
+    const full = estimateProcessJsonBytes(exportTarget, {
+      omitGds: false,
+      exportScope,
+    });
+    const noGds = estimateProcessJsonBytes(exportTarget, {
+      omitGds: true,
+      exportScope,
+    });
     return { fullBytes: full.bytes, noGdsBytes: noGds.bytes };
-  }, [flow]);
+  }, [exportTarget, exportScope]);
 
   const handleToggleOmitGds = (nextOmitGds: boolean) => {
     setOmitGds(nextOmitGds);
     if (!customFilenameEdited) {
-      setFilename(buildDefaultProcessFilename(flow.title, nextOmitGds));
+      setFilename(
+        buildDefaultProcessFilename(
+          getExportTargetTitle(exportTarget, exportScope),
+          nextOmitGds
+        )
+      );
+    }
+  };
+
+  const handleChangeScope = (nextScope: ProcessExportScope) => {
+    setExportScope(nextScope);
+    if (!customFilenameEdited) {
+      setFilename(
+        buildDefaultProcessFilename(
+          getExportTargetTitle(exportTarget, nextScope),
+          omitGds
+        )
+      );
     }
   };
 
@@ -96,10 +155,11 @@ export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
     setIsExporting(true);
     setFeedback(null);
     try {
-      const result = await exportProcessWithDestination(flow, {
+      const result = await exportProcessWithDestination(exportTarget, {
         omitGds,
         filename,
         useDestinationPicker,
+        exportScope,
       });
       if (result.status === 'cancelled') {
         setIsExporting(false);
@@ -109,6 +169,7 @@ export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
         filename: result.filename,
         omitGds,
         fileHandle: result.fileHandle,
+        exportScope,
       });
       if (result.fallbackNotice) {
         setFeedback({
@@ -130,6 +191,10 @@ export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
 
   const savingsBytes = Math.max(0, fullBytes - noGdsBytes);
 
+  const totalProjectSteps = isMultiWaferProject && project
+    ? project.substrates.reduce((acc, s) => acc + s.flow.steps.length, 0)
+    : flow.steps.length;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 dark:bg-black/75 backdrop-blur-sm p-3 sm:p-4"
@@ -149,7 +214,9 @@ export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
                 Save Process As
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
-                {flow.title} · {flow.steps.length} steps
+                {isMultiWaferProject && project && exportScope === 'project'
+                  ? `${project.title} · ${project.substrates.length} wafers · ${totalProjectSteps} total steps`
+                  : `${flow.title} · ${flow.steps.length} steps`}
               </p>
             </div>
           </div>
@@ -166,6 +233,54 @@ export const ExportProcessModal: React.FC<ExportProcessModalProps> = ({
 
         {/* Body */}
         <div className="p-4 space-y-4">
+          {/* Multi-Wafer Scope Toggle */}
+          {isMultiWaferProject && project && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-200">
+                  Export Scope
+                </span>
+                <span className="font-mono text-[11px] text-indigo-300 tabular-nums">
+                  {project.substrates.length} wafers in project
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleChangeScope('project')}
+                  className={`p-2 rounded-xl border text-left transition-colors ${
+                    exportScope === 'project'
+                      ? 'bg-indigo-950/45 border-indigo-500/70 text-slate-50'
+                      : 'bg-slate-950/60 border-slate-800 text-slate-300 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="text-[11.5px] font-semibold">
+                    Full Project ({project.substrates.length} Wafers)
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5 leading-snug">
+                    Saves all substrates and live project-wafer bonding links.
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleChangeScope('active-flattened')}
+                  className={`p-2 rounded-xl border text-left transition-colors ${
+                    exportScope === 'active-flattened'
+                      ? 'bg-sky-950/45 border-sky-500/70 text-slate-50'
+                      : 'bg-slate-950/60 border-slate-800 text-slate-300 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="text-[11.5px] font-semibold">
+                    Active Wafer Only (Standalone)
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5 leading-snug">
+                    Flattens bonded wafers into a single portable flow file.
+                  </div>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Export Payload Scope (With or Without 2D GDS) */}
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">

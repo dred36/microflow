@@ -11,6 +11,7 @@ import {
   ProcessSide,
   ProcessStep,
   RenderedPolygon,
+  SimulationProjectContext,
 } from '../types/microfab';
 import { DEFAULT_MATERIALS, getMaterialById } from './materials';
 import { simulateCrossSection, buildRenderPolygons } from './simulationEngine';
@@ -137,7 +138,9 @@ function describeStepBrief(
     case 'bonding': {
       const method = step.bonding?.bondingMethod || 'fusion';
       const src =
-        step.bonding?.sourceType === 'imported-flow'
+        step.bonding?.sourceType === 'project-substrate'
+          ? step.bonding.importedFlowTitle || step.bonding.sourceSubstrateId || 'Project Wafer'
+          : step.bonding?.sourceType === 'imported-flow'
           ? step.bonding.importedFlowTitle || step.bonding.importedFlow?.title || 'Imported Wafer'
           : 'Bonded Substrate';
       return `${sideTag} · ${method} bond · ${src}`;
@@ -158,7 +161,8 @@ export function buildBatchStepItems(
   rawFlow: ProcessFlow,
   includeSubstrate: boolean,
   bookmarkedOnly: boolean,
-  thicknessUnit: ThicknessUnit
+  thicknessUnit: ThicknessUnit,
+  projectContext?: SimulationProjectContext
 ): BatchStepItem[] {
   const flow = resolveFlowParameters(rawFlow);
   const items: BatchStepItem[] = [];
@@ -168,7 +172,7 @@ export function buildBatchStepItems(
   const padIdx = (n: number) => String(n).padStart(totalDigits, '0');
 
   if (includeSubstrate && !(bookmarkedOnly && hasBookmarked)) {
-    const mesh = simulateCrossSection(flow, -1);
+    const mesh = simulateCrossSection(flow, -1, projectContext);
     const polygons = buildRenderPolygons(mesh, flow.materials);
     const subLayers =
       flow.substrateLayers && flow.substrateLayers.length > 0
@@ -205,7 +209,7 @@ export function buildBatchStepItems(
     }
     const stepNum = idx + 1;
     const label = padIdx(stepNum);
-    const mesh = simulateCrossSection(flow, idx);
+    const mesh = simulateCrossSection(flow, idx, projectContext);
     const polygons = buildRenderPolygons(mesh, flow.materials);
 
     items.push({

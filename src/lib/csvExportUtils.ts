@@ -285,7 +285,10 @@ function extractStepCsvDetails(
     case 'bonding': {
       const b = step.bonding;
       method = b ? `${b.bondingMethod} bond (${b.sourceType})` : 'Wafer Bonding';
-      if (b?.sourceType === 'imported-flow') {
+      if (b?.sourceType === 'project-substrate') {
+        materialName =
+          b.importedFlowTitle || b.sourceSubstrateId || 'Project Substrate';
+      } else if (b?.sourceType === 'imported-flow') {
         materialName =
           b.importedFlowTitle || b.importedFlow?.title || 'Imported Process Wafer';
       } else if (b?.customLayers && b.customLayers.length > 0) {
@@ -300,6 +303,8 @@ function extractStepCsvDetails(
       }
       if (b) {
         paramList.push(`incoming_face=${b.incomingFace || 'front'}`);
+        if (b.sourceSubstrateId) paramList.push(`source_substrate=${b.sourceSubstrateId}`);
+        if (b.sourceUpToStepId) paramList.push(`source_cutoff=${b.sourceUpToStepId}`);
         if (b.mirrorHorizontal) paramList.push('mirror_x=true');
         if (b.widthMismatchMode) paramList.push(`width_mismatch=${b.widthMismatchMode}`);
         if (b.widthAlignment) paramList.push(`alignment=${b.widthAlignment}`);

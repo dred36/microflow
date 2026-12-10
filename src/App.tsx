@@ -6,6 +6,7 @@
 import React, { useState, useEffect, useMemo, useRef, useDeferredValue, useCallback } from 'react';
 import {
   ProcessFlow,
+  ProcessProject,
   ProcessStep,
   Material,
   EtchRecipe,
@@ -14,7 +15,20 @@ import {
   CleanroomTool,
   GlobalAlignmentMark,
   ProcessZScalingSettings,
+  SubstrateRole,
 } from './types/microfab';
+import {
+  SubstrateUsageRef,
+  addSubstrateToProject,
+  buildSimulationProjectContext,
+  getActiveSubstrate,
+  getSubstrateUsageReferences,
+  normalizeLoadedProjectOrFlow,
+  removeSubstrateFromProject,
+  renameSubstrateInProject,
+  syncProjectSharedResources,
+  wrapFlowAsProject,
+} from './lib/projectUtils';
 import { PRESET_PROCESS_FLOWS } from './lib/presets';
 import {
   simulateCrossSection,
@@ -48,7 +62,9 @@ import { SettingsModal } from './components/SettingsModal';
 import { FlowImportMode } from './lib/flowImportUtils';
 import {
   FileSystemFileHandleLike,
+  ProcessExportScope,
   buildDefaultProcessFilename,
+  getExportTargetTitle,
   normalizeProcessJsonFilename,
   parseAndNormalizeProcessFile,
   sanitizeZScalingSettings,
@@ -88,73 +104,78 @@ import {
 } from './lib/waferEdgeSimulator';
 import { downloadProcessFlowCsv } from './lib/csvExportUtils';
 import { ThicknessUnit } from './lib/units';
-import { ListOrdered, Layers as LayersIcon, Sliders as SlidersIcon, X, Minimize, Scan, ChevronLeft, ChevronRight, Play, Pause, FileText } from 'lucide-react';
+import { ListOrdered, Layers as LayersIcon, Sliders as SlidersIcon, X, Minimize, ChevronLeft, ChevronRight, Play, Pause, FileText } from 'lucide-react';
 
 export default function App() {
-  // Load initial process from localStorage if present, or fallback to CMOS preset
-  const [flow, setFlowRaw] = useState<ProcessFlow>(() => {
+  // Load initial project/process from localStorage if present, or fallback to CMOS preset
+  const [project, setProjectRaw] = useState<ProcessProject>(() => {
+    let savedCustomEtch: EtchRecipe[] | undefined;
+    let savedCustomTools: CleanroomTool[] | undefined;
     try {
-      const saved = localStorage.getItem('microflow_current_flow') || localStorage.getItem('etchflow_current_flow');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed && Array.isArray(parsed.steps)) {
-          // ensure substrateLayers exists
-          if (!parsed.substrateLayers || parsed.substrateLayers.length === 0) {
-            parsed.substrateLayers = [
-              {
-                id: 'sub_default',
-                name: 'Silicon <100> Substrate',
-                materialId: parsed.substrateMaterialId || 'mat_si_sub',
-                thickness: parsed.substrateThickness || 3000,
-              },
-            ];
-          }
-          const existingMatIds = new Set((parsed.materials || []).map((m: Material) => m.id));
-          const missingDefaults = DEFAULT_MATERIALS.filter((d) => !existingMatIds.has(d.id));
-          if (missingDefaults.length > 0) {
-            parsed.materials = [...(parsed.materials || []), ...missingDefaults];
-          }
-          if (!parsed.etchLibrary) {
-            try {
-              const savedCustomEtch = localStorage.getItem('microflow_custom_etch_recipes');
-              if (savedCustomEtch) {
-                parsed.etchLibrary = JSON.parse(savedCustomEtch);
-              }
-            } catch {
-              // ignore
-            }
-          }
-          if (!parsed.toolLibrary) {
-            try {
-              const savedCustomTools = localStorage.getItem('microflow_custom_tools');
-              if (savedCustomTools) {
-                parsed.toolLibrary = JSON.parse(savedCustomTools);
-              }
-            } catch {
-              // ignore
-            }
-          }
-          return resolveFlowParameters(ensureFlowBlocks(ensureFlowMasks(parsed)));
-        }
-      }
-    } catch (e) {
+      const etchRaw = localStorage.getItem('microflow_custom_etch_recipes');
+      if (etchRaw) savedCustomEtch = JSON.parse(etchRaw);
+    } catch {
       // ignore
     }
-    const basePreset = { ...PRESET_PROCESS_FLOWS[0] };
     try {
-      const savedCustomEtch = localStorage.getItem('microflow_custom_etch_recipes');
-      if (savedCustomEtch) {
-        basePreset.etchLibrary = JSON.parse(savedCustomEtch);
-      }
-      const savedCustomTools = localStorage.getItem('microflow_custom_tools');
-      if (savedCustomTools) {
-        basePreset.toolLibrary = JSON.parse(savedCustomTools);
+      const toolRaw = localStorage.getItem('microflow_custom_tools');
+      if (toolRaw) savedCustomTools = JSON.parse(toolRaw);
+    } catch {
+      // ignore
+    }
+
+    try {
+      const saved =
+        localStorage.getItem('microflow_current_flow') ||
+        localStorage.getItem('etchflow_current_flow');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        const normalized = normalizeLoadedProjectOrFlow(parsed);
+        if (normalized) {
+          let proj = normalized.project;
+          if (
+            (!proj.etchLibrary && savedCustomEtch) ||
+            (!proj.toolLibrary && savedCustomTools)
+          ) {
+            proj = syncProjectSharedResources({
+              ...proj,
+              ...(!proj.etchLibrary && savedCustomEtch
+                ? { etchLibrary: savedCustomEtch }
+                : {}),
+              ...(!proj.toolLibrary && savedCustomTools
+                ? { toolLibrary: savedCustomTools }
+                : {}),
+            });
+          }
+          return proj;
+        }
       }
     } catch {
       // ignore
     }
-    return resolveFlowParameters(ensureFlowBlocks(ensureFlowMasks(basePreset)));
+
+    const basePreset: ProcessFlow = {
+      ...PRESET_PROCESS_FLOWS[0],
+      ...(savedCustomEtch ? { etchLibrary: savedCustomEtch } : {}),
+      ...(savedCustomTools ? { toolLibrary: savedCustomTools } : {}),
+    };
+    return wrapFlowAsProject(basePreset);
   });
+
+  const activeSubstrate = useMemo(() => getActiveSubstrate(project), [project]);
+  const activeSubstrateId = activeSubstrate.id;
+  const flow = activeSubstrate.flow;
+  const projectContext = useMemo(
+    () => buildSimulationProjectContext(project),
+    [project]
+  );
+  const substrateUsageMap = useMemo<Record<string, SubstrateUsageRef[]>>(() => {
+    const map: Record<string, SubstrateUsageRef[]> = {};
+    for (const s of project.substrates) {
+      map[s.id] = getSubstrateUsageReferences(project, s.id);
+    }
+    return map;
+  }, [project]);
 
   const [appSettings, setAppSettings] = useState<AppSettings>(() => {
     const loaded = loadAppSettings();
@@ -209,15 +230,22 @@ export default function App() {
   const [activeStepIndex, setActiveStepIndexRaw] = useState<number>(() =>
     flow.steps.length > 0 ? 0 : -1
   );
+  const projectRef = useRef<ProcessProject>(project);
+  projectRef.current = project;
   const flowRef = useRef<ProcessFlow>(flow);
   flowRef.current = flow;
   const activeStepIndexRef = useRef<number>(activeStepIndex);
   activeStepIndexRef.current = activeStepIndex;
+  const activeStepIndexBySubIdRef = useRef<Record<string, number>>({
+    [activeSubstrateId]: activeStepIndex,
+  });
 
   const setActiveStepIndex = useCallback((next: React.SetStateAction<number>) => {
     const resolved =
       typeof next === 'function' ? next(activeStepIndexRef.current) : next;
     activeStepIndexRef.current = resolved;
+    activeStepIndexBySubIdRef.current[projectRef.current.activeSubstrateId] =
+      resolved;
     setActiveStepIndexRaw(resolved);
   }, []);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -286,6 +314,7 @@ export default function App() {
   const [importFlowModal, setImportFlowModal] = useState<{
     open: boolean;
     initialMode: FlowImportMode;
+    targetSubstrateId?: string;
   }>({ open: false, initialMode: 'steps-and-masks' });
   const [showMaterials, setShowMaterials] = useState<boolean>(false);
   const [showEtchLibrary, setShowEtchLibrary] = useState<boolean>(false);
@@ -306,16 +335,18 @@ export default function App() {
     filename?: string;
     omitGds: boolean;
     fileHandle?: FileSystemFileHandleLike;
-  }>({ omitGds: false });
+    exportScope?: ProcessExportScope;
+  }>({ omitGds: false, exportScope: 'project' });
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const saveFeedbackTimerRef = useRef<number | null>(null);
   const [loadProcessModal, setLoadProcessModal] = useState<{
     open: boolean;
     flow: ProcessFlow | null;
+    project?: ProcessProject | null;
     filename?: string;
     fileSizeBytes?: number;
     error?: string | null;
-  }>({ open: false, flow: null });
+  }>({ open: false, flow: null, project: null });
   const [showSettings, setShowSettings] = useState<boolean>(false);
   const [showAbout, setShowAbout] = useState<boolean>(false);
   const [helpModal, setHelpModal] = useState<{
@@ -448,8 +479,22 @@ export default function App() {
     [flow, currentZScaling]
   );
 
-  const latestFlowRef = useRef(flowWithZScaling);
-  latestFlowRef.current = flowWithZScaling;
+  const projectWithZScaling = useMemo<ProcessProject>(
+    () => ({
+      ...project,
+      substrates: project.substrates.map((s) =>
+        s.id === activeSubstrateId
+          ? { ...s, flow: { ...s.flow, zScaling: currentZScaling } }
+          : s
+      ),
+    }),
+    [project, activeSubstrateId, currentZScaling]
+  );
+
+  const latestProjectRef = useRef(projectWithZScaling);
+  latestProjectRef.current = projectWithZScaling;
+  const currentZScalingRef = useRef(currentZScaling);
+  currentZScalingRef.current = currentZScaling;
 
   // Debounced autosave to localStorage so high-frequency edits/drags stay fluid
   useEffect(() => {
@@ -457,28 +502,31 @@ export default function App() {
       try {
         localStorage.setItem(
           'microflow_current_flow',
-          JSON.stringify(flowWithZScaling)
+          JSON.stringify(projectWithZScaling)
         );
-      } catch (e) {
+      } catch {
         // ignore
       }
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [flowWithZScaling]);
+  }, [projectWithZScaling]);
 
   useEffect(() => {
-    const flushFlow = () => {
+    const flushProject = () => {
       try {
-        localStorage.setItem('microflow_current_flow', JSON.stringify(latestFlowRef.current));
+        localStorage.setItem(
+          'microflow_current_flow',
+          JSON.stringify(latestProjectRef.current)
+        );
       } catch {
         // ignore
       }
     };
-    window.addEventListener('pagehide', flushFlow);
-    window.addEventListener('beforeunload', flushFlow);
+    window.addEventListener('pagehide', flushProject);
+    window.addEventListener('beforeunload', flushProject);
     return () => {
-      window.removeEventListener('pagehide', flushFlow);
-      window.removeEventListener('beforeunload', flushFlow);
+      window.removeEventListener('pagehide', flushProject);
+      window.removeEventListener('beforeunload', flushProject);
     };
   }, []);
 
@@ -561,14 +609,14 @@ export default function App() {
   // Compute simulation mesh and polygons for the active step
   const activeMesh = useMemo(() => {
     if (activeStepIndex < 0) {
-      return simulateCrossSection(flow, -1);
+      return simulateCrossSection(flow, -1, projectContext);
     }
     let enabledCount = 0;
     for (let i = 0; i <= activeStepIndex && i < flow.steps.length; i++) {
       if (flow.steps[i].enabled !== false) enabledCount++;
     }
-    return simulateCrossSection(flow, enabledCount - 1);
-  }, [flow, activeStepIndex]);
+    return simulateCrossSection(flow, enabledCount - 1, projectContext);
+  }, [flow, activeStepIndex, projectContext]);
 
   const activePolygons = useMemo(() => {
     return buildRenderPolygons(activeMesh, flow.materials);
@@ -576,12 +624,18 @@ export default function App() {
 
   // Defer secondary full-flow passes so active step edits and playback paint first
   const deferredSecondaryFlow = useDeferredValue(flow);
+  const deferredProjectContext = useDeferredValue(projectContext);
 
   // Global vertical bounds & Z-landmarks shared across starting substrate and all enabled steps (lazy when Lock Y is active)
   const sharedYBounds = useMemo(() => {
     if (!lockSharedYScale) return undefined;
-    return computeFlowSharedYBounds(deferredSecondaryFlow, true, true);
-  }, [deferredSecondaryFlow, lockSharedYScale]);
+    return computeFlowSharedYBounds(
+      deferredSecondaryFlow,
+      true,
+      true,
+      deferredProjectContext
+    );
+  }, [deferredSecondaryFlow, deferredProjectContext, lockSharedYScale]);
 
   // Identify the last enabled process step and all enabled steps after the currently selected step
   const finalEnabledStepIndex = useMemo(() => {
@@ -606,35 +660,6 @@ export default function App() {
     return list;
   }, [flow.steps, activeStepIndex]);
 
-  const nearbyLithoContext = useMemo(() => {
-    for (let i = Math.min(activeStepIndex - 1, flow.steps.length - 1); i >= 0; i--) {
-      const s = flow.steps[i];
-      if (s.enabled !== false && s.type === 'lithography') {
-        return {
-          relation: 'last' as const,
-          stepIndex: i,
-          stepNumber: i + 1,
-          title: s.title,
-          maskId: s.lithography?.maskId,
-          maskName: s.lithography?.maskName || 'Photomask Layer',
-        };
-      }
-    }
-    for (let i = Math.max(0, activeStepIndex + 1); i < flow.steps.length; i++) {
-      const s = flow.steps[i];
-      if (s.enabled !== false && s.type === 'lithography') {
-        return {
-          relation: 'next' as const,
-          stepIndex: i,
-          stepNumber: i + 1,
-          title: s.title,
-          maskId: s.lithography?.maskId,
-          maskName: s.lithography?.maskName || 'Photomask Layer',
-        };
-      }
-    }
-    return null;
-  }, [flow.steps, activeStepIndex]);
 
   useEffect(() => {
     if (
@@ -671,8 +696,18 @@ export default function App() {
     }
     const simIdx = enabledCount - 1;
     if (simIdx < 0) return null;
-    return simulateCrossSection(deferredSecondaryFlow, simIdx);
-  }, [showFinalInset, isIntermediateStep, deferredSecondaryFlow, resolvedInsetStepIndex]);
+    return simulateCrossSection(
+      deferredSecondaryFlow,
+      simIdx,
+      deferredProjectContext
+    );
+  }, [
+    showFinalInset,
+    isIntermediateStep,
+    deferredSecondaryFlow,
+    deferredProjectContext,
+    resolvedInsetStepIndex,
+  ]);
 
   const finalPolygons = useMemo(() => {
     if (!finalMesh) return [];
@@ -711,8 +746,8 @@ export default function App() {
     for (let i = 0; i < activeStepIndex && i < flow.steps.length; i++) {
       if (flow.steps[i].enabled !== false) enabledBefore++;
     }
-    return simulateCrossSection(flow, enabledBefore - 1);
-  }, [pickReleaseMode, isSacrificialReleaseStep, activeStepIndex, flow]);
+    return simulateCrossSection(flow, enabledBefore - 1, projectContext);
+  }, [pickReleaseMode, isSacrificialReleaseStep, activeStepIndex, flow, projectContext]);
 
   const preReleasePolygons = useMemo(() => {
     if (!preReleaseMesh) return undefined;
@@ -731,9 +766,10 @@ export default function App() {
     return { minY: Math.round(minY), maxY: Math.round(maxY) };
   }, [preReleasePolygons, activePolygons, preReleaseMesh, activeMesh]);
 
-  // Process Flow Undo / Redo History Engine
+  // Process Project Undo / Redo History Engine
   interface FlowHistoryEntry {
-    flow: ProcessFlow;
+    project: ProcessProject;
+    activeSubstrateId: string;
     activeStepIndex: number;
   }
 
@@ -820,43 +856,79 @@ export default function App() {
     return true;
   };
 
-  const setFlowViewOnly = useCallback(
-    (updater: ProcessFlow | ((prev: ProcessFlow) => ProcessFlow)) => {
-      const prevFlow = flowRef.current;
-      const nextFlow =
-        typeof updater === 'function' ? updater(prevFlow) : updater;
-      if (nextFlow === prevFlow) return;
-      flowRef.current = nextFlow;
-      setFlowRaw(nextFlow);
+  const buildUpdatedProjectForSubstrateFlow = useCallback(
+    (
+      prevProj: ProcessProject,
+      targetSubstrateId: string,
+      nextFlow: ProcessFlow
+    ): ProcessProject => {
+      const targetSub =
+        prevProj.substrates.find((s) => s.id === targetSubstrateId) ||
+        getActiveSubstrate(prevProj);
+      const prevFlow = targetSub.flow;
+      const sharedChanged =
+        nextFlow.materials !== prevFlow.materials ||
+        nextFlow.variables !== prevFlow.variables ||
+        nextFlow.etchLibrary !== prevFlow.etchLibrary ||
+        nextFlow.toolLibrary !== prevFlow.toolLibrary;
+      const syncSingleTitle = prevProj.substrates.length === 1;
+      const rawNextProj: ProcessProject = {
+        ...prevProj,
+        ...(syncSingleTitle ? { title: nextFlow.title } : {}),
+        substrates: prevProj.substrates.map((s) =>
+          s.id === targetSub.id ? { ...s, flow: nextFlow } : s
+        ),
+      };
+      return sharedChanged
+        ? syncProjectSharedResources(rawNextProj, targetSub.id)
+        : rawNextProj;
     },
     []
   );
 
-  const commitFlow = useCallback(
-    (
-      updater: ProcessFlow | ((prev: ProcessFlow) => ProcessFlow),
-      coalesceKey: string | null = null
-    ) => {
+  const buildUpdatedProjectForActiveFlow = useCallback(
+    (prevProj: ProcessProject, nextFlow: ProcessFlow): ProcessProject => {
+      const activeSub = getActiveSubstrate(prevProj);
+      return buildUpdatedProjectForSubstrateFlow(prevProj, activeSub.id, nextFlow);
+    },
+    [buildUpdatedProjectForSubstrateFlow]
+  );
+
+  const setFlowViewOnly = useCallback(
+    (updater: ProcessFlow | ((prev: ProcessFlow) => ProcessFlow)) => {
+      const prevProj = projectRef.current;
       const prevFlow = flowRef.current;
       const nextFlow =
         typeof updater === 'function' ? updater(prevFlow) : updater;
       if (nextFlow === prevFlow) return;
-      if (isViewOnlyFlowChange(prevFlow, nextFlow)) {
-        flowRef.current = nextFlow;
-        setFlowRaw(nextFlow);
-        return;
-      }
+      const nextProj = buildUpdatedProjectForActiveFlow(prevProj, nextFlow);
+      projectRef.current = nextProj;
+      flowRef.current = getActiveSubstrate(nextProj).flow;
+      setProjectRaw(nextProj);
+    },
+    [buildUpdatedProjectForActiveFlow]
+  );
+
+  const commitProject = useCallback(
+    (
+      updater: ProcessProject | ((prev: ProcessProject) => ProcessProject),
+      coalesceKey: string | null = null
+    ) => {
+      const prevProj = projectRef.current;
+      const nextProj =
+        typeof updater === 'function' ? updater(prevProj) : updater;
+      if (nextProj === prevProj) return;
 
       const now = Date.now();
       const shouldCoalesce =
         Boolean(coalesceKey) &&
         lastUndoCommitRef.current.coalesceKey === coalesceKey &&
-        now - lastUndoCommitRef.current.time < 650 &&
-        canCoalesceFlowEdit(prevFlow, nextFlow);
+        now - lastUndoCommitRef.current.time < 650;
 
       if (!shouldCoalesce) {
         undoStackRef.current.push({
-          flow: prevFlow,
+          project: prevProj,
+          activeSubstrateId: prevProj.activeSubstrateId,
           activeStepIndex: activeStepIndexRef.current,
         });
         if (undoStackRef.current.length > MAX_FLOW_HISTORY) {
@@ -871,38 +943,100 @@ export default function App() {
         redoStackRef.current = [];
       }
 
-      flowRef.current = nextFlow;
-      setFlowRaw(nextFlow);
+      projectRef.current = nextProj;
+      flowRef.current = getActiveSubstrate(nextProj).flow;
+      setProjectRaw(nextProj);
       syncHistoryCounts();
     },
     [syncHistoryCounts]
   );
 
-  const applyRestoredHistoryEntry = useCallback((entry: FlowHistoryEntry) => {
-    lastUndoCommitRef.current = { time: 0, coalesceKey: null };
-    const restoredFlow = entry.flow;
-    if (restoredFlow.id !== flowRef.current.id) {
-      skipNextZResetRef.current = true;
-    }
-    flowRef.current = restoredFlow;
-    setFlowRaw(restoredFlow);
-    const clampedIdx =
-      restoredFlow.steps.length === 0
-        ? -1
-        : Math.max(
-            -1,
-            Math.min(restoredFlow.steps.length - 1, entry.activeStepIndex)
-          );
-    setActiveStepIndex(clampedIdx);
-    setIsPlaying(false);
-    setHistoryRevision((r) => r + 1);
-  }, [setActiveStepIndex]);
+  const commitFlow = useCallback(
+    (
+      updater: ProcessFlow | ((prev: ProcessFlow) => ProcessFlow),
+      coalesceKey: string | null = null
+    ) => {
+      const prevProj = projectRef.current;
+      const prevFlow = flowRef.current;
+      const nextFlow =
+        typeof updater === 'function' ? updater(prevFlow) : updater;
+      if (nextFlow === prevFlow) return;
+
+      const nextProj = buildUpdatedProjectForActiveFlow(prevProj, nextFlow);
+      if (isViewOnlyFlowChange(prevFlow, nextFlow)) {
+        projectRef.current = nextProj;
+        flowRef.current = getActiveSubstrate(nextProj).flow;
+        setProjectRaw(nextProj);
+        return;
+      }
+
+      const now = Date.now();
+      const shouldCoalesce =
+        Boolean(coalesceKey) &&
+        lastUndoCommitRef.current.coalesceKey === coalesceKey &&
+        now - lastUndoCommitRef.current.time < 650 &&
+        canCoalesceFlowEdit(prevFlow, nextFlow);
+
+      if (!shouldCoalesce) {
+        undoStackRef.current.push({
+          project: prevProj,
+          activeSubstrateId: prevProj.activeSubstrateId,
+          activeStepIndex: activeStepIndexRef.current,
+        });
+        if (undoStackRef.current.length > MAX_FLOW_HISTORY) {
+          undoStackRef.current.shift();
+        }
+        lastUndoCommitRef.current = { time: now, coalesceKey };
+      } else {
+        lastUndoCommitRef.current.time = now;
+      }
+
+      if (redoStackRef.current.length > 0) {
+        redoStackRef.current = [];
+      }
+
+      projectRef.current = nextProj;
+      flowRef.current = getActiveSubstrate(nextProj).flow;
+      setProjectRaw(nextProj);
+      syncHistoryCounts();
+    },
+    [buildUpdatedProjectForActiveFlow, syncHistoryCounts]
+  );
+
+  const applyRestoredHistoryEntry = useCallback(
+    (entry: FlowHistoryEntry) => {
+      lastUndoCommitRef.current = { time: 0, coalesceKey: null };
+      const restoredProj = {
+        ...entry.project,
+        activeSubstrateId: entry.activeSubstrateId || entry.project.activeSubstrateId,
+      };
+      const restoredFlow = getActiveSubstrate(restoredProj).flow;
+      if (restoredFlow.id !== flowRef.current.id) {
+        skipNextZResetRef.current = true;
+      }
+      projectRef.current = restoredProj;
+      flowRef.current = restoredFlow;
+      setProjectRaw(restoredProj);
+      const clampedIdx =
+        restoredFlow.steps.length === 0
+          ? -1
+          : Math.max(
+              -1,
+              Math.min(restoredFlow.steps.length - 1, entry.activeStepIndex)
+            );
+      setActiveStepIndex(clampedIdx);
+      setIsPlaying(false);
+      setHistoryRevision((r) => r + 1);
+    },
+    [setActiveStepIndex]
+  );
 
   const handleUndoFlow = useCallback(() => {
     if (undoStackRef.current.length === 0) return;
     const target = undoStackRef.current.pop()!;
     redoStackRef.current.push({
-      flow: flowRef.current,
+      project: projectRef.current,
+      activeSubstrateId: projectRef.current.activeSubstrateId,
       activeStepIndex: activeStepIndexRef.current,
     });
     if (redoStackRef.current.length > MAX_FLOW_HISTORY) {
@@ -916,7 +1050,8 @@ export default function App() {
     if (redoStackRef.current.length === 0) return;
     const target = redoStackRef.current.pop()!;
     undoStackRef.current.push({
-      flow: flowRef.current,
+      project: projectRef.current,
+      activeSubstrateId: projectRef.current.activeSubstrateId,
       activeStepIndex: activeStepIndexRef.current,
     });
     if (undoStackRef.current.length > MAX_FLOW_HISTORY) {
@@ -926,6 +1061,214 @@ export default function App() {
     syncHistoryCounts();
   }, [applyRestoredHistoryEntry, syncHistoryCounts]);
 
+  const applyZScalingFromFlow = useCallback((targetFlow: ProcessFlow) => {
+    const savedZ = sanitizeZScalingSettings(targetFlow.zScaling);
+    if (!savedZ) return;
+    if (savedZ.zScale !== undefined) setZScale(savedZ.zScale);
+    if (savedZ.zAspect1to1 !== undefined) setZAspect1to1(savedZ.zAspect1to1);
+    if (savedZ.lockSharedYScale !== undefined) {
+      setLockSharedYScale(savedZ.lockSharedYScale);
+    }
+    setPiecewiseZMode(savedZ.piecewiseMode ?? 'linear');
+    if (savedZ.autoCompression !== undefined) {
+      setPiecewiseAutoCompression(savedZ.autoCompression);
+    }
+    setPiecewiseCustomConfig(
+      savedZ.customZConfig ?? { breakpointsNm: [], zoneGains: [1] }
+    );
+  }, []);
+
+  const handleSelectSubstrate = useCallback(
+    (targetSubstrateId: string, explicitStepIndex?: number) => {
+      const curProj = projectRef.current;
+      const targetSub = curProj.substrates.find((s) => s.id === targetSubstrateId);
+      if (!targetSub) return;
+
+      activeStepIndexBySubIdRef.current[curProj.activeSubstrateId] =
+        activeStepIndexRef.current;
+
+      const curZ = currentZScalingRef.current;
+      const withSavedZ: ProcessProject = {
+        ...curProj,
+        activeSubstrateId: targetSubstrateId,
+        substrates: curProj.substrates.map((s) =>
+          s.id === curProj.activeSubstrateId
+            ? { ...s, flow: { ...s.flow, zScaling: curZ } }
+            : s
+        ),
+      };
+
+      if (targetSub.flow.id !== flowRef.current.id) {
+        skipNextZResetRef.current = true;
+      }
+      applyZScalingFromFlow(targetSub.flow);
+
+      projectRef.current = withSavedZ;
+      flowRef.current = targetSub.flow;
+      setProjectRaw(withSavedZ);
+
+      const savedIdx = activeStepIndexBySubIdRef.current[targetSubstrateId];
+      const fallbackIdx = targetSub.flow.steps.length > 0 ? 0 : -1;
+      const desiredIdx =
+        explicitStepIndex !== undefined
+          ? explicitStepIndex
+          : savedIdx !== undefined
+          ? savedIdx
+          : fallbackIdx;
+      const clampedIdx =
+        targetSub.flow.steps.length === 0
+          ? -1
+          : Math.max(-1, Math.min(targetSub.flow.steps.length - 1, desiredIdx));
+      setActiveStepIndex(clampedIdx);
+      setIsPlaying(false);
+      setSelectedInsetStepIndex(null);
+      setHistoryRevision((r) => r + 1);
+    },
+    [applyZScalingFromFlow, setActiveStepIndex]
+  );
+
+  const handleAddSubstrate = useCallback(
+    (opts?: {
+      name?: string;
+      role?: SubstrateRole;
+      cloneFromSubstrateId?: string;
+      linkFromActiveBonding?: boolean;
+    }) => {
+      const curProj = projectRef.current;
+      const prevActiveId = curProj.activeSubstrateId;
+      activeStepIndexBySubIdRef.current[prevActiveId] = activeStepIndexRef.current;
+
+      const projWithZ: ProcessProject = {
+        ...curProj,
+        substrates: curProj.substrates.map((s) =>
+          s.id === prevActiveId
+            ? { ...s, flow: { ...s.flow, zScaling: currentZScalingRef.current } }
+            : s
+        ),
+      };
+
+      const { project: addedProj, newSubstrate } = addSubstrateToProject(
+        projWithZ,
+        opts
+      );
+
+      let finalProj = addedProj;
+      if (opts?.linkFromActiveBonding) {
+        const curStepIdx = activeStepIndexRef.current;
+        const prevSub = addedProj.substrates.find((s) => s.id === prevActiveId);
+        const curStep = curStepIdx >= 0 ? prevSub?.flow.steps[curStepIdx] : undefined;
+        if (prevSub && curStep && curStep.type === 'bonding') {
+          const updatedStep: ProcessStep = {
+            ...curStep,
+            bonding: {
+              ...(curStep.bonding || {
+                sourceType: 'project-substrate',
+                bondingMethod: 'fusion',
+                incomingFace: 'front',
+              }),
+              sourceType: 'project-substrate',
+              sourceSubstrateId: newSubstrate.id,
+              sourceUpToStepId: undefined,
+            },
+          };
+          finalProj = {
+            ...addedProj,
+            substrates: addedProj.substrates.map((s) =>
+              s.id === prevActiveId
+                ? {
+                    ...s,
+                    flow: {
+                      ...s.flow,
+                      steps: s.flow.steps.map((st, idx) =>
+                        idx === curStepIdx ? updatedStep : st
+                      ),
+                    },
+                  }
+                : s
+            ),
+          };
+        }
+      }
+
+      if (newSubstrate.flow.id !== flowRef.current.id) {
+        skipNextZResetRef.current = true;
+      }
+      commitProject(finalProj);
+      const nextStepIdx = newSubstrate.flow.steps.length > 0 ? 0 : -1;
+      setActiveStepIndex(nextStepIdx);
+      setIsPlaying(false);
+      setSelectedInsetStepIndex(null);
+      setHistoryRevision((r) => r + 1);
+    },
+    [commitProject, setActiveStepIndex]
+  );
+
+  const handleRenameSubstrate = useCallback(
+    (substrateId: string, patch: { name?: string; role?: SubstrateRole; color?: string }) => {
+      commitProject(
+        (prev) => renameSubstrateInProject(prev, substrateId, patch),
+        `sub-rename:${substrateId}`
+      );
+    },
+    [commitProject]
+  );
+
+  const handleRenameProject = useCallback(
+    (title: string) => {
+      const trimmed = title.trim();
+      if (!trimmed) return;
+      commitProject((prev) => {
+        const prevProjTitle = prev.title.trim();
+        const shouldSyncSingleWafer =
+          prev.substrates.length === 1 &&
+          (prev.substrates[0].name.trim() === prevProjTitle ||
+            prev.substrates[0].flow.title.trim() === prevProjTitle);
+        return {
+          ...prev,
+          title: trimmed,
+          ...(shouldSyncSingleWafer
+            ? {
+                substrates: prev.substrates.map((s) => ({
+                  ...s,
+                  name: trimmed,
+                  flow: { ...s.flow, title: trimmed },
+                })),
+              }
+            : {}),
+        };
+      }, 'project-title');
+    },
+    [commitProject]
+  );
+
+  const handleDeleteSubstrate = useCallback(
+    (substrateId: string) => {
+      const curProj = projectRef.current;
+      if (curProj.substrates.length <= 1) return;
+      const nextProj = removeSubstrateFromProject(curProj, substrateId);
+      const nextActiveSub = getActiveSubstrate(nextProj);
+      if (nextActiveSub.flow.id !== flowRef.current.id) {
+        skipNextZResetRef.current = true;
+      }
+      commitProject(nextProj);
+      const nextStepIdx =
+        nextActiveSub.flow.steps.length === 0
+          ? -1
+          : Math.max(
+              -1,
+              Math.min(
+                nextActiveSub.flow.steps.length - 1,
+                activeStepIndexBySubIdRef.current[nextActiveSub.id] ?? 0
+              )
+            );
+      setActiveStepIndex(nextStepIdx);
+      setIsPlaying(false);
+      setSelectedInsetStepIndex(null);
+      setHistoryRevision((r) => r + 1);
+    },
+    [commitProject, setActiveStepIndex]
+  );
+
   // Handlers
   const handleUpdateFlow = (updatedFlow: ProcessFlow) => {
     if (isViewOnlyFlowChange(flowRef.current, updatedFlow)) {
@@ -934,6 +1277,35 @@ export default function App() {
     }
     commitFlow(resolveFlowParameters(updatedFlow));
   };
+
+  const handleUpdateSubstrateFlow = useCallback(
+    (substrateId: string, updatedFlow: ProcessFlow) => {
+      const prevProj = projectRef.current;
+      if (substrateId === prevProj.activeSubstrateId) {
+        handleUpdateFlow(updatedFlow);
+        return;
+      }
+      const targetSub = prevProj.substrates.find((s) => s.id === substrateId);
+      if (!targetSub) return;
+      const viewOnly = isViewOnlyFlowChange(targetSub.flow, updatedFlow);
+      const nextFlow = viewOnly ? updatedFlow : resolveFlowParameters(updatedFlow);
+      if (viewOnly) {
+        const nextProj = buildUpdatedProjectForSubstrateFlow(
+          prevProj,
+          substrateId,
+          nextFlow
+        );
+        projectRef.current = nextProj;
+        flowRef.current = getActiveSubstrate(nextProj).flow;
+        setProjectRaw(nextProj);
+        return;
+      }
+      commitProject((curProj) =>
+        buildUpdatedProjectForSubstrateFlow(curProj, substrateId, nextFlow)
+      );
+    },
+    [buildUpdatedProjectForSubstrateFlow, commitProject]
+  );
 
   const handleCreateVariable = (
     name: string,
@@ -1037,7 +1409,28 @@ export default function App() {
   };
 
   const handleUpdateTitle = (title: string) => {
-    commitFlow((prev) => ({ ...prev, title }), 'flow-title');
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    commitProject((prev) => {
+      const activeSub = getActiveSubstrate(prev);
+      const shouldSyncProjectTitle =
+        prev.substrates.length <= 1 ||
+        prev.title.trim() === activeSub.flow.title.trim() ||
+        prev.title.trim() === activeSub.name.trim();
+      return {
+        ...prev,
+        ...(shouldSyncProjectTitle ? { title: trimmed } : {}),
+        substrates: prev.substrates.map((s) =>
+          s.id === activeSub.id
+            ? {
+                ...s,
+                name: trimmed,
+                flow: { ...s.flow, title: trimmed },
+              }
+            : s
+        ),
+      };
+    }, 'flow-title');
   };
 
   const handleUpdateDescription = (description: string) => {
@@ -1198,10 +1591,14 @@ export default function App() {
       ...(flow.etchLibrary?.length ? { etchLibrary: flow.etchLibrary } : {}),
       ...(flow.toolLibrary?.length ? { toolLibrary: flow.toolLibrary } : {}),
     };
-    commitFlow(resolveFlowParameters(ensureFlowBlocks(ensureFlowMasks(withLibraries))));
+    const nextProject = wrapFlowAsProject(withLibraries);
+    activeStepIndexBySubIdRef.current = {
+      [nextProject.activeSubstrateId]: preset.steps.length > 0 ? 0 : -1,
+    };
+    commitProject(nextProject);
     setActiveStepIndex(preset.steps.length > 0 ? 0 : -1);
     setSelectedInsetStepIndex(null);
-    setSaveSession({ omitGds: false });
+    setSaveSession({ omitGds: false, exportScope: 'project' });
     setIsPlaying(false);
     setShowPresets(false);
   };
@@ -1444,18 +1841,24 @@ export default function App() {
   };
 
   const handleSaveProcess = async () => {
+    const exportScope = saveSession.exportScope || 'project';
     const targetFilename =
       saveSession.filename ||
-      buildDefaultProcessFilename(flow.title, saveSession.omitGds);
-    const result = await saveProcessDirect(flowWithZScaling, {
+      buildDefaultProcessFilename(
+        getExportTargetTitle(projectWithZScaling, exportScope),
+        saveSession.omitGds
+      );
+    const result = await saveProcessDirect(projectWithZScaling, {
       omitGds: saveSession.omitGds,
       filename: targetFilename,
       fileHandle: saveSession.fileHandle,
+      exportScope,
     });
     setSaveSession({
       filename: result.filename,
       omitGds: saveSession.omitGds,
       fileHandle: result.fileHandle,
+      exportScope,
     });
     triggerSaveFeedback('Saved');
   };
@@ -1485,20 +1888,13 @@ export default function App() {
       if (newFlow.id !== flow.id) {
         skipNextZResetRef.current = true;
       }
-      if (savedZ.zScale !== undefined) setZScale(savedZ.zScale);
-      if (savedZ.zAspect1to1 !== undefined) setZAspect1to1(savedZ.zAspect1to1);
-      if (savedZ.lockSharedYScale !== undefined) {
-        setLockSharedYScale(savedZ.lockSharedYScale);
-      }
-      setPiecewiseZMode(savedZ.piecewiseMode ?? 'linear');
-      if (savedZ.autoCompression !== undefined) {
-        setPiecewiseAutoCompression(savedZ.autoCompression);
-      }
-      setPiecewiseCustomConfig(
-        savedZ.customZConfig ?? { breakpointsNm: [], zoneGains: [1] }
-      );
+      applyZScalingFromFlow(newFlow);
     }
-    commitFlow(resolveFlowParameters(ensureFlowBlocks(ensureFlowMasks(newFlow))));
+    const wrapped = wrapFlowAsProject(newFlow);
+    activeStepIndexBySubIdRef.current = {
+      [wrapped.activeSubstrateId]: newFlow.steps.length > 0 ? 0 : -1,
+    };
+    commitProject(wrapped);
     setActiveStepIndex(newFlow.steps.length > 0 ? 0 : -1);
     setSelectedInsetStepIndex(null);
   };
@@ -1511,6 +1907,7 @@ export default function App() {
       setLoadProcessModal({
         open: true,
         flow: parsed.flow ?? null,
+        project: parsed.project ?? null,
         filename: file.name,
         fileSizeBytes: file.size,
         error: parsed.error ?? null,
@@ -1520,6 +1917,7 @@ export default function App() {
       setLoadProcessModal({
         open: true,
         flow: null,
+        project: null,
         filename: file.name,
         fileSizeBytes: file.size,
         error: `Failed to read "${file.name}".`,
@@ -1535,8 +1933,34 @@ export default function App() {
       filename: filename ? normalizeProcessJsonFilename(filename) : undefined,
       omitGds: false,
       fileHandle: undefined,
+      exportScope: 'project',
     });
-    setLoadProcessModal({ open: false, flow: null });
+    setLoadProcessModal({ open: false, flow: null, project: null });
+  };
+
+  const handleConfirmLoadProject = (
+    loadedProject: ProcessProject,
+    filename?: string
+  ) => {
+    const activeLoaded = getActiveSubstrate(loadedProject).flow;
+    if (activeLoaded.id !== flowRef.current.id) {
+      skipNextZResetRef.current = true;
+    }
+    applyZScalingFromFlow(activeLoaded);
+    activeStepIndexBySubIdRef.current = {
+      [loadedProject.activeSubstrateId]: activeLoaded.steps.length > 0 ? 0 : -1,
+    };
+    commitProject(loadedProject);
+    setActiveStepIndex(activeLoaded.steps.length > 0 ? 0 : -1);
+    setSelectedInsetStepIndex(null);
+    setIsPlaying(false);
+    setSaveSession({
+      filename: filename ? normalizeProcessJsonFilename(filename) : undefined,
+      omitGds: false,
+      fileHandle: undefined,
+      exportScope: 'project',
+    });
+    setLoadProcessModal({ open: false, flow: null, project: null });
   };
 
   const isCompactViewport = () =>
@@ -1807,22 +2231,11 @@ export default function App() {
                 lockSharedYScale={lockSharedYScale}
                 renderMode={canvasRenderMode}
                 showOutlines={canvasShowOutlines}
-                isPlaying={isPlaying}
-                playSpeed={playSpeed}
-                onChangePlaySpeed={setPlaySpeed}
-                onTogglePlay={handleTogglePlay}
                 onSelectStepIndex={(idx) => {
                   setActiveStepIndex(idx);
                   setIsPlaying(false);
                 }}
                 onUpdateFlow={handleUpdateFlow}
-                onOpenPresets={() => setShowPresets(true)}
-                onOpenImportFlow={() =>
-                  setImportFlowModal({
-                    open: true,
-                    initialMode: 'steps-and-masks',
-                  })
-                }
                 onOpenParameters={() => {
                   setRightSidebarOpen(true);
                   if (isCompactViewport()) {
@@ -1830,18 +2243,188 @@ export default function App() {
                   }
                 }}
                 onOpenHelp={() => openHelp('timeline')}
-                canUndo={historyCounts.undo > 0}
-                canRedo={historyCounts.redo > 0}
-                onUndo={handleUndoFlow}
-                onRedo={handleRedoFlow}
+                projectTitle={project.title}
+                onRenameProject={handleRenameProject}
+                projectSubstrates={project.substrates}
+                activeSubstrateId={activeSubstrateId}
+                projectContext={projectContext}
+                substrateUsageMap={substrateUsageMap}
+                onSelectSubstrate={(subId, stepIdx) =>
+                  handleSelectSubstrate(subId, stepIdx)
+                }
+                onAddSubstrate={(opts) => handleAddSubstrate(opts)}
+                onRenameSubstrate={handleRenameSubstrate}
+                onDeleteSubstrate={handleDeleteSubstrate}
+                onOpenMaskLevels={() => {
+                  setFocusMaskId(undefined);
+                  setShowMaskLevels(true);
+                }}
+                onOpenVariables={() => setShowVariables(true)}
+                onOpenMaterials={() => setShowMaterials(true)}
               />
             </div>
           </aside>
         )}
 
-        {/* Adjacent: Substrate Layer Editor OR Step Deep Parameters Editor (Docked next to Process Timeline) */}
+        {/* Center Viewport: Contextual Photomask Track (Lithography only) + Interactive Cross-Section Canvas */}
+        <main
+          style={{ backgroundColor: effectiveAppBg }}
+          className="flex-1 flex flex-col h-full p-1.5 sm:p-3 overflow-hidden gap-2 min-w-0"
+        >
+          {!isFocusFullscreen && activeStep && activeStep.type === 'lithography' && (
+            <div className="h-9 shrink-0 relative z-[35]">
+              <MaskEditor
+                step={activeStep}
+                waferWidth={flow.substrateWidth}
+                onUpdateStep={handleUpdateStep}
+                onOpenMaskLevels={() => {
+                  setFocusMaskId(activeStep.lithography?.maskId);
+                  setMaskLevelsInitialTab('apertures');
+                  setShowMaskLevels(true);
+                }}
+                alignmentMarks={flow.alignmentMarks || []}
+                onUpdateAlignmentMarks={(marks: GlobalAlignmentMark[]) => {
+                  commitFlow(
+                    (prev) =>
+                      resolveFlowParameters({
+                        ...prev,
+                        alignmentMarks: marks,
+                      }),
+                    'alignment-marks'
+                  );
+                }}
+                isMinimized={!isMaskTrackOpen}
+                onToggleMinimize={() => setIsMaskTrackOpen((prev) => !prev)}
+                isPinned={isMaskTrackPinned}
+                onTogglePin={() => setIsMaskTrackPinned((prev) => !prev)}
+                dockPosition="top"
+                overlayExpand={true}
+                variables={flow.variables || []}
+                onCreateVariable={handleCreateVariable}
+                onOpenVariablesModal={() => setShowVariables(true)}
+              />
+            </div>
+          )}
+
+          {/* Interactive Cross-Section Canvas */}
+          <div className="flex-1 min-h-0">
+            <CrossSectionCanvas
+              mesh={activeMesh}
+              polygons={activePolygons}
+              sharedYBounds={sharedYBounds}
+              lockSharedYScale={lockSharedYScale}
+              onToggleLockSharedYScale={() => setLockSharedYScale((prev) => !prev)}
+              zScale={zScale}
+              onChangeZScale={setZScale}
+              zAspect1to1={zAspect1to1}
+              onChangeZAspect1to1={setZAspect1to1}
+              piecewiseMode={piecewiseZMode}
+              onChangePiecewiseMode={setPiecewiseZMode}
+              autoCompression={piecewiseAutoCompression}
+              onChangeAutoCompression={setPiecewiseAutoCompression}
+              customZConfig={piecewiseCustomConfig}
+              onChangeCustomZConfig={setPiecewiseCustomConfig}
+              materials={flow.materials}
+              waferWidth={flow.substrateWidth}
+              flowId={flow.id}
+              thicknessUnit={thicknessUnit}
+              title={flow.title}
+              stepNumber={isSubstrateActive ? 0 : activeStepIndex + 1}
+              totalSteps={flow.steps.length}
+              activeStepTitle={
+                isSubstrateActive
+                  ? 'Multi-Layer Starting Substrate Stack'
+                  : activeStep?.title
+              }
+              activeStepSide={isSubstrateActive ? undefined : activeStep?.side}
+              activeStepType={isSubstrateActive ? 'substrate' : activeStep?.type}
+              activeStepDisabled={!isSubstrateActive && Boolean(activeStep && !activeStep.enabled)}
+              activeStepNotes={isSubstrateActive ? undefined : activeStep?.notes}
+              activeLithography={
+                !isSubstrateActive && activeStep?.type === 'lithography'
+                  ? activeStep.lithography
+                  : undefined
+              }
+              alignmentMarks={flow.alignmentMarks || []}
+              substrateTopY={
+                flow.substrateLayers && flow.substrateLayers.length > 0
+                  ? flow.substrateLayers.reduce((acc, l) => acc + Math.max(1, l.thickness), 0)
+                  : flow.substrateThickness || 3000
+              }
+              steps={flow.steps}
+              finalMesh={finalMesh}
+              finalPolygons={finalPolygons}
+              finalStepNumber={
+                resolvedInsetStepIndex >= 0 ? resolvedInsetStepIndex + 1 : undefined
+              }
+              finalStepTitle={
+                resolvedInsetStepIndex >= 0
+                  ? flow.steps[resolvedInsetStepIndex]?.title
+                  : undefined
+              }
+              canShowInsetButton={finalEnabledStepIndex >= 0}
+              insetStepOptions={laterInsetSteps}
+              selectedInsetStepIndex={
+                resolvedInsetStepIndex >= 0 ? resolvedInsetStepIndex : undefined
+              }
+              isInsetFinalStep={
+                resolvedInsetStepIndex >= 0 && resolvedInsetStepIndex === finalEnabledStepIndex
+              }
+              onChangeInsetStep={(stepIndex) => {
+                if (stepIndex === finalEnabledStepIndex) {
+                  setSelectedInsetStepIndex(null);
+                } else {
+                  setSelectedInsetStepIndex(stepIndex);
+                }
+              }}
+              showFinalInset={showFinalInset}
+              onToggleFinalInset={() => setShowFinalInset((prev) => !prev)}
+              onSelectFinalStep={() => {
+                if (resolvedInsetStepIndex >= 0) {
+                  setActiveStepIndex(resolvedInsetStepIndex);
+                  setIsPlaying(false);
+                }
+              }}
+              canPrevStep={activeStepIndex > -1}
+              canNextStep={activeStepIndex < flow.steps.length - 1}
+              onSelectStepIndex={(idx) => {
+                setActiveStepIndex(idx);
+                setIsPlaying(false);
+              }}
+              onPrevStep={() => {
+                setActiveStepIndex((i) => Math.max(-1, i - 1));
+                setIsPlaying(false);
+              }}
+              onNextStep={() => {
+                setActiveStepIndex((i) => Math.min(flow.steps.length - 1, i + 1));
+                setIsPlaying(false);
+              }}
+              isPlaying={isPlaying}
+              playSpeed={playSpeed}
+              onTogglePlay={handleTogglePlay}
+              onChangePlaySpeed={setPlaySpeed}
+              activeReleaseConfig={activeReleaseConfig}
+              preReleaseMesh={preReleaseMesh}
+              preReleasePolygons={preReleasePolygons}
+              pickReleaseMode={pickReleaseMode}
+              onTogglePickReleaseMode={handleTogglePickReleaseMode}
+              onAddReleaseRegion={handleAddReleaseRegion}
+              onUpdateReleaseRegion={handleUpdateReleaseRegion}
+              onRemoveReleaseRegion={handleRemoveReleaseRegion}
+              onClearReleaseRegions={handleClearReleaseRegions}
+              onOpenBatchExport={() => setShowBatchExport(true)}
+              onOpenHelp={() => openHelp('viewport')}
+              canvasBgColor={effectiveCanvasBg}
+              displayPreferences={canvasDisplayPreferences}
+              onChangeRenderMode={setCanvasRenderMode}
+              onChangeShowOutlines={setCanvasShowOutlines}
+            />
+          </div>
+        </main>
+
+        {/* Right Inspector: Substrate Layer Editor OR Step Parameters Editor */}
         {!isFocusFullscreen && rightSidebarOpen && (
-          <aside className="absolute inset-y-0 left-0 z-40 w-[86vw] max-w-[340px] h-full border-r border-slate-800 bg-slate-900 shadow-2xl flex flex-col lg:static lg:z-auto lg:w-[300px] xl:w-[316px] lg:shadow-none flex-shrink-0">
+          <aside className="absolute inset-y-0 right-0 z-40 w-[86vw] max-w-[340px] h-full border-l border-slate-800 bg-slate-900 shadow-2xl flex flex-col lg:static lg:z-auto lg:w-[300px] xl:w-[320px] lg:shadow-none flex-shrink-0">
             <div className="lg:hidden flex items-center justify-between px-3 py-2 bg-slate-950 border-b border-slate-800 shrink-0">
               <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
                 <SlidersIcon className="w-3.5 h-3.5 text-sky-400" />
@@ -1928,213 +2511,20 @@ export default function App() {
                     }
                   }}
                   onOpenHelp={() => openHelp('steps')}
+                  projectSubstrates={project.substrates}
+                  activeSubstrateId={activeSubstrateId}
+                  projectContext={projectContext}
+                  onJumpToSubstrate={(subId, stepIdx) =>
+                    handleSelectSubstrate(subId, stepIdx)
+                  }
+                  onCreateProjectSubstrate={() =>
+                    handleAddSubstrate({ role: 'cap', linkFromActiveBonding: true })
+                  }
                 />
               ) : null}
             </div>
           </aside>
         )}
-
-        {/* Main Viewport: Persistent Fixed-Height Photomask Slot + Interactive Cross-Section Canvas */}
-        <main
-          style={{ backgroundColor: effectiveAppBg }}
-          className="flex-1 flex flex-col h-full p-1.5 sm:p-3 overflow-hidden gap-2 min-w-0"
-        >
-          {/* Permanent Fixed-Height (36px) Track Slot — zero height change across all step types */}
-          {!isFocusFullscreen && (
-            <div className="h-9 shrink-0 relative z-[35]">
-              {activeStep && activeStep.type === 'lithography' ? (
-                <MaskEditor
-                  step={activeStep}
-                  waferWidth={flow.substrateWidth}
-                  onUpdateStep={handleUpdateStep}
-                  onOpenMaskLevels={() => {
-                    setFocusMaskId(activeStep.lithography?.maskId);
-                    setMaskLevelsInitialTab('apertures');
-                    setShowMaskLevels(true);
-                  }}
-                  alignmentMarks={flow.alignmentMarks || []}
-                  onUpdateAlignmentMarks={(marks: GlobalAlignmentMark[]) => {
-                    commitFlow(
-                      (prev) =>
-                        resolveFlowParameters({
-                          ...prev,
-                          alignmentMarks: marks,
-                        }),
-                      'alignment-marks'
-                    );
-                  }}
-                  isMinimized={!isMaskTrackOpen}
-                  onToggleMinimize={() => setIsMaskTrackOpen((prev) => !prev)}
-                  isPinned={isMaskTrackPinned}
-                  onTogglePin={() => setIsMaskTrackPinned((prev) => !prev)}
-                  dockPosition="top"
-                  overlayExpand={true}
-                  variables={flow.variables || []}
-                  onCreateVariable={handleCreateVariable}
-                  onOpenVariablesModal={() => setShowVariables(true)}
-                />
-              ) : (
-                <div className="h-9 bg-slate-900/80 border border-slate-800 rounded-xl px-3 flex items-center justify-between gap-2 text-slate-400">
-                  <div className="flex items-center gap-2 min-w-0 text-[11px]">
-                    <span className="font-semibold tracking-wider uppercase text-slate-500 whitespace-nowrap shrink-0">
-                      Photomask Track
-                    </span>
-                    <span className="text-slate-700 shrink-0">·</span>
-                    {nearbyLithoContext ? (
-                      <div className="flex items-center gap-1.5 min-w-0 truncate">
-                        <span className="text-slate-500 shrink-0">
-                          {nearbyLithoContext.relation === 'last' ? 'Last reticle:' : 'Next reticle:'}
-                        </span>
-                        <span className="font-mono text-slate-300 truncate">
-                          {nearbyLithoContext.maskName}
-                        </span>
-                        <span className="text-slate-600 shrink-0 hidden sm:inline">·</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveStepIndex(nearbyLithoContext.stepIndex);
-                            setIsPlaying(false);
-                          }}
-                          className="text-sky-400 hover:text-sky-300 hover:underline font-mono text-[10.5px] whitespace-nowrap shrink-0 hidden sm:inline"
-                          title={`Jump to Step ${nearbyLithoContext.stepNumber}: ${nearbyLithoContext.title}`}
-                        >
-                          Step {nearbyLithoContext.stepNumber} →
-                        </button>
-                      </div>
-                    ) : (
-                      <span className="text-slate-500 truncate">
-                        No active reticle on this step
-                      </span>
-                    )}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFocusMaskId(nearbyLithoContext?.maskId);
-                      setMaskLevelsInitialTab('apertures');
-                      setShowMaskLevels(true);
-                    }}
-                    className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-sky-400 hover:text-sky-300 transition-colors whitespace-nowrap shrink-0"
-                    title="Open Photolithography Mask Levels Panel"
-                  >
-                    <Scan className="w-3 h-3" />
-                    <span className="hidden sm:inline">
-                      Masks{flow.masks?.length ? ` (${flow.masks.length})` : ''}
-                    </span>
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Interactive Cross-Section Canvas */}
-          <div className="flex-1 min-h-0">
-            <CrossSectionCanvas
-              mesh={activeMesh}
-              polygons={activePolygons}
-              sharedYBounds={sharedYBounds}
-              lockSharedYScale={lockSharedYScale}
-              onToggleLockSharedYScale={() => setLockSharedYScale((prev) => !prev)}
-              zScale={zScale}
-              onChangeZScale={setZScale}
-              zAspect1to1={zAspect1to1}
-              onChangeZAspect1to1={setZAspect1to1}
-              piecewiseMode={piecewiseZMode}
-              onChangePiecewiseMode={setPiecewiseZMode}
-              autoCompression={piecewiseAutoCompression}
-              onChangeAutoCompression={setPiecewiseAutoCompression}
-              customZConfig={piecewiseCustomConfig}
-              onChangeCustomZConfig={setPiecewiseCustomConfig}
-              materials={flow.materials}
-              waferWidth={flow.substrateWidth}
-              flowId={flow.id}
-              thicknessUnit={thicknessUnit}
-              title={flow.title}
-              stepNumber={isSubstrateActive ? 0 : activeStepIndex + 1}
-              totalSteps={flow.steps.length}
-              activeStepTitle={
-                isSubstrateActive
-                  ? 'Multi-Layer Starting Substrate Stack'
-                  : activeStep?.title
-              }
-              activeStepSide={isSubstrateActive ? undefined : activeStep?.side}
-              activeStepType={isSubstrateActive ? 'substrate' : activeStep?.type}
-              activeStepDisabled={!isSubstrateActive && Boolean(activeStep && !activeStep.enabled)}
-              activeStepNotes={isSubstrateActive ? undefined : activeStep?.notes}
-              activeLithography={
-                !isSubstrateActive && activeStep?.type === 'lithography'
-                  ? activeStep.lithography
-                  : undefined
-              }
-              alignmentMarks={flow.alignmentMarks || []}
-              substrateTopY={
-                flow.substrateLayers && flow.substrateLayers.length > 0
-                  ? flow.substrateLayers.reduce((acc, l) => acc + Math.max(1, l.thickness), 0)
-                  : flow.substrateThickness || 3000
-              }
-              steps={flow.steps}
-              finalMesh={finalMesh}
-              finalPolygons={finalPolygons}
-              finalStepNumber={
-                resolvedInsetStepIndex >= 0 ? resolvedInsetStepIndex + 1 : undefined
-              }
-              finalStepTitle={
-                resolvedInsetStepIndex >= 0
-                  ? flow.steps[resolvedInsetStepIndex]?.title
-                  : undefined
-              }
-              canShowInsetButton={finalEnabledStepIndex >= 0}
-              insetStepOptions={laterInsetSteps}
-              selectedInsetStepIndex={
-                resolvedInsetStepIndex >= 0 ? resolvedInsetStepIndex : undefined
-              }
-              isInsetFinalStep={
-                resolvedInsetStepIndex >= 0 && resolvedInsetStepIndex === finalEnabledStepIndex
-              }
-              onChangeInsetStep={(stepIndex) => {
-                if (stepIndex === finalEnabledStepIndex) {
-                  setSelectedInsetStepIndex(null);
-                } else {
-                  setSelectedInsetStepIndex(stepIndex);
-                }
-              }}
-              showFinalInset={showFinalInset}
-              onToggleFinalInset={() => setShowFinalInset((prev) => !prev)}
-              onSelectFinalStep={() => {
-                if (resolvedInsetStepIndex >= 0) {
-                  setActiveStepIndex(resolvedInsetStepIndex);
-                  setIsPlaying(false);
-                }
-              }}
-              canPrevStep={activeStepIndex > -1}
-              canNextStep={activeStepIndex < flow.steps.length - 1}
-              onPrevStep={() => {
-                setActiveStepIndex((i) => Math.max(-1, i - 1));
-                setIsPlaying(false);
-              }}
-              onNextStep={() => {
-                setActiveStepIndex((i) => Math.min(flow.steps.length - 1, i + 1));
-                setIsPlaying(false);
-              }}
-              activeReleaseConfig={activeReleaseConfig}
-              preReleaseMesh={preReleaseMesh}
-              preReleasePolygons={preReleasePolygons}
-              pickReleaseMode={pickReleaseMode}
-              onTogglePickReleaseMode={handleTogglePickReleaseMode}
-              onAddReleaseRegion={handleAddReleaseRegion}
-              onUpdateReleaseRegion={handleUpdateReleaseRegion}
-              onRemoveReleaseRegion={handleRemoveReleaseRegion}
-              onClearReleaseRegions={handleClearReleaseRegions}
-              onOpenBatchExport={() => setShowBatchExport(true)}
-              onOpenHelp={() => openHelp('viewport')}
-              canvasBgColor={effectiveCanvasBg}
-              displayPreferences={canvasDisplayPreferences}
-              onChangeRenderMode={setCanvasRenderMode}
-              onChangeShowOutlines={setCanvasShowOutlines}
-            />
-          </div>
-        </main>
       </div>
 
       {/* Mobile-Only Process Flow Name & Description Info Bar (< md) — Directly Over Process Step Buttons */}
@@ -2435,9 +2825,16 @@ export default function App() {
       {showMaskLevels && (
         <MaskLevelsModal
           flow={flow}
+          projectSubstrates={project.substrates}
+          activeSubstrateId={activeSubstrateId}
+          projectContext={projectContext}
           isOpen={showMaskLevels}
           onClose={() => setShowMaskLevels(false)}
           onUpdateFlow={handleUpdateFlow}
+          onUpdateSubstrateFlow={handleUpdateSubstrateFlow}
+          onSelectSubstrate={(subId, stepIdx) =>
+            handleSelectSubstrate(subId, stepIdx)
+          }
           onSelectStepIndex={(idx) => {
             setActiveStepIndex(idx);
             setIsPlaying(false);
@@ -2456,10 +2853,11 @@ export default function App() {
           lockSharedYScale={lockSharedYScale}
           renderMode={canvasRenderMode}
           showOutlines={canvasShowOutlines}
-          onOpenImportMasks={() =>
+          onOpenImportMasks={(targetSubId) =>
             setImportFlowModal({
               open: true,
               initialMode: 'masks-only',
+              targetSubstrateId: targetSubId,
             })
           }
           onOpenHelp={() => openHelp('masks')}
@@ -2478,6 +2876,7 @@ export default function App() {
       {showVariantManager && (
         <VariantManagerModal
           flow={flow}
+          projectContext={projectContext}
           isOpen={showVariantManager}
           thicknessUnit={thicknessUnit}
           renderMode={canvasRenderMode}
@@ -2494,6 +2893,7 @@ export default function App() {
       {showPropertiesManager && (
         <ProcessPropertiesModal
           flow={flow}
+          projectContext={projectContext}
           thicknessUnit={thicknessUnit}
           onChangeThicknessUnit={setThicknessUnit}
           activeStepIndex={activeStepIndex}
@@ -2562,6 +2962,7 @@ export default function App() {
       {showEdgeSimulator && (
         <WaferEdgeModal
           flow={flow}
+          projectContext={projectContext}
           activeStepIndex={activeStepIndex}
           thicknessUnit={thicknessUnit}
           canvasBgColor={effectiveCanvasBg}
@@ -2599,6 +3000,7 @@ export default function App() {
       {showRunSheet && (
         <RunSheetModal
           flow={flow}
+          projectContext={projectContext}
           thicknessUnit={thicknessUnit}
           onExportCsv={handleExportCsv}
           onClose={() => setShowRunSheet(false)}
@@ -2608,6 +3010,7 @@ export default function App() {
       {showMultiStep && (
         <MultiStepFlowView
           flow={flow}
+          projectContext={projectContext}
           thicknessUnit={thicknessUnit}
           zScale={zScale}
           onChangeZScale={setZScale}
@@ -2633,6 +3036,7 @@ export default function App() {
       {showBatchExport && (
         <BatchExportModal
           flow={flow}
+          projectContext={projectContext}
           thicknessUnit={thicknessUnit}
           initialRenderMode={canvasRenderMode}
           initialShowOutlines={canvasShowOutlines}
@@ -2643,6 +3047,7 @@ export default function App() {
       {showExportProcess && (
         <ExportProcessModal
           flow={flowWithZScaling}
+          project={projectWithZScaling}
           initialOmitGds={saveSession.omitGds}
           initialFilename={saveSession.filename}
           onSaveComplete={(meta) => {
@@ -2650,6 +3055,7 @@ export default function App() {
               filename: meta.filename,
               omitGds: meta.omitGds,
               fileHandle: meta.fileHandle,
+              exportScope: meta.exportScope,
             });
             triggerSaveFeedback('Saved');
           }}
@@ -2660,6 +3066,7 @@ export default function App() {
       {loadProcessModal.open && (
         <LoadProcessModal
           previewFlow={loadProcessModal.flow}
+          previewProject={loadProcessModal.project}
           sourceFilename={loadProcessModal.filename}
           fileSizeBytes={loadProcessModal.fileSizeBytes}
           loadError={loadProcessModal.error}
@@ -2668,7 +3075,10 @@ export default function App() {
           showOutlines={canvasShowOutlines}
           onSelectFile={handleLoadProcessFile}
           onConfirmLoad={handleConfirmLoadProcess}
-          onClose={() => setLoadProcessModal({ open: false, flow: null })}
+          onConfirmLoadProject={handleConfirmLoadProject}
+          onClose={() =>
+            setLoadProcessModal({ open: false, flow: null, project: null })
+          }
         />
       )}
 
@@ -2679,30 +3089,51 @@ export default function App() {
         />
       )}
 
-      {importFlowModal.open && (
-        <ImportFromFlowModal
-          currentFlow={flow}
-          activeStepIndex={activeStepIndex}
-          thicknessUnit={thicknessUnit}
-          initialMode={importFlowModal.initialMode}
-          renderMode={canvasRenderMode}
-          showOutlines={canvasShowOutlines}
-          onApplyImport={(nextFlow, nextActiveStepIndex) => {
-            commitFlow(nextFlow);
-            setIsPlaying(false);
-            if (
-              typeof nextActiveStepIndex === 'number' &&
-              nextActiveStepIndex >= 0
-            ) {
-              setActiveStepIndex(nextActiveStepIndex);
+      {importFlowModal.open && (() => {
+        const targetSubId = importFlowModal.targetSubstrateId;
+        const targetFlowForImport =
+          (targetSubId &&
+            project.substrates.find((s) => s.id === targetSubId)?.flow) ||
+          flow;
+        return (
+          <ImportFromFlowModal
+            currentFlow={targetFlowForImport}
+            activeStepIndex={
+              !targetSubId || targetSubId === activeSubstrateId
+                ? activeStepIndex
+                : targetFlowForImport.steps.length > 0
+                ? 0
+                : -1
             }
-          }}
-          onClose={() =>
-            setImportFlowModal((prev) => ({ ...prev, open: false }))
-          }
-          onOpenHelp={() => openHelp('import')}
-        />
-      )}
+            thicknessUnit={thicknessUnit}
+            initialMode={importFlowModal.initialMode}
+            renderMode={canvasRenderMode}
+            showOutlines={canvasShowOutlines}
+            onApplyImport={(nextFlow, nextActiveStepIndex) => {
+              if (targetSubId && targetSubId !== activeSubstrateId) {
+                handleUpdateSubstrateFlow(targetSubId, nextFlow);
+              } else {
+                commitFlow(nextFlow);
+                setIsPlaying(false);
+                if (
+                  typeof nextActiveStepIndex === 'number' &&
+                  nextActiveStepIndex >= 0
+                ) {
+                  setActiveStepIndex(nextActiveStepIndex);
+                }
+              }
+            }}
+            onClose={() =>
+              setImportFlowModal((prev) => ({
+                ...prev,
+                open: false,
+                targetSubstrateId: undefined,
+              }))
+            }
+            onOpenHelp={() => openHelp('import')}
+          />
+        );
+      })()}
 
       {showSettings && (
         <SettingsModal

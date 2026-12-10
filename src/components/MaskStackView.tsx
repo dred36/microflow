@@ -4,13 +4,19 @@
  */
 
 import React, { useMemo, useRef, useState } from 'react';
-import { ProcessFlow, PhotomaskLevel, MaskWindow } from '../types/microfab';
+import {
+  ProcessFlow,
+  PhotomaskLevel,
+  MaskWindow,
+  ProjectSubstrate,
+} from '../types/microfab';
 import {
   calculateMaskMetrics,
   getMaskArrowStepSizes,
   getMaskVariantLinks,
   RETICLE_PALETTE,
 } from '../lib/maskUtils';
+import { getSubstrateRoleLabel } from '../lib/projectUtils';
 import {
   Crosshair,
   Layers,
@@ -27,6 +33,10 @@ interface MaskStackViewProps {
   masks: PhotomaskLevel[];
   selectedMaskId: string;
   onSelectMask: (maskId: string) => void;
+  projectSubstrates?: ProjectSubstrate[];
+  activeSubstrateId?: string;
+  selectedSubstrateId?: string;
+  onSelectMaskEntry?: (maskId: string, substrateId: string) => void;
   waferWidth: number;
   apertureUnit: MaskCoordUnit;
   onChangeApertureUnit: (unit: MaskCoordUnit) => void;
@@ -58,6 +68,22 @@ interface MaskStackViewProps {
   canRedo?: boolean;
 }
 
+interface StackRowEntry {
+  substrateId: string;
+  substrateName: string;
+  substrateRole?: ProjectSubstrate['role'];
+  substrateColor: string;
+  isActiveSubstrate: boolean;
+  substrateWidth: number;
+  mask: PhotomaskLevel;
+  origIdx: number;
+  stepNumber: number | null;
+  stepTitle: string | null;
+  isAssigned: boolean;
+  isActiveVariant: boolean;
+  color: string;
+}
+
 const fmtCoord = (nm: number, unit: MaskCoordUnit, umDecimals = 3): string => {
   if (unit === 'nm') return `${Math.round(nm).toLocaleString()} nm`;
   return `${Number((nm / 1000).toFixed(umDecimals))} µm`;
@@ -73,6 +99,10 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
   masks,
   selectedMaskId,
   onSelectMask,
+  projectSubstrates,
+  activeSubstrateId,
+  selectedSubstrateId,
+  onSelectMaskEntry,
   waferWidth,
   apertureUnit,
   onChangeApertureUnit,
@@ -93,56 +123,114 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
   canRedo = false,
 }) => {
   const [scope, setScope] = useState<'all' | 'assigned'>('all');
+  const [waferFilter, setWaferFilter] = useState<'all' | 'selected'>('all');
   const [showGuides, setShowGuides] = useState<boolean>(true);
   const [showComposite, setShowComposite] = useState<boolean>(true);
   const [hoverNm, setHoverNm] = useState<number | null>(null);
   const overlayColumnRef = useRef<HTMLDivElement>(null);
 
+  const normalizedSubstrates = useMemo<ProjectSubstrate[]>(() => {
+    if (projectSubstrates && projectSubstrates.length > 0) {
+      return projectSubstrates;
+    }
+    return [
+      {
+        id: selectedSubstrateId || activeSubstrateId || '__active__',
+        name: flow.title || 'Wafer 1',
+        role: 'primary',
+        color: '#38bdf8',
+        flow,
+      },
+    ];
+  }, [projectSubstrates, selectedSubstrateId, activeSubstrateId, flow]);
+
+  const isMultiSubstrate = normalizedSubstrates.length > 1;
+  const effectiveSelectedSubId =
+    selectedSubstrateId || activeSubstrateId || normalizedSubstrates[0]?.id || '__active__';
+
   const orderedRows = useMemo(() => {
-    const lithoStepIndexById = new Map<string, { stepNumber: number; title: string }>();
-    flow.steps.forEach((step, idx) => {
-      if (step.type === 'lithography') {
-        lithoStepIndexById.set(step.id, { stepNumber: idx + 1, title: step.title });
-      }
-    });
+    const subsToScan =
+      isMultiSubstrate && waferFilter === 'selected'
+        ? normalizedSubstrates.filter((s) => s.id === effectiveSelectedSubId)
+        : normalizedSubstrates;
 
-    const enriched = masks.map((mask, origIdx) => {
-      const links = getMaskVariantLinks(flow, mask);
-      const primaryLink = links.find((l) => l.isActiveVariant) || links[0];
-      const fallbackStep = mask.assignedStepId
-        ? lithoStepIndexById.get(mask.assignedStepId) || null
-        : null;
-      const stepNumber = primaryLink
-        ? primaryLink.stepIndex + 1
-        : fallbackStep?.stepNumber ?? null;
-      const stepTitle = primaryLink
-        ? primaryLink.step.title
-        : fallbackStep?.title ?? null;
-      const isActiveVariant =
-        links.length === 0 ? true : links.some((l) => l.isActiveVariant);
+    const allEntries: StackRowEntry[] = [];
+    const assignedEntries: StackRowEntry[] = [];
 
-      return {
-        mask,
-        origIdx,
-        stepNumber,
-        stepTitle,
-        isAssigned: stepNumber !== null,
-        isActiveVariant,
-        color: mask.color || RETICLE_PALETTE[origIdx % RETICLE_PALETTE.length],
-      };
-    });
+    for (const sub of subsToScan) {
+      const subFlow = sub.id === effectiveSelectedSubId ? flow : sub.flow;
+      const subMasks = subFlow.masks || [];
+      const subWidth = subFlow.substrateWidth || 10000;
+      const lithoStepIndexById = new Map<string, { stepNumber: number; title: string }>();
+      subFlow.steps.forEach((step, idx) => {
+        if (step.type === 'lithography') {
+          lithoStepIndexById.set(step.id, { stepNumber: idx + 1, title: step.title });
+        }
+      });
 
-    const assigned = enriched
-      .filter((r) => r.isAssigned)
-      .sort((a, b) => (a.stepNumber ?? 9999) - (b.stepNumber ?? 9999));
-    const unassigned = enriched.filter((r) => !r.isAssigned);
+      const enrichedSub: StackRowEntry[] = subMasks.map((mask, origIdx) => {
+        const links = getMaskVariantLinks(subFlow, mask);
+        const primaryLink = links.find((l) => l.isActiveVariant) || links[0];
+        const fallbackStep = mask.assignedStepId
+          ? lithoStepIndexById.get(mask.assignedStepId) || null
+          : null;
+        const stepNumber = primaryLink
+          ? primaryLink.stepIndex + 1
+          : fallbackStep?.stepNumber ?? null;
+        const stepTitle = primaryLink
+          ? primaryLink.step.title
+          : fallbackStep?.title ?? null;
+        const isActiveVariant =
+          links.length === 0 ? true : links.some((l) => l.isActiveVariant);
+
+        return {
+          substrateId: sub.id,
+          substrateName: sub.name,
+          substrateRole: sub.role,
+          substrateColor: sub.color || '#38bdf8',
+          isActiveSubstrate: sub.id === activeSubstrateId,
+          substrateWidth: subWidth,
+          mask,
+          origIdx,
+          stepNumber,
+          stepTitle,
+          isAssigned: stepNumber !== null,
+          isActiveVariant,
+          color: mask.color || RETICLE_PALETTE[origIdx % RETICLE_PALETTE.length],
+        };
+      });
+
+      const subAssigned = enrichedSub
+        .filter((r) => r.isAssigned)
+        .sort((a, b) => (a.stepNumber ?? 9999) - (b.stepNumber ?? 9999));
+      const subUnassigned = enrichedSub.filter((r) => !r.isAssigned);
+
+      assignedEntries.push(...subAssigned);
+      allEntries.push(...subAssigned, ...subUnassigned);
+    }
 
     return {
-      assigned,
-      unassigned,
-      displayed: scope === 'assigned' ? assigned : [...assigned, ...unassigned],
+      totalCount: allEntries.length,
+      assigned: assignedEntries,
+      displayed: scope === 'assigned' ? assignedEntries : allEntries,
     };
-  }, [flow, masks, scope]);
+  }, [
+    isMultiSubstrate,
+    waferFilter,
+    normalizedSubstrates,
+    effectiveSelectedSubId,
+    flow,
+    activeSubstrateId,
+    scope,
+  ]);
+
+  const stackSpanNm = useMemo(() => {
+    let maxW = waferWidth || 10000;
+    for (const row of orderedRows.displayed) {
+      if (row.substrateWidth > maxW) maxW = row.substrateWidth;
+    }
+    return Math.max(100, maxW);
+  }, [orderedRows.displayed, waferWidth]);
 
   const selectedMask = useMemo(
     () => masks.find((m) => m.id === selectedMaskId) || masks[0] || null,
@@ -174,10 +262,13 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
   }, [showGuides, selectedMask, selectedMaskWindows]);
 
   const selectedColor = useMemo(() => {
-    const row = orderedRows.assigned.find((r) => r.mask.id === selectedMask?.id)
-      || orderedRows.unassigned.find((r) => r.mask.id === selectedMask?.id);
+    const row = orderedRows.displayed.find(
+      (r) =>
+        r.mask.id === selectedMask?.id &&
+        (!isMultiSubstrate || r.substrateId === effectiveSelectedSubId)
+    );
     return row?.color || selectedMask?.color || '#38bdf8';
-  }, [orderedRows, selectedMask]);
+  }, [orderedRows.displayed, selectedMask, isMultiSubstrate, effectiveSelectedSubId]);
 
   const { fineNm, coarseNm } = useMemo(
     () => getMaskArrowStepSizes(waferWidth),
@@ -191,7 +282,7 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
     if (rect.width <= 0) return;
     const nm = Math.max(
       0,
-      Math.min(waferWidth, ((e.clientX - rect.left) / rect.width) * waferWidth)
+      Math.min(stackSpanNm, ((e.clientX - rect.left) / rect.width) * stackSpanNm)
     );
     setHoverNm(Math.round(nm));
   };
@@ -217,6 +308,11 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
     return `${targetIds.length} features selected`;
   }, [selectedMask, selectedMaskWindows, selectedWindowIds, apertureUnit]);
 
+  const isRowSelectedEntry = (row: StackRowEntry) =>
+    Boolean(selectedMask) &&
+    row.mask.id === selectedMask?.id &&
+    (!isMultiSubstrate || row.substrateId === effectiveSelectedSubId);
+
   return (
     <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-slate-950 overflow-hidden">
       {/* Compact Stack Toolbar */}
@@ -226,6 +322,35 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
             <Layers className="w-3.5 h-3.5 text-sky-400 shrink-0" />
             <span>Aligned Reticle Stack</span>
           </div>
+
+          {isMultiSubstrate && (
+            <div className="inline-flex items-center bg-slate-950 border border-slate-800 rounded-md p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setWaferFilter('all')}
+                className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                  waferFilter === 'all'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+                title="Show photomasks from all substrates in the project"
+              >
+                All Wafers
+              </button>
+              <button
+                type="button"
+                onClick={() => setWaferFilter('selected')}
+                className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                  waferFilter === 'selected'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+                title="Show only photomasks on the currently inspected wafer"
+              >
+                This Wafer
+              </button>
+            </div>
+          )}
 
           {/* Scope filter */}
           <div className="inline-flex items-center bg-slate-950 border border-slate-800 rounded-md p-0.5 text-[11px]">
@@ -238,7 +363,7 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              All ({masks.length})
+              All ({orderedRows.totalCount})
             </button>
             <button
               type="button"
@@ -359,9 +484,9 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
       {/* Main Aligned Stack Grid */}
       {orderedRows.displayed.length === 0 ? (
         <div className="flex-1 flex items-center justify-center p-6 text-xs text-slate-500">
-          {masks.length === 0
+          {orderedRows.totalCount === 0
             ? 'No mask levels defined yet. Create a mask level to inspect alignment.'
-            : 'No assigned masks in the process flow. Switch filter to "All" to view unassigned reticles.'}
+            : 'No assigned masks found for this filter. Switch filter to "All" to view unassigned reticles.'}
         </div>
       ) : (
         <div
@@ -388,17 +513,17 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
                 >
                   <div className="relative h-4 flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-400">
                     <span>{fmtTick(0, apertureUnit)}</span>
-                    <span className="hidden sm:inline">{fmtTick(waferWidth * 0.25, apertureUnit)}</span>
-                    <span>{fmtTick(waferWidth * 0.5, apertureUnit)}</span>
-                    <span className="hidden sm:inline">{fmtTick(waferWidth * 0.75, apertureUnit)}</span>
-                    <span>{fmtTick(waferWidth, apertureUnit)}</span>
+                    <span className="hidden sm:inline">{fmtTick(stackSpanNm * 0.25, apertureUnit)}</span>
+                    <span>{fmtTick(stackSpanNm * 0.5, apertureUnit)}</span>
+                    <span className="hidden sm:inline">{fmtTick(stackSpanNm * 0.75, apertureUnit)}</span>
+                    <span>{fmtTick(stackSpanNm, apertureUnit)}</span>
 
                     {/* Hover X Readout floating on ruler */}
                     {hoverNm !== null && (
                       <div
                         className="absolute top-0 -translate-x-1/2 px-1.5 py-0 rounded bg-cyan-600/95 text-white font-mono text-[9.5px] font-bold tabular-nums pointer-events-none shadow-sm whitespace-nowrap"
                         style={{
-                          left: `${Math.max(4, Math.min(96, (hoverNm / waferWidth) * 100))}%`,
+                          left: `${Math.max(4, Math.min(96, (hoverNm / stackSpanNm) * 100))}%`,
                         }}
                       >
                         {fmtCoord(hoverNm, apertureUnit)}
@@ -434,17 +559,14 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
                       ))}
 
                       {orderedRows.displayed.map((row) => {
-                        const wins =
-                          row.mask.id === selectedMask?.id
-                            ? selectedMaskWindows
-                            : row.mask.windows;
-                        const isSel = row.mask.id === selectedMask?.id;
+                        const isSel = isRowSelectedEntry(row);
+                        const wins = isSel ? selectedMaskWindows : row.mask.windows;
                         return wins.map((w, wIdx) => {
-                          const leftPct = (w.xStart / waferWidth) * 100;
-                          const widthPct = ((w.xEnd - w.xStart) / waferWidth) * 100;
+                          const leftPct = (w.xStart / stackSpanNm) * 100;
+                          const widthPct = ((w.xEnd - w.xStart) / stackSpanNm) * 100;
                           return (
                             <div
-                              key={`comp_${row.mask.id}_${w.id || wIdx}`}
+                              key={`comp_${row.substrateId}_${row.mask.id}_${w.id || wIdx}`}
                               className="absolute top-0.5 bottom-0.5 rounded-[2px] pointer-events-none"
                               style={{
                                 left: `${leftPct}%`,
@@ -461,7 +583,7 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
                       {hoverNm !== null && (
                         <div
                           className="absolute top-0 bottom-0 w-px bg-cyan-400/90 pointer-events-none z-20"
-                          style={{ left: `${(hoverNm / waferWidth) * 100}%` }}
+                          style={{ left: `${(hoverNm / stackSpanNm) * 100}%` }}
                         />
                       )}
                     </div>
@@ -473,29 +595,66 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
             {/* Stacked Mask Rows */}
             <div className="divide-y divide-slate-800/75">
               {orderedRows.displayed.map((row, displayIdx) => {
-                const { mask, stepNumber, isAssigned, isActiveVariant, color } = row;
-                const isSelected = selectedMask?.id === mask.id;
+                const { mask, stepNumber, isAssigned, isActiveVariant, color, substrateWidth } = row;
+                const isSelected = isRowSelectedEntry(row);
                 const isLF = mask.maskField === 'light-field';
                 const wins = isSelected ? selectedMaskWindows : mask.windows;
                 const mMetrics = calculateMaskMetrics(
                   isSelected ? { ...mask, windows: wins } : mask,
-                  waferWidth
+                  substrateWidth
                 );
                 const prevRow = displayIdx > 0 ? orderedRows.displayed[displayIdx - 1] : null;
+                const showWaferHeader =
+                  isMultiSubstrate &&
+                  (!prevRow || prevRow.substrateId !== row.substrateId);
+                const sameWaferPrev =
+                  prevRow && prevRow.substrateId === row.substrateId ? prevRow : null;
                 const showUnassignedHeader =
                   scope === 'all' &&
                   !isAssigned &&
-                  (displayIdx === 0 || Boolean(prevRow?.isAssigned));
+                  (!sameWaferPrev || sameWaferPrev.isAssigned);
+
+                const trackWidthPct = Math.min(100, (substrateWidth / stackSpanNm) * 100);
 
                 return (
-                  <React.Fragment key={mask.id}>
+                  <React.Fragment key={`${row.substrateId}::${mask.id}`}>
+                    {showWaferHeader && (
+                      <div className="px-2.5 py-1 bg-slate-900/90 border-y border-slate-800 flex items-center justify-between gap-2 text-[10.5px]">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: row.substrateColor }}
+                          />
+                          <span className="font-semibold text-slate-200 truncate">
+                            {row.substrateName}
+                          </span>
+                          <span className="text-[9.5px] text-slate-400 shrink-0">
+                            {getSubstrateRoleLabel(row.substrateRole)}
+                          </span>
+                          {row.isActiveSubstrate && (
+                            <span className="px-1 py-0 rounded bg-sky-500/15 border border-sky-500/35 text-[9px] font-semibold text-sky-300 shrink-0">
+                              Active
+                            </span>
+                          )}
+                        </div>
+                        <span className="font-mono text-[9.5px] text-slate-400 tabular-nums shrink-0">
+                          {fmtCoord(substrateWidth, apertureUnit, 1)}
+                        </span>
+                      </div>
+                    )}
                     {showUnassignedHeader && (
-                      <div className="px-2.5 py-1 bg-slate-900/60 text-[10px] font-mono uppercase tracking-wider text-amber-400/90">
+                      <div className="px-2.5 py-0.5 bg-slate-900/50 text-[9.5px] font-mono uppercase tracking-wider text-amber-400/90">
                         Unassigned Reticles
                       </div>
                     )}
                     <div
-                      onClick={() => onSelectMask(mask.id)}
+                      onClick={() => {
+                        if (onSelectMaskEntry) {
+                          onSelectMaskEntry(mask.id, row.substrateId);
+                        } else {
+                          onSelectMask(mask.id);
+                        }
+                      }}
                       className={`group flex items-stretch cursor-pointer transition-colors ${
                         isSelected
                           ? 'bg-sky-950/30 ring-1 ring-inset ring-sky-500/45'
@@ -553,146 +712,151 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
 
                       {/* Right Aligned Track Cell */}
                       <div
-                        className="flex-1 min-w-0 px-2 py-1.5 flex items-center"
+                        className="relative flex-1 min-w-0 px-2 py-1.5 flex items-center"
                         onMouseMove={handleTrackColumnMouseMove}
                       >
-                        <div
-                          ref={isSelected ? activeTrackRef : undefined}
-                          tabIndex={isSelected ? 0 : -1}
-                          onPointerDown={isSelected ? onTrackPointerDown : undefined}
-                          onPointerMove={isSelected ? onPointerMove : undefined}
-                          onPointerUp={isSelected ? onPointerUp : undefined}
-                          onPointerCancel={isSelected ? onPointerUp : undefined}
-                          className={`relative w-full h-8 rounded-md overflow-hidden select-none touch-none border focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-400/70 ${
-                            isLF
-                              ? isSelected
-                                ? 'bg-[#bae6fd]/30 border-[#38bdf8]/60'
-                                : 'bg-[#bae6fd]/20 border-[#38bdf8]/40'
-                              : isSelected
-                              ? 'bg-[#020617] border-sky-500/60'
-                              : 'bg-[#020617] border-slate-700'
-                          }`}
-                        >
-                          {/* Quarter Gridlines matching top ruler */}
-                          {[25, 50, 75].map((pct) => (
-                            <div
-                              key={pct}
-                              className="absolute top-0 bottom-0 w-px bg-slate-800/60 pointer-events-none"
-                              style={{ left: `${pct}%` }}
-                            />
-                          ))}
-
-                          {/* Selected-Mask Alignment Projection Guides across all rows */}
-                          {showGuides &&
-                            alignmentEdges.map((edgeNm) => (
+                        <div className="relative w-full h-8 flex items-center">
+                          <div
+                            ref={isSelected ? activeTrackRef : undefined}
+                            tabIndex={isSelected ? 0 : -1}
+                            onPointerDown={isSelected ? onTrackPointerDown : undefined}
+                            onPointerMove={isSelected ? onPointerMove : undefined}
+                            onPointerUp={isSelected ? onPointerUp : undefined}
+                            onPointerCancel={isSelected ? onPointerUp : undefined}
+                            style={{ width: `${trackWidthPct}%` }}
+                            className={`relative h-8 rounded-md overflow-hidden select-none touch-none border focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-400/70 ${
+                              isLF
+                                ? isSelected
+                                  ? 'bg-[#bae6fd]/30 border-[#38bdf8]/60'
+                                  : 'bg-[#bae6fd]/20 border-[#38bdf8]/40'
+                                : isSelected
+                                ? 'bg-[#020617] border-sky-500/60'
+                                : 'bg-[#020617] border-slate-700'
+                            }`}
+                          >
+                            {/* Quarter Gridlines matching top ruler */}
+                            {[25, 50, 75].map((pct) => (
                               <div
-                                key={`g_${edgeNm}`}
-                                className="absolute top-0 bottom-0 w-px pointer-events-none z-20"
-                                style={{
-                                  left: `${(edgeNm / waferWidth) * 100}%`,
-                                  backgroundImage: isSelected
-                                    ? `repeating-linear-gradient(to bottom, ${selectedColor}cc 0, ${selectedColor}cc 3px, transparent 3px, transparent 6px)`
-                                    : 'repeating-linear-gradient(to bottom, rgba(251,191,36,0.55) 0, rgba(251,191,36,0.55) 3px, transparent 3px, transparent 6px)',
-                                }}
+                                key={pct}
+                                className="absolute top-0 bottom-0 w-px bg-slate-800/60 pointer-events-none"
+                                style={{ left: `${pct}%` }}
                               />
                             ))}
 
-                          {/* Marquee on selected row */}
-                          {isSelected && trackMarquee && (() => {
-                            const minPct =
-                              (Math.min(trackMarquee.startNm, trackMarquee.currentNm) /
-                                waferWidth) *
-                              100;
-                            const maxPct =
-                              (Math.max(trackMarquee.startNm, trackMarquee.currentNm) /
-                                waferWidth) *
-                              100;
-                            return (
+                            {/* Selected-Mask Alignment Projection Guides across all rows */}
+                            {showGuides &&
+                              alignmentEdges.map((edgeNm) =>
+                                edgeNm <= substrateWidth ? (
+                                  <div
+                                    key={`g_${edgeNm}`}
+                                    className="absolute top-0 bottom-0 w-px pointer-events-none z-20"
+                                    style={{
+                                      left: `${(edgeNm / substrateWidth) * 100}%`,
+                                      backgroundImage: isSelected
+                                        ? `repeating-linear-gradient(to bottom, ${selectedColor}cc 0, ${selectedColor}cc 3px, transparent 3px, transparent 6px)`
+                                        : 'repeating-linear-gradient(to bottom, rgba(251,191,36,0.55) 0, rgba(251,191,36,0.55) 3px, transparent 3px, transparent 6px)',
+                                    }}
+                                  />
+                                ) : null
+                              )}
+
+                            {/* Marquee on selected row */}
+                            {isSelected && trackMarquee && (() => {
+                              const minPct =
+                                (Math.min(trackMarquee.startNm, trackMarquee.currentNm) /
+                                  substrateWidth) *
+                                100;
+                              const maxPct =
+                                (Math.max(trackMarquee.startNm, trackMarquee.currentNm) /
+                                  substrateWidth) *
+                                100;
+                              return (
+                                <div
+                                  className="absolute top-0 bottom-0 bg-sky-400/20 border-x border-sky-400 pointer-events-none z-30"
+                                  style={{
+                                    left: `${minPct}%`,
+                                    width: `${Math.max(0.5, maxPct - minPct)}%`,
+                                  }}
+                                />
+                              );
+                            })()}
+
+                            {/* Apertures / Chrome Blockers */}
+                            {wins.map((win, wIdx) => {
+                              const leftPct = (win.xStart / substrateWidth) * 100;
+                              const widthPct = ((win.xEnd - win.xStart) / substrateWidth) * 100;
+                              const isFeatActive =
+                                isSelected &&
+                                (selectedWindowIds.includes(win.id) ||
+                                  Boolean(
+                                    dragState?.initialWindows?.some((t) => t.id === win.id)
+                                  ));
+                              const widthNm = Math.round(win.xEnd - win.xStart);
+
+                              return (
+                                <div
+                                  key={win.id || `stack_w_${wIdx}`}
+                                  onClick={(e) => {
+                                    if (!isSelected) return;
+                                    e.stopPropagation();
+                                  }}
+                                  onPointerDown={
+                                    isSelected
+                                      ? (e) => onWindowPointerDown(e, win, 'move')
+                                      : undefined
+                                  }
+                                  className={`absolute top-0.5 bottom-0.5 rounded flex items-center justify-center ${
+                                    isSelected ? 'cursor-grab' : 'cursor-pointer'
+                                  } ${
+                                    isFeatActive
+                                      ? 'ring-2 ring-white z-20 brightness-110'
+                                      : isSelected
+                                      ? 'z-10 hover:brightness-110'
+                                      : 'z-10 opacity-85 hover:opacity-100'
+                                  } ${isLF ? 'border' : ''}`}
+                                  style={{
+                                    left: `${leftPct}%`,
+                                    width: `${Math.max(0.8, widthPct)}%`,
+                                    backgroundColor: isLF ? '#0f172a' : color,
+                                    borderColor: isLF ? color : undefined,
+                                  }}
+                                  title={`${row.substrateName} · ${mask.name} · W-${wIdx + 1}: ${fmtCoord(win.xStart, apertureUnit)} – ${fmtCoord(win.xEnd, apertureUnit)} (Δ ${fmtCoord(widthNm, apertureUnit)})`}
+                                >
+                                  {isSelected && (
+                                    <>
+                                      <div
+                                        className="absolute left-0 top-0 bottom-0 w-2.5 cursor-ew-resize hover:bg-white/30"
+                                        onPointerDown={(e) =>
+                                          onWindowPointerDown(e, win, 'resize-start')
+                                        }
+                                        title="Drag to resize left edge"
+                                      />
+                                      {widthPct >= 7 && (
+                                        <span className="font-mono text-[9.5px] font-bold px-1 rounded bg-black/50 text-white pointer-events-none truncate tabular-nums">
+                                          {fmtCoord(widthNm, apertureUnit)}
+                                        </span>
+                                      )}
+                                      <div
+                                        className="absolute right-0 top-0 bottom-0 w-2.5 cursor-ew-resize hover:bg-white/30"
+                                        onPointerDown={(e) =>
+                                          onWindowPointerDown(e, win, 'resize-end')
+                                        }
+                                        title="Drag to resize right edge"
+                                      />
+                                    </>
+                                  )}
+                                </div>
+                              );
+                            })}
+
+                            {/* Vertical hover hairline */}
+                            {hoverNm !== null && hoverNm <= substrateWidth && (
                               <div
-                                className="absolute top-0 bottom-0 bg-sky-400/20 border-x border-sky-400 pointer-events-none z-30"
-                                style={{
-                                  left: `${minPct}%`,
-                                  width: `${Math.max(0.5, maxPct - minPct)}%`,
-                                }}
+                                className="absolute top-0 bottom-0 w-px bg-cyan-400/80 pointer-events-none z-30"
+                                style={{ left: `${(hoverNm / substrateWidth) * 100}%` }}
                               />
-                            );
-                          })()}
-
-                          {/* Apertures / Chrome Blockers */}
-                          {wins.map((win, wIdx) => {
-                            const leftPct = (win.xStart / waferWidth) * 100;
-                            const widthPct = ((win.xEnd - win.xStart) / waferWidth) * 100;
-                            const isFeatActive =
-                              isSelected &&
-                              (selectedWindowIds.includes(win.id) ||
-                                Boolean(
-                                  dragState?.initialWindows?.some((t) => t.id === win.id)
-                                ));
-                            const widthNm = Math.round(win.xEnd - win.xStart);
-
-                            return (
-                              <div
-                                key={win.id || `stack_w_${wIdx}`}
-                                onClick={(e) => {
-                                  if (!isSelected) return;
-                                  e.stopPropagation();
-                                }}
-                                onPointerDown={
-                                  isSelected
-                                    ? (e) => onWindowPointerDown(e, win, 'move')
-                                    : undefined
-                                }
-                                className={`absolute top-0.5 bottom-0.5 rounded flex items-center justify-center ${
-                                  isSelected ? 'cursor-grab' : 'cursor-pointer'
-                                } ${
-                                  isFeatActive
-                                    ? 'ring-2 ring-white z-20 brightness-110'
-                                    : isSelected
-                                    ? 'z-10 hover:brightness-110'
-                                    : 'z-10 opacity-85 hover:opacity-100'
-                                } ${isLF ? 'border' : ''}`}
-                                style={{
-                                  left: `${leftPct}%`,
-                                  width: `${Math.max(0.8, widthPct)}%`,
-                                  backgroundColor: isLF ? '#0f172a' : color,
-                                  borderColor: isLF ? color : undefined,
-                                }}
-                                title={`${mask.name} · W-${wIdx + 1}: ${fmtCoord(win.xStart, apertureUnit)} – ${fmtCoord(win.xEnd, apertureUnit)} (Δ ${fmtCoord(widthNm, apertureUnit)})`}
-                              >
-                                {isSelected && (
-                                  <>
-                                    <div
-                                      className="absolute left-0 top-0 bottom-0 w-2.5 cursor-ew-resize hover:bg-white/30"
-                                      onPointerDown={(e) =>
-                                        onWindowPointerDown(e, win, 'resize-start')
-                                      }
-                                      title="Drag to resize left edge"
-                                    />
-                                    {widthPct >= 7 && (
-                                      <span className="font-mono text-[9.5px] font-bold px-1 rounded bg-black/50 text-white pointer-events-none truncate tabular-nums">
-                                        {fmtCoord(widthNm, apertureUnit)}
-                                      </span>
-                                    )}
-                                    <div
-                                      className="absolute right-0 top-0 bottom-0 w-2.5 cursor-ew-resize hover:bg-white/30"
-                                      onPointerDown={(e) =>
-                                        onWindowPointerDown(e, win, 'resize-end')
-                                      }
-                                      title="Drag to resize right edge"
-                                    />
-                                  </>
-                                )}
-                              </div>
-                            );
-                          })}
-
-                          {/* Vertical hover hairline */}
-                          {hoverNm !== null && (
-                            <div
-                              className="absolute top-0 bottom-0 w-px bg-cyan-400/80 pointer-events-none z-30"
-                              style={{ left: `${(hoverNm / waferWidth) * 100}%` }}
-                            />
-                          )}
+                            )}
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -713,6 +877,11 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
                 className="w-2 h-2 rounded-full shrink-0"
                 style={{ backgroundColor: selectedColor }}
               />
+              {isMultiSubstrate && (
+                <span className="text-[10px] text-slate-400 font-medium shrink-0">
+                  {normalizedSubstrates.find((s) => s.id === effectiveSelectedSubId)?.name}:
+                </span>
+              )}
               <span className="font-semibold text-slate-200 truncate">
                 {selectedMask.layerCode ? `${selectedMask.layerCode} · ` : ''}
                 {selectedMask.name}

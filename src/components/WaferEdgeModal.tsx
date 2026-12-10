@@ -10,6 +10,7 @@ import {
   ProcessStep,
   WaferEdgeBevelProfile,
   WaferEdgeConfig,
+  SimulationProjectContext,
 } from '../types/microfab';
 import {
   simulateWaferEdge,
@@ -51,6 +52,7 @@ import {
 
 interface WaferEdgeModalProps {
   flow: ProcessFlow;
+  projectContext?: SimulationProjectContext;
   activeStepIndex: number;
   thicknessUnit: ThicknessUnit;
   canvasBgColor?: string;
@@ -1330,6 +1332,7 @@ function buildFilmBands(
 
 export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
   flow,
+  projectContext,
   activeStepIndex,
   thicknessUnit,
   canvasBgColor = '#050b18',
@@ -1345,8 +1348,8 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
   const edgeConfig = useMemo(() => resolveWaferEdgeConfig(flow), [flow]);
 
   const simResult = useMemo(
-    () => simulateWaferEdge(flow, edgeConfig),
-    [flow, edgeConfig]
+    () => simulateWaferEdge(flow, edgeConfig, projectContext),
+    [flow, edgeConfig, projectContext]
   );
 
   // Map activeStepIndex from parent flow to snapshot index (falling back to latest prior enabled snapshot)

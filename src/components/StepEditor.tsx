@@ -24,7 +24,17 @@ import {
   VariableUnit,
   SacrificialReleaseRegion,
   CleanroomTool,
+  ProjectSubstrate,
+  SimulationProjectContext,
 } from '../types/microfab';
+import {
+  SUBSTRATE_CUTOFF_INITIAL_ID,
+  flattenFlowForStandaloneExport,
+  getActiveSubstrate,
+  getSubstrateRoleLabel,
+  isProcessProject,
+  wouldCreateSubstrateBondCycle,
+} from '../lib/projectUtils';
 import { ThicknessUnit, getUnitLabel, formatThickness } from '../lib/units';
 import {
   resolveResistMaterialId,
@@ -111,6 +121,7 @@ import {
   FileText,
   Shield,
   Droplets,
+  ArrowUpRight,
 } from 'lucide-react';
 
 interface StepEditorProps {
@@ -144,6 +155,11 @@ interface StepEditorProps {
   renderMode?: 'hatch' | 'solid';
   showOutlines?: boolean;
   onOpenHelp?: () => void;
+  projectSubstrates?: ProjectSubstrate[];
+  activeSubstrateId?: string;
+  projectContext?: SimulationProjectContext;
+  onJumpToSubstrate?: (substrateId: string, stepIndex?: number) => void;
+  onCreateProjectSubstrate?: () => void;
 }
 
 interface RegionUmInputProps {
@@ -358,6 +374,11 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   renderMode = 'hatch',
   showOutlines = true,
   onOpenHelp,
+  projectSubstrates,
+  activeSubstrateId,
+  projectContext,
+  onJumpToSubstrate,
+  onCreateProjectSubstrate,
 }) => {
   const [optimisticStep, setOptimisticStep] = useState<ProcessStep | null>(null);
   const step =
@@ -517,7 +538,8 @@ export const StepEditor: React.FC<StepEditorProps> = ({
     const enabledStepIdx = previewFlow.steps.filter((s) => s.enabled).length - 1;
     const mesh = simulateCrossSection(
       previewFlow,
-      enabledStepIdx >= 0 ? enabledStepIdx : undefined
+      enabledStepIdx >= 0 ? enabledStepIdx : undefined,
+      projectContext
     );
     const polygons = buildRenderPolygons(mesh, mergedMaterials);
 
@@ -541,7 +563,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
       targetSide: step.side === 'back' ? 'back' : 'front',
       mirrorHorizontal: Boolean(previewBondConfig.mirrorHorizontal),
     };
-  }, [pendingBondImport, flow, step, waferWidth, materials]);
+  }, [pendingBondImport, flow, step, waferWidth, materials, projectContext]);
 
   const handleUpdate = (patch: Partial<ProcessStep>) => {
     if (throttleTimerRef.current !== null) {
@@ -681,80 +703,82 @@ export const StepEditor: React.FC<StepEditorProps> = ({
 
   return (
     <div className="flex flex-col h-full min-w-0 bg-slate-900 text-slate-200">
-      {/* Editor Header */}
-      <div className="px-2.5 py-2 border-b border-slate-800 shrink-0">
-        <div className="flex items-center justify-between gap-1.5 mb-1.5">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-[9.5px] uppercase font-bold tracking-wider px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-400 border border-sky-500/30 shrink-0">
-              {step.type}
-            </span>
-            <span className="text-[10.5px] text-slate-400 font-mono truncate">Config</span>
-            {onOpenHelp && (
-              <button
-                type="button"
-                onClick={onOpenHelp}
-                className="p-0.5 rounded text-slate-400 hover:text-sky-300 hover:bg-slate-800 transition-colors shrink-0"
-                title="Help: Process Step Models & Parameters"
-                aria-label="Help for Step Parameters"
-              >
-                <HelpCircle className="w-3 h-3" />
-              </button>
-            )}
-          </div>
+      {/* Compact Step Inspector Header */}
+      <div className="px-2.5 py-1.5 border-b border-slate-800 shrink-0 space-y-1.5">
+        {/* Row 1: Step Type Badge + Inline Editable Title + Bookmark / Enabled / Help */}
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-[9px] uppercase font-bold tracking-wider px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-400 border border-sky-500/30 shrink-0">
+            {step.type}
+          </span>
+          <input
+            type="text"
+            value={step.title}
+            onChange={(e) => handleUpdate({ title: e.target.value })}
+            placeholder="Step title..."
+            aria-label="Step title"
+            className="min-w-0 flex-1 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700/90 text-slate-50 font-semibold text-xs focus:outline-none focus:border-sky-500 transition-colors"
+          />
+          <button
+            type="button"
+            onClick={() =>
+              handleUpdate({
+                bookmarked: !step.bookmarked,
+                bookmarkLabel: !step.bookmarked ? step.bookmarkLabel : undefined,
+              })
+            }
+            className={`p-1 rounded border transition-colors shrink-0 ${
+              step.bookmarked
+                ? 'bg-amber-500/15 border-amber-500/45 text-amber-300 hover:bg-amber-500/25'
+                : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-amber-300 hover:border-slate-700'
+            }`}
+            title={
+              step.bookmarked
+                ? 'Remove milestone bookmark from this step'
+                : 'Bookmark this step as a process milestone'
+            }
+            aria-label={step.bookmarked ? 'Remove milestone bookmark' : 'Bookmark as milestone'}
+          >
+            <Bookmark
+              className={`w-3 h-3 ${step.bookmarked ? 'fill-amber-400 text-amber-400' : ''}`}
+            />
+          </button>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <label
+            className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium cursor-pointer transition-colors shrink-0 ${
+              step.enabled
+                ? 'bg-slate-950 border-slate-700 text-slate-200'
+                : 'bg-rose-950/30 border-rose-500/40 text-rose-300'
+            }`}
+            title={step.enabled ? 'Step enabled in simulation' : 'Step disabled (skipped in simulation)'}
+          >
+            <input
+              type="checkbox"
+              checked={step.enabled}
+              onChange={(e) => handleUpdate({ enabled: e.target.checked })}
+              className="rounded bg-slate-800 border-slate-700 text-sky-500 focus:ring-0 w-3 h-3"
+            />
+            <span>{step.enabled ? 'On' : 'Off'}</span>
+          </label>
+
+          {onOpenHelp && (
             <button
               type="button"
-              onClick={() =>
-                handleUpdate({
-                  bookmarked: !step.bookmarked,
-                  bookmarkLabel: !step.bookmarked ? step.bookmarkLabel : undefined,
-                })
-              }
-              className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium border transition-colors ${
-                step.bookmarked
-                  ? 'bg-amber-500/15 border-amber-500/45 text-amber-300 hover:bg-amber-500/25'
-                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-amber-300 hover:border-slate-700'
-              }`}
-              title={
-                step.bookmarked
-                  ? 'Remove milestone bookmark from this step'
-                  : 'Bookmark this step as a process milestone'
-              }
+              onClick={onOpenHelp}
+              className="p-0.5 rounded text-slate-400 hover:text-sky-300 hover:bg-slate-800 transition-colors shrink-0"
+              title="Help: Process Step Models & Parameters"
+              aria-label="Help for Step Parameters"
             >
-              <Bookmark
-                className={`w-2.5 h-2.5 ${step.bookmarked ? 'fill-amber-400 text-amber-400' : ''}`}
-              />
-              <span>{step.bookmarked ? 'Bookmarked' : 'Bookmark'}</span>
+              <HelpCircle className="w-3.5 h-3.5" />
             </button>
-
-            <label className="flex items-center gap-1 text-[11px] text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={step.enabled}
-                onChange={(e) => handleUpdate({ enabled: e.target.checked })}
-                className="rounded bg-slate-800 border-slate-700 text-sky-500 focus:ring-0"
-              />
-              <span>Enabled</span>
-            </label>
-          </div>
+          )}
         </div>
-
-        {/* Step Title Input */}
-        <input
-          type="text"
-          value={step.title}
-          onChange={(e) => handleUpdate({ title: e.target.value })}
-          placeholder="Step title..."
-          className="w-full px-2 py-1 rounded-md bg-slate-950 border border-slate-700 text-slate-50 font-semibold text-xs focus:outline-none focus:border-sky-500 transition-colors"
-        />
 
         {/* Milestone Bookmark Label (when bookmarked) */}
         {step.bookmarked && (
-          <div className="mt-1.5 flex items-center gap-1.5">
-            <span className="text-[10.5px] text-amber-300 shrink-0 font-medium flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] text-amber-300 shrink-0 font-medium flex items-center gap-1">
               <Bookmark className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
-              Milestone:
+              Tag:
             </span>
             <input
               type="text"
@@ -763,46 +787,62 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                 handleUpdate({ bookmarkLabel: e.target.value || undefined })
               }
               placeholder="Optional milestone tag (e.g. Gate Stack)..."
-              className="min-w-0 flex-1 px-2 py-0.5 rounded bg-slate-950 border border-amber-500/40 text-[11px] text-amber-100 placeholder-slate-500 focus:outline-none focus:border-amber-400"
+              className="min-w-0 flex-1 px-2 py-0.5 rounded bg-slate-950 border border-amber-500/40 text-[10.5px] text-amber-100 placeholder-slate-500 focus:outline-none focus:border-amber-400"
             />
           </div>
         )}
 
-        {/* Fabrication Block / Module Assignment */}
-        <div className="mt-1.5 flex items-center gap-1.5 min-w-0">
-          <span className="text-[10.5px] text-slate-400 shrink-0 font-medium">Module:</span>
-          <select
-            value={step.blockId || 'none'}
-            onChange={(e) =>
-              handleUpdate({ blockId: e.target.value === 'none' ? undefined : e.target.value })
-            }
-            className="min-w-0 flex-1 w-full px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-[11px] text-slate-200 focus:outline-none focus:border-sky-500 font-mono truncate"
-          >
-            <option value="none">-- Ungrouped Operation --</option>
-            {blocks?.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name}
-              </option>
-            ))}
-          </select>
-          {onCreateBlock && (
+        {/* Row 2: Compact Module Selector + Variant Branch Trigger */}
+        <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1 min-w-0 flex-1">
+            <span className="text-[10px] text-slate-500 shrink-0 font-medium">Mod:</span>
+            <select
+              value={step.blockId || 'none'}
+              onChange={(e) =>
+                handleUpdate({ blockId: e.target.value === 'none' ? undefined : e.target.value })
+              }
+              aria-label="Assign step to fabrication module"
+              className="min-w-0 flex-1 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700/90 text-[10.5px] text-slate-200 focus:outline-none focus:border-sky-500 font-mono truncate"
+            >
+              <option value="none">Ungrouped</option>
+              {blocks?.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+            {onCreateBlock && (
+              <button
+                type="button"
+                onClick={() => {
+                  setInlineBlockName(`Module ${(blocks?.length || 0) + 1}: `);
+                  setIsAddingBlockInline(!isAddingBlockInline);
+                }}
+                className="p-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700 transition-colors shrink-0"
+                title="Create new fabrication block / module"
+                aria-label="Create new module"
+              >
+                <Plus className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+
+          {(!step.variants || step.variants.length <= 1) && (
             <button
               type="button"
-              onClick={() => {
-                setInlineBlockName(`Module ${(blocks?.length || 0) + 1}: `);
-                setIsAddingBlockInline(!isAddingBlockInline);
-              }}
-              className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700 text-xs transition-colors shrink-0"
-              title="Create new fabrication block / module"
+              onClick={() => onUpdateStep(createStepVariant(step))}
+              className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/35 text-[10px] font-medium text-violet-300 transition-colors whitespace-nowrap shrink-0"
+              title="Branch this step with an alternative parameter variant (e.g. Baseline vs Variant B)"
             >
-              <Plus className="w-3 h-3" />
+              <GitBranch className="w-2.5 h-2.5 text-violet-400" />
+              <span>+ Var</span>
             </button>
           )}
         </div>
 
         {/* Inline Module Creation Row */}
         {isAddingBlockInline && (
-          <div className="flex items-center gap-1 mt-1.5 p-1 rounded-md bg-slate-950 border border-sky-500/60 animate-in fade-in zoom-in-95 duration-100">
+          <div className="flex items-center gap-1 p-1 rounded-md bg-slate-950 border border-sky-500/60 animate-in fade-in zoom-in-95 duration-100">
             <input
               type="text"
               autoFocus
@@ -848,33 +888,16 @@ export const StepEditor: React.FC<StepEditorProps> = ({
           </div>
         )}
 
-        {/* Process Step Variants Section */}
+        {/* Process Step Variants Section (shown when multiple variants exist) */}
         {(() => {
           const variants = step.variants;
           const activeVariant = getActiveStepVariant(step);
           if (!variants || variants.length <= 1) {
-            return (
-              <div className="mt-1.5 flex items-center justify-between gap-2">
-                <span className="text-[10.5px] text-slate-400 font-medium flex items-center gap-1">
-                  <GitBranch className="w-3 h-3 text-violet-400 shrink-0" />
-                  <span>Variants:</span>
-                  <span className="text-slate-500 font-normal">Single recipe</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onUpdateStep(createStepVariant(step))}
-                  className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/35 text-[10.5px] font-medium text-violet-300 transition-colors"
-                  title="Branch this step with an alternative parameter variant (e.g. Baseline vs Variant B)"
-                >
-                  <Plus className="w-2.5 h-2.5" />
-                  <span>Add Variant</span>
-                </button>
-              </div>
-            );
+            return null;
           }
 
           return (
-            <div className="mt-1.5 p-1.5 rounded-lg bg-slate-950/90 border border-violet-500/35 space-y-1.5">
+            <div className="p-1.5 rounded-lg bg-slate-950/90 border border-violet-500/35 space-y-1.5">
               <div className="flex items-center justify-between gap-1.5">
                 <div className="flex items-center gap-1 text-[10.5px] font-semibold text-violet-300">
                   <GitBranch className="w-3 h-3 text-violet-400 shrink-0" />
@@ -4936,7 +4959,14 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                 const reader = new FileReader();
                 reader.onload = (ev) => {
                   try {
-                    const parsed = JSON.parse(ev.target?.result as string) as ProcessFlow;
+                    const rawParsed = JSON.parse(ev.target?.result as string) as unknown;
+                    let parsed: ProcessFlow;
+                    if (isProcessProject(rawParsed)) {
+                      const activeSub = getActiveSubstrate(rawParsed);
+                      parsed = flattenFlowForStandaloneExport(rawParsed, activeSub.id);
+                    } else {
+                      parsed = rawParsed as ProcessFlow;
+                    }
                     if (!parsed || !Array.isArray(parsed.steps) || !parsed.substrateWidth) {
                       setBondingImportError('Invalid MicroFlow JSON: missing steps or substrateWidth.');
                       return;
@@ -5010,28 +5040,80 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                     <label className="block text-[10.5px] text-slate-400 mb-0.5">
                       Bonded Substrate Source
                     </label>
-                    <div className="grid grid-cols-2 gap-0.5 p-0.5 rounded-md bg-slate-900 border border-slate-800 text-[10.5px]">
+                    <div className="grid grid-cols-3 gap-0.5 p-0.5 rounded-md bg-slate-900 border border-slate-800 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const others = (projectSubstrates || []).filter(
+                            (s) => s.id !== activeSubstrateId
+                          );
+                          const currentValid =
+                            bondCfg.sourceSubstrateId &&
+                            others.some((s) => s.id === bondCfg.sourceSubstrateId);
+                          let nextTargetId = currentValid ? bondCfg.sourceSubstrateId : undefined;
+                          if (!nextTargetId && others.length > 0) {
+                            const tempProj =
+                              projectSubstrates && activeSubstrateId
+                                ? {
+                                    schemaVersion: 2 as const,
+                                    kind: 'microfab-project' as const,
+                                    id: 'bond_pick',
+                                    title: '',
+                                    activeSubstrateId,
+                                    substrates: projectSubstrates,
+                                    materials,
+                                  }
+                                : null;
+                            const safeCandidate =
+                              tempProj && activeSubstrateId
+                                ? others.find(
+                                    (s) =>
+                                      !wouldCreateSubstrateBondCycle(
+                                        tempProj,
+                                        activeSubstrateId,
+                                        s.id
+                                      ).hasCycle
+                                  )
+                                : others[0];
+                            nextTargetId = (safeCandidate || others[0]).id;
+                          }
+                          updateBonding({
+                            sourceType: 'project-substrate',
+                            ...(nextTargetId ? { sourceSubstrateId: nextTargetId } : {}),
+                          });
+                        }}
+                        className={`py-1 px-1 rounded font-medium transition-colors truncate ${
+                          bondCfg.sourceType === 'project-substrate'
+                            ? 'bg-indigo-600 text-white shadow-sm'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                        title="Live link another wafer inside this multi-wafer project"
+                      >
+                        Project Wafer
+                      </button>
                       <button
                         type="button"
                         onClick={() => updateBonding({ sourceType: 'custom-substrate' })}
-                        className={`py-1 px-1.5 rounded font-medium transition-colors ${
+                        className={`py-1 px-1 rounded font-medium transition-colors truncate ${
                           bondCfg.sourceType === 'custom-substrate'
                             ? 'bg-indigo-600 text-white shadow-sm'
                             : 'text-slate-400 hover:text-slate-200'
                         }`}
+                        title="Define a custom unpatterned film/substrate stack"
                       >
-                        New User Substrate
+                        New Stack
                       </button>
                       <button
                         type="button"
                         onClick={() => updateBonding({ sourceType: 'imported-flow' })}
-                        className={`py-1 px-1.5 rounded font-medium transition-colors ${
+                        className={`py-1 px-1 rounded font-medium transition-colors truncate ${
                           bondCfg.sourceType === 'imported-flow'
                             ? 'bg-indigo-600 text-white shadow-sm'
                             : 'text-slate-400 hover:text-slate-200'
                         }`}
+                        title="Import a standalone snapshot from an exported .json process file"
                       >
-                        Imported Process File
+                        JSON File
                       </button>
                     </div>
                   </div>
@@ -5052,6 +5134,326 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                       <option value="back">Backside Face (Face-to-Back Stacking)</option>
                     </select>
                   </div>
+
+                  {/* Source 0: Live Link to Another Wafer in Project */}
+                  {bondCfg.sourceType === 'project-substrate' && (() => {
+                    const otherSubstrates = (projectSubstrates || []).filter(
+                      (s) => s.id !== activeSubstrateId
+                    );
+                    const tempProject =
+                      projectSubstrates && activeSubstrateId
+                        ? {
+                            schemaVersion: 2 as const,
+                            kind: 'microfab-project' as const,
+                            id: 'bond_ui',
+                            title: '',
+                            activeSubstrateId,
+                            substrates: projectSubstrates,
+                            materials,
+                          }
+                        : null;
+
+                    if (otherSubstrates.length === 0) {
+                      return (
+                        <div className="space-y-2 pt-2 border-t border-slate-800">
+                          <div className="p-2.5 rounded-lg bg-slate-900/90 border border-indigo-500/30 space-y-2">
+                            <p className="text-[10.5px] text-slate-300 leading-snug">
+                              Add a second wafer to this project to design its own fabrication flow and bond it live onto this step.
+                            </p>
+                            {onCreateProjectSubstrate && (
+                              <button
+                                type="button"
+                                onClick={onCreateProjectSubstrate}
+                                className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold transition-colors"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Create 2nd Wafer &amp; Edit</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    const selectedTarget =
+                      otherSubstrates.find((s) => s.id === bondCfg.sourceSubstrateId) || null;
+                    const cycleInfo =
+                      selectedTarget && tempProject && activeSubstrateId
+                        ? wouldCreateSubstrateBondCycle(
+                            tempProject,
+                            activeSubstrateId,
+                            selectedTarget.id
+                          )
+                        : { hasCycle: false };
+
+                    const targetSteps = selectedTarget?.flow.steps || [];
+                    const cutoffIdx =
+                      bondCfg.sourceUpToStepId &&
+                      bondCfg.sourceUpToStepId !== SUBSTRATE_CUTOFF_INITIAL_ID
+                        ? targetSteps.findIndex((s) => s.id === bondCfg.sourceUpToStepId)
+                        : -1;
+                    const jumpStepIdx =
+                      bondCfg.sourceUpToStepId === SUBSTRATE_CUTOFF_INITIAL_ID
+                        ? -1
+                        : cutoffIdx >= 0
+                        ? cutoffIdx
+                        : targetSteps.length > 0
+                        ? targetSteps.length - 1
+                        : -1;
+
+                    const simulatedStepsCount = (() => {
+                      if (!selectedTarget) return 0;
+                      if (bondCfg.sourceUpToStepId === SUBSTRATE_CUTOFF_INITIAL_ID) return 0;
+                      const limit = cutoffIdx >= 0 ? cutoffIdx : targetSteps.length - 1;
+                      let count = 0;
+                      for (let i = 0; i <= limit; i++) {
+                        if (targetSteps[i]?.enabled !== false) count++;
+                      }
+                      return count;
+                    })();
+
+                    const effectiveTargetWidth = selectedTarget
+                      ? resolveFlowParameters(selectedTarget.flow).substrateWidth ||
+                        selectedTarget.flow.substrateWidth
+                      : waferWidth;
+                    const hasWidthMismatch =
+                      Boolean(selectedTarget) && Math.abs(effectiveTargetWidth - waferWidth) > 1;
+                    const mismatchMode = bondCfg.widthMismatchMode || 'rescale';
+                    const widthAlignment = bondCfg.widthAlignment || 'center';
+
+                    return (
+                      <div className="space-y-1.5 pt-2 border-t border-slate-800">
+                        <div>
+                          <label className="block text-[10.5px] text-slate-400 mb-0.5">
+                            Target Project Wafer
+                          </label>
+                          <select
+                            value={selectedTarget?.id || ''}
+                            onChange={(e) =>
+                              updateBonding({
+                                sourceType: 'project-substrate',
+                                sourceSubstrateId: e.target.value || undefined,
+                                sourceUpToStepId: undefined,
+                              })
+                            }
+                            className="w-full px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[11px] focus:outline-none focus:border-indigo-500"
+                          >
+                            {!selectedTarget && (
+                              <option value="">Select wafer from project...</option>
+                            )}
+                            {otherSubstrates.map((sub) => {
+                              const subCycle =
+                                tempProject && activeSubstrateId
+                                  ? wouldCreateSubstrateBondCycle(
+                                      tempProject,
+                                      activeSubstrateId,
+                                      sub.id
+                                    ).hasCycle
+                                  : false;
+                              const enabledLen = sub.flow.steps.filter(
+                                (s) => s.enabled !== false
+                              ).length;
+                              return (
+                                <option key={sub.id} value={sub.id}>
+                                  {sub.name} ({getSubstrateRoleLabel(sub.role)} · {enabledLen}{' '}
+                                  {enabledLen === 1 ? 'step' : 'steps'})
+                                  {subCycle ? ' — ⚠ Circular' : ''}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </div>
+
+                        {selectedTarget && (
+                          <>
+                            <div>
+                              <label className="block text-[10.5px] text-slate-400 mb-0.5">
+                                Bond State After Step
+                              </label>
+                              <select
+                                value={
+                                  !bondCfg.sourceUpToStepId
+                                    ? ''
+                                    : bondCfg.sourceUpToStepId === SUBSTRATE_CUTOFF_INITIAL_ID ||
+                                      targetSteps.some((s) => s.id === bondCfg.sourceUpToStepId)
+                                    ? bondCfg.sourceUpToStepId
+                                    : ''
+                                }
+                                onChange={(e) =>
+                                  updateBonding({
+                                    sourceUpToStepId: e.target.value || undefined,
+                                  })
+                                }
+                                className="w-full px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[11px] focus:outline-none focus:border-indigo-500"
+                              >
+                                <option value="">
+                                  Final Enabled Step (Live · {targetSteps.filter((s) => s.enabled !== false).length} steps)
+                                </option>
+                                <option value={SUBSTRATE_CUTOFF_INITIAL_ID}>
+                                  Step 00: Starting Substrate Stack Only
+                                </option>
+                                {targetSteps.map((ts, idx) => (
+                                  <option key={ts.id} value={ts.id}>
+                                    Step {String(idx + 1).padStart(2, '0')}: {ts.title}
+                                    {ts.enabled === false ? ' (disabled)' : ''}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            {cycleInfo.hasCycle && (
+                              <div className="p-2 rounded-md bg-rose-950/50 border border-rose-500/45 text-[10.5px] text-rose-200 flex items-start gap-1.5">
+                                <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                                <div className="leading-snug">
+                                  <div className="font-semibold text-rose-100">
+                                    Circular bonding dependency
+                                  </div>
+                                  <div className="text-[9.5px] text-rose-300 mt-0.5">
+                                    {cycleInfo.cyclePath?.join(' → ')}. Choose another wafer or remove the reverse bond.
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+
+                            <div
+                              className={`p-2 rounded-md bg-slate-900 border space-y-1.5 text-[11px] ${
+                                cycleInfo.hasCycle
+                                  ? 'border-rose-500/40'
+                                  : hasWidthMismatch
+                                  ? 'border-amber-500/40'
+                                  : 'border-indigo-500/45'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="font-semibold text-indigo-200 flex items-center gap-1.5 min-w-0 truncate">
+                                  <span
+                                    className="w-2 h-2 rounded-full shrink-0"
+                                    style={{ backgroundColor: selectedTarget.color || '#38bdf8' }}
+                                  />
+                                  <span className="truncate">{selectedTarget.name}</span>
+                                </span>
+                                {onJumpToSubstrate && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onJumpToSubstrate(selectedTarget.id, jumpStepIdx)}
+                                    className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/40 text-[10px] font-medium text-indigo-200 shrink-0 transition-colors"
+                                    title={`Switch to ${selectedTarget.name} to edit its fabrication steps`}
+                                  >
+                                    <span>Edit Wafer</span>
+                                    <ArrowUpRight className="w-2.5 h-2.5" />
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="text-[9.5px] font-mono text-slate-400 flex items-center justify-between gap-2 tabular-nums">
+                                <span>
+                                  {simulatedStepsCount}{' '}
+                                  {simulatedStepsCount === 1 ? 'enabled step' : 'enabled steps'} live
+                                </span>
+                                <span className={hasWidthMismatch ? 'text-amber-300' : ''}>
+                                  Width: {(effectiveTargetWidth / 1000).toFixed(2)} µm
+                                  {hasWidthMismatch && ` (base ${(waferWidth / 1000).toFixed(2)} µm)`}
+                                </span>
+                              </div>
+
+                              {hasWidthMismatch && (
+                                <div className="pt-1.5 border-t border-slate-800 space-y-1.5">
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <span className="text-[9.5px] font-medium text-amber-300 flex items-center gap-1">
+                                      <AlertTriangle className="w-3 h-3 shrink-0" />
+                                      <span>Width Mismatch Handling</span>
+                                    </span>
+                                    <span className="text-[9.5px] font-mono text-slate-400">
+                                      {effectiveTargetWidth > waferWidth
+                                        ? 'Target wider'
+                                        : 'Target narrower'}
+                                    </span>
+                                  </div>
+
+                                  <div className="grid grid-cols-2 gap-0.5 p-0.5 rounded bg-slate-950 border border-slate-800 text-[9.5px]">
+                                    <button
+                                      type="button"
+                                      onClick={() => updateBonding({ widthMismatchMode: 'rescale' })}
+                                      className={`py-0.5 px-1.5 rounded font-medium flex items-center justify-center gap-1 transition-colors ${
+                                        mismatchMode === 'rescale'
+                                          ? 'bg-indigo-600 text-white'
+                                          : 'text-slate-400 hover:text-slate-200'
+                                      }`}
+                                    >
+                                      <Maximize2 className="w-2.5 h-2.5" />
+                                      <span>Rescale</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateBonding({
+                                          widthMismatchMode: 'crop-pad',
+                                          widthAlignment: bondCfg.widthAlignment || 'center',
+                                        })
+                                      }
+                                      className={`py-0.5 px-1.5 rounded font-medium flex items-center justify-center gap-1 transition-colors ${
+                                        mismatchMode === 'crop-pad'
+                                          ? 'bg-indigo-600 text-white'
+                                          : 'text-slate-400 hover:text-slate-200'
+                                      }`}
+                                    >
+                                      <Scissors className="w-2.5 h-2.5" />
+                                      <span>
+                                        {effectiveTargetWidth > waferWidth
+                                          ? 'Crop + Align'
+                                          : 'Pad + Align'}
+                                      </span>
+                                    </button>
+                                  </div>
+
+                                  {mismatchMode === 'crop-pad' && (
+                                    <BondingAlignmentControl
+                                      waferWidth={waferWidth}
+                                      importedWidth={effectiveTargetWidth}
+                                      alignment={widthAlignment}
+                                      offsetNm={bondCfg.widthOffsetNm}
+                                      paddingMode={bondCfg.widthPaddingMode || 'empty'}
+                                      onChangeAlignment={(nextAlign, nextOffsetNm) =>
+                                        updateBonding({
+                                          widthAlignment: nextAlign,
+                                          widthOffsetNm: nextOffsetNm,
+                                        })
+                                      }
+                                      onChangePaddingMode={(nextPad) =>
+                                        updateBonding({ widthPaddingMode: nextPad })
+                                      }
+                                      showPreview={true}
+                                      compact={true}
+                                    />
+                                  )}
+                                </div>
+                              )}
+                            </div>
+
+                            <label className="flex items-start gap-2 pt-0.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(bondCfg.mirrorHorizontal)}
+                                onChange={(e) =>
+                                  updateBonding({ mirrorHorizontal: e.target.checked })
+                                }
+                                className="mt-0.5 rounded bg-slate-800 border-slate-700 text-indigo-500 focus:ring-0"
+                              />
+                              <div>
+                                <span className="text-[10.5px] font-medium text-slate-200 flex items-center gap-1">
+                                  <FlipHorizontal2 className="w-3 h-3 text-indigo-400 shrink-0" />
+                                  <span>Mirror Target Wafer (L ↔ R)</span>
+                                </span>
+                                <span className="text-[9.5px] text-slate-400 leading-tight block">
+                                  Mirrors the bonded project wafer horizontally across X.
+                                </span>
+                              </div>
+                            </label>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Source 1: Newly User-Defined Substrate Stack */}
                   {bondCfg.sourceType === 'custom-substrate' && (

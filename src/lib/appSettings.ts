@@ -690,7 +690,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   accentColor: 'theme',
   appBgColor: '',
   canvasBgColor: '',
-  defaultThicknessUnit: 'nm',
+  defaultThicknessUnit: 'um',
   defaultRenderMode: 'hatch',
   defaultZScale: 2.0,
   defaultZAspect1to1: false,

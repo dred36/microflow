@@ -14,6 +14,7 @@ import {
   ScallopWall,
   MountedTapeFrame,
   EtchRecipe,
+  SimulationProjectContext,
 } from '../types/microfab';
 import {
   getMaterialById,
@@ -26,6 +27,10 @@ import {
 import { getEtchRecipeById, getEtchRateNmMin } from './etchRates';
 import { resolveFlowParameters } from './variableUtils';
 import { extractPolygonZLandmarks, dedupeZLandmarks } from './piecewiseZScale';
+import {
+  resolveTargetSubstrateSimIndex,
+  sliceFlowUpToStepId,
+} from './projectUtils';
 
 const DEFAULT_SAMPLE_COLUMNS = 500;
 
@@ -35,9 +40,10 @@ const DEFAULT_SAMPLE_COLUMNS = 500;
  */
 export function simulateCrossSection(
   flow: ProcessFlow,
-  upToStepIndex?: number
+  upToStepIndex?: number,
+  projectContext?: SimulationProjectContext
 ): CrossSectionMesh {
-  return simulateCrossSectionInternal(flow, upToStepIndex, 0);
+  return simulateCrossSectionInternal(flow, upToStepIndex, 0, projectContext);
 }
 
 function initSubstrateColumns(
@@ -190,6 +196,7 @@ function cloneSimCheckpointState(state: SimCheckpointState): SimCheckpointState 
         materialId: s.materialId,
         stepId: s.stepId,
         side: s.side,
+        ...(s.originSubstrateId ? { originSubstrateId: s.originSubstrateId } : {}),
       };
     }
     columns[i] = { x: col.x, segments };
@@ -267,7 +274,79 @@ function getEtchLibSimSig(etchLibrary: EtchRecipe[] | undefined): string {
   return sig;
 }
 
-function getStepSimSig(step: ProcessStep): string {
+function getProjectSubstrateDeepSig(
+  substrateId: string,
+  sourceUpToStepId: string | undefined,
+  projectContext: SimulationProjectContext | undefined,
+  visitingIds: Set<string>
+): string {
+  const targetSub = projectContext?.substratesById?.[substrateId];
+  if (!targetSub) return `missing:${substrateId}`;
+  if (visitingIds.has(substrateId)) return `cycle:${substrateId}`;
+
+  const nextVisiting = new Set(visitingIds);
+  nextVisiting.add(substrateId);
+
+  const sliced = sliceFlowUpToStepId(targetSub.flow, sourceUpToStepId);
+  const nestedBondSigs: Record<string, string> = {};
+  for (const s of sliced.steps) {
+    if (
+      s.enabled !== false &&
+      s.type === 'bonding' &&
+      s.bonding?.sourceType === 'project-substrate' &&
+      s.bonding.sourceSubstrateId
+    ) {
+      nestedBondSigs[s.id] = getProjectSubstrateDeepSig(
+        s.bonding.sourceSubstrateId,
+        s.bonding.sourceUpToStepId,
+        projectContext,
+        nextVisiting
+      );
+    }
+  }
+  const baseSig = getImportedFlowSimSig(targetSub.flow);
+  const nestedKeys = Object.keys(nestedBondSigs);
+  if (nestedKeys.length === 0 && !sourceUpToStepId) {
+    return `${substrateId}|${baseSig}`;
+  }
+  return `${substrateId}|${sourceUpToStepId || 'final'}|${baseSig}|${JSON.stringify(nestedBondSigs)}`;
+}
+
+function getStepSimSig(
+  step: ProcessStep,
+  projectContext?: SimulationProjectContext
+): string {
+  if (
+    step.type === 'bonding' &&
+    step.bonding?.sourceType === 'project-substrate' &&
+    step.bonding.sourceSubstrateId
+  ) {
+    const initialVisiting = new Set<string>(
+      projectContext?.visitingSubstrateIds ||
+        (projectContext?.activeSubstrateId ? [projectContext.activeSubstrateId] : [])
+    );
+    const dynamicTargetSig = getProjectSubstrateDeepSig(
+      step.bonding.sourceSubstrateId,
+      step.bonding.sourceUpToStepId,
+      projectContext,
+      initialVisiting
+    );
+    return JSON.stringify({
+      id: step.id,
+      type: step.type,
+      enabled: step.enabled,
+      side: step.side,
+      title: step.title,
+      thickness: step.thickness,
+      materialId: step.materialId,
+      bonding: {
+        ...step.bonding,
+        importedFlow: undefined,
+        dynamicTargetSig,
+      },
+    });
+  }
+
   let sig = stepSimSigCache.get(step);
   if (sig === undefined) {
     const bondingForSig = step.bonding?.importedFlow
@@ -365,7 +444,8 @@ function getOrCreatePrefixCache(flow: ProcessFlow): PrefixSimCache {
 function runCachedPrefixSteps(
   flow: ProcessFlow,
   enabledSteps: ProcessStep[],
-  maxIdx: number
+  maxIdx: number,
+  projectContext?: SimulationProjectContext
 ): { cache: PrefixSimCache; workingState: SimCheckpointState; rawMinY: number; rawMaxY: number } {
   const cache = getOrCreatePrefixCache(flow);
 
@@ -374,10 +454,12 @@ function runCachedPrefixSteps(
   while (matchedCount < checkLimit) {
     const step = enabledSteps[matchedCount];
     const cached = cache.steps[matchedCount];
-    if (step === cached.stepRef) {
+    const isLiveProjectBond =
+      step.type === 'bonding' && step.bonding?.sourceType === 'project-substrate';
+    if (step === cached.stepRef && !isLiveProjectBond) {
       matchedCount++;
     } else {
-      const sig = getStepSimSig(step);
+      const sig = getStepSimSig(step, projectContext);
       if (sig === cached.stepSig) {
         cached.stepRef = step;
         matchedCount++;
@@ -431,7 +513,8 @@ function runCachedPrefixSteps(
       0,
       workingState.scallopWalls,
       workingState.activeFrames,
-      flow.etchLibrary
+      flow.etchLibrary,
+      projectContext
     );
     const bounds = computeColumnBounds(workingState.columns);
     lastRawMinY = bounds.rawMinY;
@@ -441,7 +524,7 @@ function runCachedPrefixSteps(
       idx < maxIdx ? cloneSimCheckpointState(workingState) : workingState;
     cache.steps.push({
       stepRef: step,
-      stepSig: getStepSimSig(step),
+      stepSig: getStepSimSig(step, projectContext),
       state: cachedState,
       rawMinY: lastRawMinY,
       rawMaxY: lastRawMaxY,
@@ -497,12 +580,13 @@ function computeCheckpointBoundsAndLandmarks(
 export function computeFlowSharedYBounds(
   rawFlow: ProcessFlow,
   alreadyResolved: boolean = false,
-  includeZLandmarks: boolean = false
+  includeZLandmarks: boolean = false,
+  projectContext?: SimulationProjectContext
 ): { minY: number; maxY: number; minX: number; maxX: number; zLandmarks?: number[] } {
   const flow = alreadyResolved ? rawFlow : resolveFlowParameters(rawFlow);
   const enabledSteps = flow.steps.filter((s) => s.enabled !== false);
   const maxIdx = enabledSteps.length - 1;
-  const { cache } = runCachedPrefixSteps(flow, enabledSteps, maxIdx);
+  const { cache } = runCachedPrefixSteps(flow, enabledSteps, maxIdx, projectContext);
 
   let minY = cache.initRawMinY;
   let maxY = cache.initRawMaxY;
@@ -559,7 +643,8 @@ export function computeFlowSharedYBounds(
 function simulateCrossSectionInternal(
   flow: ProcessFlow,
   upToStepIndex?: number,
-  recursionDepth: number = 0
+  recursionDepth: number = 0,
+  projectContext?: SimulationProjectContext
 ): CrossSectionMesh {
   const enabledSteps = flow.steps.filter((s) => s.enabled !== false);
   const maxIdx =
@@ -577,7 +662,7 @@ function simulateCrossSectionInternal(
   let maxY: number;
 
   if (recursionDepth === 0) {
-    const res = runCachedPrefixSteps(flow, enabledSteps, maxIdx);
+    const res = runCachedPrefixSteps(flow, enabledSteps, maxIdx, projectContext);
     width = res.workingState.width;
     currentY = res.workingState.currentY;
     columns = res.workingState.columns;
@@ -610,7 +695,8 @@ function simulateCrossSectionInternal(
         recursionDepth,
         scallopWalls,
         activeFrames,
-        flow.etchLibrary
+        flow.etchLibrary,
+        projectContext
       );
     }
 
@@ -670,7 +756,8 @@ function applyStep(
   recursionDepth: number = 0,
   scallopWalls: ScallopWall[] = [],
   activeFrames: { stepId: string; side: 'front' | 'back'; materialId: string }[] = [],
-  etchLibrary?: EtchRecipe[]
+  etchLibrary?: EtchRecipe[],
+  projectContext?: SimulationProjectContext
 ): void {
   const side = step.side || 'front';
 
@@ -745,7 +832,7 @@ function applyStep(
     }
 
     case 'bonding': {
-      applyBonding(columns, step, totalWidth, recursionDepth);
+      applyBonding(columns, step, totalWidth, recursionDepth, projectContext);
       break;
     }
 
@@ -8067,11 +8154,71 @@ function getCachedImportedBondMesh(
   return meshB;
 }
 
+const projectBondMeshCache = new WeakMap<
+  ProcessFlow,
+  Map<string, CrossSectionMesh>
+>();
+
+function getCachedProjectSubstrateBondMesh(
+  sourceSubstrateId: string,
+  sourceUpToStepId: string | undefined,
+  nextDepth: number,
+  projectContext: SimulationProjectContext
+): { mesh: CrossSectionMesh; resolvedWidth: number } | null {
+  const targetSub = projectContext.substratesById?.[sourceSubstrateId];
+  if (!targetSub) return null;
+
+  const visiting = projectContext.visitingSubstrateIds ||
+    (projectContext.activeSubstrateId ? [projectContext.activeSubstrateId] : []);
+  if (visiting.includes(sourceSubstrateId)) return null;
+
+  const deepSig = getProjectSubstrateDeepSig(
+    sourceSubstrateId,
+    sourceUpToStepId,
+    projectContext,
+    new Set(visiting)
+  );
+  const cacheKey = `${nextDepth}|${deepSig}`;
+  let sigMap = projectBondMeshCache.get(targetSub.flow);
+  const hit = sigMap?.get(cacheKey);
+  if (hit) {
+    return {
+      mesh: hit,
+      resolvedWidth: hit.width || targetSub.flow.substrateWidth,
+    };
+  }
+
+  const resolvedFlow = resolveFlowParameters(targetSub.flow);
+  const upToSimIdx = resolveTargetSubstrateSimIndex(resolvedFlow, sourceUpToStepId);
+  const nextContext: SimulationProjectContext = {
+    ...projectContext,
+    activeSubstrateId: sourceSubstrateId,
+    visitingSubstrateIds: [...visiting, sourceSubstrateId],
+  };
+
+  const meshB = simulateCrossSectionInternal(
+    resolvedFlow,
+    upToSimIdx,
+    nextDepth,
+    nextContext
+  );
+  if (!sigMap) {
+    sigMap = new Map<string, CrossSectionMesh>();
+    projectBondMeshCache.set(targetSub.flow, sigMap);
+  }
+  sigMap.set(cacheKey, meshB);
+  return {
+    mesh: meshB,
+    resolvedWidth: meshB.width || resolvedFlow.substrateWidth,
+  };
+}
+
 function applyBonding(
   columns: ColumnProfile[],
   step: ProcessStep,
   _totalWidth: number,
-  recursionDepth: number
+  recursionDepth: number,
+  projectContext?: SimulationProjectContext
 ): void {
   if (recursionDepth > 4) return;
 
@@ -8083,11 +8230,32 @@ function applyBonding(
   const ifaceThick =
     iface?.enabled && (iface.thickness ?? 0) > 0 ? iface.thickness : 0;
 
+  let meshB: CrossSectionMesh | null = null;
+  let resolvedIncomingWidth: number | undefined;
+  let originSubId: string | undefined;
+
   if (cfg?.sourceType === 'imported-flow' && cfg.importedFlow) {
-    const meshB = getCachedImportedBondMesh(
-      cfg.importedFlow,
-      recursionDepth + 1
+    meshB = getCachedImportedBondMesh(cfg.importedFlow, recursionDepth + 1);
+    resolvedIncomingWidth = meshB.width || cfg.importedFlow.substrateWidth;
+  } else if (
+    cfg?.sourceType === 'project-substrate' &&
+    cfg.sourceSubstrateId &&
+    projectContext
+  ) {
+    const res = getCachedProjectSubstrateBondMesh(
+      cfg.sourceSubstrateId,
+      cfg.sourceUpToStepId,
+      recursionDepth + 1,
+      projectContext
     );
+    if (res) {
+      meshB = res.mesh;
+      resolvedIncomingWidth = res.resolvedWidth;
+      originSubId = cfg.sourceSubstrateId;
+    }
+  }
+
+  if (meshB && cfg) {
     const colsB = meshB.columns;
     if (colsB.length === 0) return;
 
@@ -8097,7 +8265,7 @@ function applyBonding(
         : columns.length > 0
         ? columns[columns.length - 1].x + columns[0].x
         : 10000;
-    const importedWidth = meshB.width || cfg.importedFlow.substrateWidth || totalWidth;
+    const importedWidth = resolvedIncomingWidth || meshB.width || totalWidth;
     const widthsMatch = Math.abs(importedWidth - totalWidth) <= 1;
     const useCropPad = !widthsMatch && cfg.widthMismatchMode === 'crop-pad';
     const alignment = cfg.widthAlignment || 'center';
@@ -8238,6 +8406,9 @@ function applyBonding(
               materialId: s.materialId,
               stepId: step.id,
               side: 'front',
+              ...(s.originSubstrateId || originSubId
+                ? { originSubstrateId: s.originSubstrateId || originSubId }
+                : {}),
             });
           }
         } else {
@@ -8249,6 +8420,9 @@ function applyBonding(
               materialId: s.materialId,
               stepId: step.id,
               side: 'front',
+              ...(s.originSubstrateId || originSubId
+                ? { originSubstrateId: s.originSubstrateId || originSubId }
+                : {}),
             });
           }
         }
@@ -8264,6 +8438,9 @@ function applyBonding(
               materialId: s.materialId,
               stepId: step.id,
               side: 'back',
+              ...(s.originSubstrateId || originSubId
+                ? { originSubstrateId: s.originSubstrateId || originSubId }
+                : {}),
             });
           }
         } else {
@@ -8276,6 +8453,9 @@ function applyBonding(
               materialId: s.materialId,
               stepId: step.id,
               side: 'back',
+              ...(s.originSubstrateId || originSubId
+                ? { originSubstrateId: s.originSubstrateId || originSubId }
+                : {}),
             });
           }
         }

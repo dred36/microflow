@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useMemo, useEffect } from 'react';
-import { ProcessFlow } from '../types/microfab';
+import { ProcessFlow, SimulationProjectContext } from '../types/microfab';
 import { ThicknessUnit } from '../lib/units';
 import {
   BatchExportOptions,
@@ -31,6 +31,7 @@ import {
 
 interface BatchExportModalProps {
   flow: ProcessFlow;
+  projectContext?: SimulationProjectContext;
   thicknessUnit?: ThicknessUnit;
   initialTheme?: 'paper' | 'dark';
   initialRenderMode?: 'hatch' | 'solid';
@@ -40,6 +41,7 @@ interface BatchExportModalProps {
 
 export const BatchExportModal: React.FC<BatchExportModalProps> = ({
   flow,
+  projectContext,
   thicknessUnit = 'nm',
   initialTheme = 'paper',
   initialRenderMode = 'hatch',
@@ -87,9 +89,10 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
         flow,
         includeSubstrate,
         bookmarkedOnly && hasBookmarkedSteps,
-        thicknessUnit
+        thicknessUnit,
+        projectContext
       ),
-    [flow, includeSubstrate, bookmarkedOnly, hasBookmarkedSteps, thicknessUnit]
+    [flow, includeSubstrate, bookmarkedOnly, hasBookmarkedSteps, thicknessUnit, projectContext]
   );
 
   const selectedItems = useMemo(

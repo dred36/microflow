@@ -77,6 +77,10 @@ import {
   MousePointerClick,
   SplitSquareVertical,
   Pin,
+  Play,
+  Pause,
+  SkipBack,
+  SkipForward,
 } from 'lucide-react';
 
 interface PinnedMeasurement {
@@ -234,6 +238,7 @@ interface CrossSectionCanvasProps {
   showFinalInset?: boolean;
   onToggleFinalInset?: () => void;
   onSelectFinalStep?: () => void;
+  onSelectStepIndex?: (index: number) => void;
   onPrevStep?: () => void;
   onNextStep?: () => void;
   canPrevStep?: boolean;
@@ -280,6 +285,10 @@ interface CrossSectionCanvasProps {
   };
   onChangeRenderMode?: (mode: 'hatch' | 'solid') => void;
   onChangeShowOutlines?: (show: boolean) => void;
+  isPlaying?: boolean;
+  playSpeed?: number;
+  onTogglePlay?: () => void;
+  onChangePlaySpeed?: (speed: number) => void;
 }
 
 export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
@@ -326,6 +335,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   showFinalInset = false,
   onToggleFinalInset,
   onSelectFinalStep,
+  onSelectStepIndex,
   onPrevStep,
   onNextStep,
   canPrevStep = false,
@@ -345,6 +355,10 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   displayPreferences,
   onChangeRenderMode,
   onChangeShowOutlines,
+  isPlaying = false,
+  playSpeed = 1,
+  onTogglePlay,
+  onChangePlaySpeed,
 }) => {
   const isLightCanvas = isLightHexColor(canvasBgColor);
   const canvasGridStroke = isLightCanvas ? '#475569' : '#94a3b8';
@@ -739,6 +753,99 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     }
     return list;
   }, [polygons, materials]);
+
+  const legendScrollRef = useRef<HTMLDivElement | null>(null);
+  const legendPopoverRef = useRef<HTMLDivElement | null>(null);
+  const [legendExpanded, setLegendExpanded] = useState<boolean>(false);
+  const [legendOverflow, setLegendOverflow] = useState<{
+    isOverflowing: boolean;
+    canScrollLeft: boolean;
+    canScrollRight: boolean;
+    hiddenCount: number;
+  }>({
+    isOverflowing: false,
+    canScrollLeft: false,
+    canScrollRight: false,
+    hiddenCount: 0,
+  });
+
+  const updateLegendOverflow = useCallback(() => {
+    const el = legendScrollRef.current;
+    if (!el) {
+      setLegendOverflow((prev) =>
+        prev.isOverflowing || prev.canScrollLeft || prev.canScrollRight || prev.hiddenCount !== 0
+          ? { isOverflowing: false, canScrollLeft: false, canScrollRight: false, hiddenCount: 0 }
+          : prev
+      );
+      return;
+    }
+    const isOverflowing = el.scrollWidth > el.clientWidth + 2;
+    const canScrollLeft = el.scrollLeft > 2;
+    const canScrollRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    let hiddenCount = 0;
+    if (isOverflowing) {
+      const cRect = el.getBoundingClientRect();
+      const items = el.querySelectorAll<HTMLElement>('[data-legend-item="true"]');
+      items.forEach((item) => {
+        const r = item.getBoundingClientRect();
+        if (r.right > cRect.right + 2 || r.left < cRect.left - 2) {
+          hiddenCount += 1;
+        }
+      });
+    }
+    setLegendOverflow((prev) =>
+      prev.isOverflowing === isOverflowing &&
+      prev.canScrollLeft === canScrollLeft &&
+      prev.canScrollRight === canScrollRight &&
+      prev.hiddenCount === hiddenCount
+        ? prev
+        : { isOverflowing, canScrollLeft, canScrollRight, hiddenCount }
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!showLegend || legendMaterials.length === 0) {
+      setLegendExpanded(false);
+    }
+    const raf = window.requestAnimationFrame(updateLegendOverflow);
+    const el = legendScrollRef.current;
+    let observer: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        updateLegendOverflow();
+      });
+      observer.observe(el);
+    }
+    window.addEventListener('resize', updateLegendOverflow);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      observer?.disconnect();
+      window.removeEventListener('resize', updateLegendOverflow);
+    };
+  }, [showLegend, legendMaterials, updateLegendOverflow]);
+
+  useEffect(() => {
+    if (!legendExpanded) return;
+    const handlePointerDownOutside = (e: MouseEvent) => {
+      if (
+        legendPopoverRef.current &&
+        !legendPopoverRef.current.contains(e.target as Node)
+      ) {
+        setLegendExpanded(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLegendExpanded(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDownOutside);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDownOutside);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [legendExpanded]);
 
   const stepById = useMemo(() => {
     const map = new Map<
@@ -3435,26 +3542,138 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     }, 120);
   };
 
-  const createExportSvgClone = (): SVGSVGElement | null => {
+  const createExportSvgClone = (): {
+    svg: SVGSVGElement;
+    width: number;
+    height: number;
+  } | null => {
     const svgEl = svgRef.current || containerRef.current?.querySelector('svg');
     if (!svgEl) return null;
     const clone = svgEl.cloneNode(true) as SVGSVGElement;
     clone.removeAttribute('style');
-    clone.setAttribute('viewBox', `0 0 ${svgWidth} ${svgHeight}`);
-    clone.setAttribute('width', String(svgWidth));
-    clone.setAttribute('height', String(svgHeight));
     restoreVectorPatternsInSvg(clone, materials);
     const scaleBarGroup = scaleBarSvgRef.current?.querySelector('g');
     if (scaleBarGroup) {
       clone.appendChild(scaleBarGroup.cloneNode(true));
     }
-    return clone;
+
+    let totalHeight = svgHeight;
+    if (showLegend && legendMaterials.length > 0) {
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      const padX = 16;
+      const prefixWidth = 76;
+      const rowHeight = 20;
+      const padTop = 10;
+      const padBottom = 8;
+
+      const placements: Array<{
+        mat: Material;
+        x: number;
+        row: number;
+      }> = [];
+      let curX = padX + prefixWidth;
+      let curRow = 0;
+
+      for (const mat of legendMaterials) {
+        const estTextW = Math.max(24, mat.name.length * 6.3);
+        const itemW = 13 + 6 + estTextW + 16;
+        const rowMinX = curRow === 0 ? padX + prefixWidth : padX;
+        if (curX > rowMinX && curX + itemW > svgWidth - padX) {
+          curRow += 1;
+          curX = padX;
+        }
+        placements.push({ mat, x: curX, row: curRow });
+        curX += itemW;
+      }
+
+      const legendHeight = padTop + (curRow + 1) * rowHeight + padBottom;
+      const legendGroup = document.createElementNS(SVG_NS, 'g');
+      legendGroup.setAttribute('id', 'exported-materials-legend');
+
+      const legendBg = isLightCanvas ? '#f1f5f9' : '#0f172a';
+      const legendBorder = isLightCanvas ? '#cbd5e1' : '#1e293b';
+      const headingColor = isLightCanvas ? '#475569' : '#94a3b8';
+      const labelColor = isLightCanvas ? '#0f172a' : '#e2e8f0';
+
+      const footerBg = document.createElementNS(SVG_NS, 'rect');
+      footerBg.setAttribute('x', '0');
+      footerBg.setAttribute('y', String(svgHeight));
+      footerBg.setAttribute('width', String(svgWidth));
+      footerBg.setAttribute('height', String(legendHeight));
+      footerBg.setAttribute('fill', legendBg);
+      legendGroup.appendChild(footerBg);
+
+      const divider = document.createElementNS(SVG_NS, 'line');
+      divider.setAttribute('x1', '0');
+      divider.setAttribute('y1', String(svgHeight));
+      divider.setAttribute('x2', String(svgWidth));
+      divider.setAttribute('y2', String(svgHeight));
+      divider.setAttribute('stroke', legendBorder);
+      divider.setAttribute('stroke-width', '1');
+      legendGroup.appendChild(divider);
+
+      const heading = document.createElementNS(SVG_NS, 'text');
+      heading.setAttribute('x', String(padX));
+      heading.setAttribute('y', String(svgHeight + padTop + 13));
+      heading.setAttribute('fill', headingColor);
+      heading.setAttribute('font-size', '10');
+      heading.setAttribute('font-weight', '700');
+      heading.setAttribute('letter-spacing', '0.05em');
+      heading.setAttribute('font-family', 'Plus Jakarta Sans, system-ui, sans-serif');
+      heading.textContent = 'MATERIALS:';
+      legendGroup.appendChild(heading);
+
+      for (const { mat, x, row } of placements) {
+        const swatchY = svgHeight + padTop + row * rowHeight + 3;
+        const patternId = `mat-fill-${mat.id}`;
+        const hasPattern =
+          renderMode === 'hatch' &&
+          Boolean(
+            clone.querySelector(
+              `[id="${typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(patternId) : patternId}"]`
+            )
+          );
+
+        const swatch = document.createElementNS(SVG_NS, 'rect');
+        swatch.setAttribute('x', x.toFixed(1));
+        swatch.setAttribute('y', String(swatchY));
+        swatch.setAttribute('width', '13');
+        swatch.setAttribute('height', '13');
+        swatch.setAttribute('rx', '2.5');
+        swatch.setAttribute('fill', hasPattern ? `url(#${patternId})` : mat.color);
+        swatch.setAttribute(
+          'stroke',
+          mat.strokeColor || (isLightCanvas ? '#475569' : '#64748b')
+        );
+        swatch.setAttribute('stroke-width', '1');
+        legendGroup.appendChild(swatch);
+
+        const text = document.createElementNS(SVG_NS, 'text');
+        text.setAttribute('x', (x + 19).toFixed(1));
+        text.setAttribute('y', String(swatchY + 10.5));
+        text.setAttribute('fill', labelColor);
+        text.setAttribute('font-size', '11');
+        text.setAttribute('font-weight', '500');
+        text.setAttribute('font-family', 'Plus Jakarta Sans, system-ui, sans-serif');
+        text.textContent = mat.name;
+        legendGroup.appendChild(text);
+      }
+
+      clone.appendChild(legendGroup);
+      totalHeight = svgHeight + legendHeight;
+    }
+
+    clone.setAttribute('viewBox', `0 0 ${svgWidth} ${totalHeight}`);
+    clone.setAttribute('width', String(svgWidth));
+    clone.setAttribute('height', String(totalHeight));
+    return { svg: clone, width: svgWidth, height: totalHeight };
   };
 
   // Download high-res SVG of active canvas
   const handleExportSingleSvg = () => {
-    const clone = createExportSvgClone();
-    if (!clone) return;
+    const exported = createExportSvgClone();
+    if (!exported) return;
+    const { svg: clone } = exported;
     const bgRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
     bgRect.setAttribute('width', '100%');
     bgRect.setAttribute('height', '100%');
@@ -3473,9 +3692,14 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
 
   // Copy active cross-section canvas image (PNG with SVG fallback) to clipboard
   const handleCopyCanvasToClipboard = () => {
-    const clone = createExportSvgClone();
-    if (!clone) return;
-    copySvgElementToClipboard(clone, svgWidth, svgHeight, canvasBgColor)
+    const exported = createExportSvgClone();
+    if (!exported) return;
+    copySvgElementToClipboard(
+      exported.svg,
+      exported.width,
+      exported.height,
+      canvasBgColor
+    )
       .then((kind) => {
         setCanvasCopied(kind);
         if (canvasCopyTimerRef.current !== null) {
@@ -3503,52 +3727,17 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     >
       {/* Top CAD Control Bar - Fixed single-row height across all steps so Lock Y scale never shifts */}
       <div className="relative z-30 flex items-center gap-1.5 px-2 h-8 shrink-0 bg-slate-900 border-b border-slate-800 text-xs min-w-0">
-        {/* Pinned Top-Left: Status & Fixed-Width Step Stepper (never shifts position) */}
-        <div
-          className={`${
-            isCssFullscreen ? 'flex' : 'hidden lg:flex'
-          } items-center gap-1.5 h-6 shrink-0`}
-        >
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0 animate-pulse" />
-          {stepNumber !== undefined && (
-            <div className="flex items-center h-6 bg-slate-800 rounded border border-slate-700/80 shrink-0 overflow-hidden">
-              {onPrevStep && (
-                <button
-                  type="button"
-                  onClick={onPrevStep}
-                  disabled={!canPrevStep}
-                  className="px-0.5 h-full text-slate-300 hover:text-slate-50 hover:bg-slate-700 disabled:opacity-30 disabled:pointer-events-none transition-colors"
-                  title="Previous Step"
-                  aria-label="Previous Step"
-                >
-                  <ChevronLeft className="w-3 h-3" />
-                </button>
-              )}
-              <span className="text-slate-300 font-mono text-[10px] w-11 px-1 text-center tabular-nums whitespace-nowrap">
-                {stepNumber === 0 ? 'Sub' : `${stepNumber}/${totalSteps}`}
-              </span>
-              {onNextStep && (
-                <button
-                  type="button"
-                  onClick={onNextStep}
-                  disabled={!canNextStep}
-                  className="px-0.5 h-full text-slate-300 hover:text-slate-50 hover:bg-slate-700 disabled:opacity-30 disabled:pointer-events-none transition-colors"
-                  title="Next Step"
-                  aria-label="Next Step"
-                >
-                  <ChevronRight className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Step Title & Badges (truncates smoothly, single line) */}
+        {/* Pinned Top-Left: Active Step Context & Badges (display toggles stay in the top bar) */}
         <div
           className={`${
             isCssFullscreen ? 'flex' : 'hidden lg:flex'
           } items-center gap-1.5 min-w-[48px] flex-1 h-6 overflow-hidden`}
         >
+          {stepNumber !== undefined && (
+            <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700/80 text-slate-300 font-mono text-[10px] font-semibold tabular-nums whitespace-nowrap shrink-0">
+              {stepNumber === 0 ? 'Sub' : `#${stepNumber}/${totalSteps}`}
+            </span>
+          )}
           {activeStepTitle && (
             <span
               className={`font-medium truncate text-[11px] ${
@@ -8064,82 +8253,442 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       )}
       </div>
 
-      {/* Bottom Material Legend Bar - Fixed single-row height so wrapping never resizes canvas across steps */}
-      {showLegend && (
-        <div className="shrink-0 h-8 border-t border-slate-800 bg-slate-900/90 px-3 flex items-center justify-between gap-2 text-[11px]">
-          <div
-            onWheel={(e) => {
-              if (
-                Math.abs(e.deltaY) > Math.abs(e.deltaX) &&
-                e.currentTarget.scrollWidth > e.currentTarget.clientWidth
-              ) {
-                e.currentTarget.scrollLeft += e.deltaY;
-              }
-            }}
-            className="flex flex-nowrap items-center gap-x-3 min-w-0 flex-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          >
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1 shrink-0">
-              <Layers className="w-3 h-3 text-sky-400" />
-              <span>Materials:</span>
-            </span>
-            {legendMaterials.length === 0 ? (
-              <span className="text-slate-500 italic shrink-0">No layers visible</span>
-            ) : (
-              legendMaterials.map((mat) => (
-                <div
-                  key={mat.id}
-                  className="inline-flex items-center gap-1.5 text-slate-200 shrink-0"
-                  title={`${mat.name}${mat.formula ? ` (${mat.formula})` : ''} · ${mat.category}`}
-                >
-                  <svg
-                    width="13"
-                    height="13"
-                    viewBox="0 0 12 12"
-                    className="rounded-[3px] shrink-0 border"
-                    style={{ borderColor: mat.strokeColor || '#475569' }}
-                  >
-                    <rect width="12" height="12" fill={mat.color} />
-                    {renderMode === 'hatch' && mat.pattern === 'diagonal-right' && (
-                      <line x1="0" y1="0" x2="12" y2="12" stroke="#000" strokeWidth="1.3" strokeOpacity="0.28" />
-                    )}
-                    {renderMode === 'hatch' && mat.pattern === 'diagonal-left' && (
-                      <line x1="12" y1="0" x2="0" y2="12" stroke="#000" strokeWidth="1.3" strokeOpacity="0.28" />
-                    )}
-                    {renderMode === 'hatch' && mat.pattern === 'crosshatch' && (
-                      <path d="M 0 0 L 12 12 M 12 0 L 0 12" stroke="#000" strokeWidth="1.1" strokeOpacity="0.28" />
-                    )}
-                    {renderMode === 'hatch' && mat.pattern === 'dots' && (
-                      <circle cx="6" cy="6" r="1.6" fill="#000" fillOpacity="0.32" />
-                    )}
-                    {renderMode === 'hatch' && mat.pattern === 'horizontal' && (
-                      <line x1="0" y1="6" x2="12" y2="6" stroke="#000" strokeWidth="1.2" strokeOpacity="0.28" />
-                    )}
-                    {renderMode === 'hatch' && mat.pattern === 'vertical' && (
-                      <line x1="6" y1="0" x2="6" y2="12" stroke="#000" strokeWidth="1.2" strokeOpacity="0.28" />
-                    )}
-                    {renderMode === 'hatch' && mat.pattern === 'stipple' && (
-                      <>
-                        <circle cx="3" cy="3" r="1.1" fill="#000" fillOpacity="0.32" />
-                        <circle cx="9" cy="9" r="1.1" fill="#000" fillOpacity="0.32" />
-                      </>
-                    )}
-                  </svg>
-                  <span className="font-medium text-slate-200 whitespace-nowrap">
-                    {mat.name}
-                  </span>
-                </div>
-              ))
+      {/* Bottom Step Scrub & Playback Bar (below cross-section viewport) */}
+      {stepNumber !== undefined && (
+        <div
+          className={`${
+            isCssFullscreen ? 'flex' : 'hidden lg:flex'
+          } items-center gap-2 px-2.5 h-9 shrink-0 bg-slate-900/95 border-t border-slate-800 select-none`}
+        >
+          {/* Transport Buttons: First, Prev, Play/Pause, Next, Last */}
+          <div className="flex items-center gap-1 shrink-0">
+            {onSelectStepIndex && (
+              <button
+                type="button"
+                onClick={() => onSelectStepIndex(-1)}
+                disabled={stepNumber <= 0}
+                className="p-1 rounded bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-slate-50 hover:bg-slate-700 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                title="Jump to Starting Substrate (Step 0)"
+                aria-label="Jump to Starting Substrate"
+              >
+                <SkipBack className="w-3 h-3" />
+              </button>
+            )}
+
+            {onPrevStep && (
+              <button
+                type="button"
+                onClick={onPrevStep}
+                disabled={!canPrevStep}
+                className="p-1 rounded bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-slate-50 hover:bg-slate-700 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                title="Previous Step"
+                aria-label="Previous Step"
+              >
+                <ChevronLeft className="w-3 h-3" />
+              </button>
+            )}
+
+            {onTogglePlay && (
+              <button
+                type="button"
+                onClick={onTogglePlay}
+                disabled={!totalSteps}
+                className={`flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-semibold transition-colors disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap ${
+                  isPlaying
+                    ? 'bg-amber-500/20 border-amber-500/45 text-amber-300 hover:bg-amber-500/30'
+                    : 'bg-sky-600 hover:bg-sky-500 border-sky-500/70 text-white shadow-sm'
+                }`}
+                title={
+                  !totalSteps
+                    ? 'Add at least one process step to play'
+                    : isPlaying
+                    ? 'Pause Process Playback'
+                    : 'Play Process Sequence'
+                }
+                aria-label={isPlaying ? 'Pause Process Playback' : 'Play Process Sequence'}
+              >
+                {isPlaying ? (
+                  <Pause className="w-3 h-3 fill-current shrink-0" />
+                ) : (
+                  <Play className="w-3 h-3 fill-current shrink-0" />
+                )}
+                <span>{isPlaying ? 'Pause' : 'Play'}</span>
+              </button>
+            )}
+
+            {onNextStep && (
+              <button
+                type="button"
+                onClick={onNextStep}
+                disabled={!canNextStep}
+                className="p-1 rounded bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-slate-50 hover:bg-slate-700 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                title="Next Step"
+                aria-label="Next Step"
+              >
+                <ChevronRight className="w-3 h-3" />
+              </button>
+            )}
+
+            {onSelectStepIndex && (
+              <button
+                type="button"
+                onClick={() => {
+                  if ((totalSteps ?? 0) > 0) {
+                    onSelectStepIndex((totalSteps ?? 1) - 1);
+                  }
+                }}
+                disabled={!totalSteps || stepNumber >= totalSteps}
+                className="p-1 rounded bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-slate-50 hover:bg-slate-700 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                title={`Jump to Last Step (Step ${totalSteps ?? 0})`}
+                aria-label="Jump to Last Step"
+              >
+                <SkipForward className="w-3 h-3" />
+              </button>
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowLegend(false)}
-            className="p-1 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors shrink-0"
-            title="Hide Material Legend"
-          >
-            <EyeOff className="w-3.5 h-3.5" />
-          </button>
+          {/* Interactive Step Scrub Slider */}
+          {(() => {
+            const total = totalSteps ?? steps?.length ?? 0;
+            const currentIdx = stepNumber - 1; // -1 = Sub, 0..total-1 = Steps
+            const pct =
+              total > 0
+                ? Math.max(0, Math.min(100, ((currentIdx + 1) / total) * 100))
+                : 0;
+            return (
+              <div className="flex items-center gap-2 flex-1 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => onSelectStepIndex?.(-1)}
+                  disabled={!onSelectStepIndex}
+                  className={`text-[10px] font-mono px-1 py-0.5 rounded transition-colors shrink-0 ${
+                    currentIdx === -1
+                      ? 'text-emerald-300 font-semibold'
+                      : 'text-slate-400 hover:text-emerald-300'
+                  }`}
+                  title="Jump to Starting Substrate"
+                >
+                  Sub
+                </button>
+
+                <div className="relative flex-1 min-w-[80px] h-5 flex items-center">
+                  {/* Track */}
+                  <div className="w-full h-1.5 rounded-full bg-slate-800 border border-slate-700/70 overflow-hidden pointer-events-none">
+                    <div
+                      className="h-full bg-sky-500/85 transition-[width] duration-75"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+
+                  {/* Milestone Bookmark Markers on Scrub Track */}
+                  {total > 0 &&
+                    steps?.map((s, idx) => {
+                      if (!s.bookmarked) return null;
+                      const markerPct = ((idx + 1) / total) * 100;
+                      return (
+                        <span
+                          key={s.id}
+                          className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-amber-400/90 pointer-events-none"
+                          style={{ left: `${markerPct}%` }}
+                        />
+                      );
+                    })}
+
+                  {/* Scrub Handle */}
+                  <div
+                    className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full border-2 border-slate-950 shadow pointer-events-none transition-[left] duration-75 ${
+                      currentIdx === -1 ? 'bg-emerald-400' : 'bg-sky-400'
+                    }`}
+                    style={{ left: `${pct}%` }}
+                  />
+
+                  {/* Accessible Range Input Overlay */}
+                  <input
+                    type="range"
+                    min={-1}
+                    max={Math.max(-1, total - 1)}
+                    step={1}
+                    value={currentIdx}
+                    disabled={!onSelectStepIndex || total === 0}
+                    onChange={(e) => {
+                      onSelectStepIndex?.(parseInt(e.target.value, 10));
+                    }}
+                    aria-label="Scrub Process Timeline"
+                    title={
+                      currentIdx === -1
+                        ? `Substrate (0/${total})`
+                        : `Step ${currentIdx + 1}/${total}${activeStepTitle ? `: ${activeStepTitle}` : ''}`
+                    }
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-default"
+                  />
+                </div>
+
+                <span className="text-[10.5px] font-mono text-slate-300 tabular-nums shrink-0 min-w-[46px] text-right">
+                  {currentIdx === -1 ? `0/${total}` : `${stepNumber}/${total}`}
+                </span>
+              </div>
+            );
+          })()}
+
+          {/* Playback Speed Selector */}
+          {onChangePlaySpeed && (
+            <div
+              className="flex items-center h-6 px-1.5 rounded border border-slate-700/80 bg-slate-800 shrink-0"
+              title="Playback Speed"
+            >
+              <select
+                value={playSpeed}
+                onChange={(e) => onChangePlaySpeed(parseFloat(e.target.value))}
+                aria-label="Playback Speed"
+                className="bg-transparent text-sky-400 font-mono font-semibold text-[10px] focus:outline-none cursor-pointer tabular-nums"
+              >
+                <option value="0.5" className="bg-slate-900 text-slate-200">0.5×</option>
+                <option value="1" className="bg-slate-900 text-slate-200">1×</option>
+                <option value="1.5" className="bg-slate-900 text-slate-200">1.5×</option>
+                <option value="2" className="bg-slate-900 text-slate-200">2×</option>
+                <option value="3" className="bg-slate-900 text-slate-200">3×</option>
+                <option value="5" className="bg-slate-900 text-slate-200">5×</option>
+              </select>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Bottom Material Legend Bar - Fixed single-row height + expandable All-Materials popover on overflow */}
+      {showLegend && (
+        <div ref={legendPopoverRef} className="relative shrink-0">
+          {/* Expandable Multi-Column Popover Overlay when legend items overflow */}
+          {legendExpanded && legendMaterials.length > 0 && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="absolute bottom-full right-2 mb-1.5 z-40 w-[min(92vw,540px)] rounded-xl border border-slate-700 bg-slate-900/95 backdrop-blur-md shadow-2xl overflow-hidden"
+            >
+              <div className="px-3 py-2 border-b border-slate-800 bg-slate-950/90 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Layers className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-100 truncate">
+                    Materials Legend
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] text-sky-300 tabular-nums shrink-0">
+                    {legendMaterials.length}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLegendExpanded(false)}
+                  className="p-1 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors shrink-0"
+                  title="Close Materials Legend (Esc)"
+                  aria-label="Close Materials Legend"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="max-h-60 overflow-y-auto p-2.5 grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                {legendMaterials.map((mat) => (
+                  <div
+                    key={`pop_${mat.id}`}
+                    className="flex items-center gap-2 px-2 py-1 rounded-md bg-slate-950/70 border border-slate-800/90 min-w-0"
+                    title={`${mat.name}${mat.formula ? ` (${mat.formula})` : ''} · ${mat.category}`}
+                  >
+                    <svg
+                      width="13"
+                      height="13"
+                      viewBox="0 0 12 12"
+                      className="rounded-[3px] shrink-0 border"
+                      style={{ borderColor: mat.strokeColor || '#475569' }}
+                    >
+                      <rect width="12" height="12" fill={mat.color} />
+                      {renderMode === 'hatch' && mat.pattern === 'diagonal-right' && (
+                        <line x1="0" y1="0" x2="12" y2="12" stroke="#000" strokeWidth="1.3" strokeOpacity="0.28" />
+                      )}
+                      {renderMode === 'hatch' && mat.pattern === 'diagonal-left' && (
+                        <line x1="12" y1="0" x2="0" y2="12" stroke="#000" strokeWidth="1.3" strokeOpacity="0.28" />
+                      )}
+                      {renderMode === 'hatch' && mat.pattern === 'crosshatch' && (
+                        <path d="M 0 0 L 12 12 M 12 0 L 0 12" stroke="#000" strokeWidth="1.1" strokeOpacity="0.28" />
+                      )}
+                      {renderMode === 'hatch' && mat.pattern === 'dots' && (
+                        <circle cx="6" cy="6" r="1.6" fill="#000" fillOpacity="0.32" />
+                      )}
+                      {renderMode === 'hatch' && mat.pattern === 'horizontal' && (
+                        <line x1="0" y1="6" x2="12" y2="6" stroke="#000" strokeWidth="1.2" strokeOpacity="0.28" />
+                      )}
+                      {renderMode === 'hatch' && mat.pattern === 'vertical' && (
+                        <line x1="6" y1="0" x2="6" y2="12" stroke="#000" strokeWidth="1.2" strokeOpacity="0.28" />
+                      )}
+                      {renderMode === 'hatch' && mat.pattern === 'stipple' && (
+                        <>
+                          <circle cx="3" cy="3" r="1.1" fill="#000" fillOpacity="0.32" />
+                          <circle cx="9" cy="9" r="1.1" fill="#000" fillOpacity="0.32" />
+                        </>
+                      )}
+                    </svg>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-medium text-slate-100 truncate">
+                        {mat.name}
+                      </div>
+                      {(mat.formula || mat.category) && (
+                        <div className="text-[9.5px] font-mono text-slate-500 truncate">
+                          {mat.formula || mat.category}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="h-8 border-t border-slate-800 bg-slate-900/90 px-3 flex items-center justify-between gap-2 text-[11px]">
+            <div className="relative flex items-center min-w-0 flex-1 gap-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1 shrink-0">
+                <Layers className="w-3 h-3 text-sky-400" />
+                <span>Materials:</span>
+              </span>
+
+              <div
+                ref={legendScrollRef}
+                onScroll={updateLegendOverflow}
+                onWheel={(e) => {
+                  if (
+                    Math.abs(e.deltaY) > Math.abs(e.deltaX) &&
+                    e.currentTarget.scrollWidth > e.currentTarget.clientWidth
+                  ) {
+                    e.currentTarget.scrollLeft += e.deltaY;
+                  }
+                }}
+                className="flex flex-nowrap items-center gap-x-3 min-w-0 flex-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              >
+                {legendMaterials.length === 0 ? (
+                  <span className="text-slate-500 italic shrink-0">No layers visible</span>
+                ) : (
+                  legendMaterials.map((mat) => (
+                    <div
+                      key={mat.id}
+                      data-legend-item="true"
+                      className="inline-flex items-center gap-1.5 text-slate-200 shrink-0"
+                      title={`${mat.name}${mat.formula ? ` (${mat.formula})` : ''} · ${mat.category}`}
+                    >
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 12 12"
+                        className="rounded-[3px] shrink-0 border"
+                        style={{ borderColor: mat.strokeColor || '#475569' }}
+                      >
+                        <rect width="12" height="12" fill={mat.color} />
+                        {renderMode === 'hatch' && mat.pattern === 'diagonal-right' && (
+                          <line x1="0" y1="0" x2="12" y2="12" stroke="#000" strokeWidth="1.3" strokeOpacity="0.28" />
+                        )}
+                        {renderMode === 'hatch' && mat.pattern === 'diagonal-left' && (
+                          <line x1="12" y1="0" x2="0" y2="12" stroke="#000" strokeWidth="1.3" strokeOpacity="0.28" />
+                        )}
+                        {renderMode === 'hatch' && mat.pattern === 'crosshatch' && (
+                          <path d="M 0 0 L 12 12 M 12 0 L 0 12" stroke="#000" strokeWidth="1.1" strokeOpacity="0.28" />
+                        )}
+                        {renderMode === 'hatch' && mat.pattern === 'dots' && (
+                          <circle cx="6" cy="6" r="1.6" fill="#000" fillOpacity="0.32" />
+                        )}
+                        {renderMode === 'hatch' && mat.pattern === 'horizontal' && (
+                          <line x1="0" y1="6" x2="12" y2="6" stroke="#000" strokeWidth="1.2" strokeOpacity="0.28" />
+                        )}
+                        {renderMode === 'hatch' && mat.pattern === 'vertical' && (
+                          <line x1="6" y1="0" x2="6" y2="12" stroke="#000" strokeWidth="1.2" strokeOpacity="0.28" />
+                        )}
+                        {renderMode === 'hatch' && mat.pattern === 'stipple' && (
+                          <>
+                            <circle cx="3" cy="3" r="1.1" fill="#000" fillOpacity="0.32" />
+                            <circle cx="9" cy="9" r="1.1" fill="#000" fillOpacity="0.32" />
+                          </>
+                        )}
+                      </svg>
+                      <span className="font-medium text-slate-200 whitespace-nowrap">
+                        {mat.name}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {legendOverflow.canScrollRight && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-0 top-0 bottom-0 w-6 bg-gradient-to-l from-slate-900 to-transparent"
+                />
+              )}
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              {legendOverflow.isOverflowing && (
+                <div className="inline-flex items-center rounded border border-slate-700/80 bg-slate-800 overflow-hidden">
+                  <button
+                    type="button"
+                    disabled={!legendOverflow.canScrollLeft}
+                    onClick={() =>
+                      legendScrollRef.current?.scrollBy({ left: -140, behavior: 'smooth' })
+                    }
+                    className="p-0.5 text-slate-300 hover:text-slate-50 hover:bg-slate-700 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                    title="Scroll materials left"
+                    aria-label="Scroll materials left"
+                  >
+                    <ChevronLeft className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!legendOverflow.canScrollRight}
+                    onClick={() =>
+                      legendScrollRef.current?.scrollBy({ left: 140, behavior: 'smooth' })
+                    }
+                    className="p-0.5 text-slate-300 hover:text-slate-50 hover:bg-slate-700 disabled:opacity-30 disabled:pointer-events-none border-l border-slate-700/80 transition-colors"
+                    title="Scroll materials right"
+                    aria-label="Scroll materials right"
+                  >
+                    <ChevronRight className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+
+              {(legendOverflow.isOverflowing || legendExpanded) && legendMaterials.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setLegendExpanded((v) => !v)}
+                  aria-expanded={legendExpanded}
+                  className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold whitespace-nowrap transition-colors tabular-nums ${
+                    legendExpanded
+                      ? 'bg-sky-600/25 border-sky-500/50 text-sky-200'
+                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-sky-300'
+                  }`}
+                  title={
+                    legendExpanded
+                      ? 'Collapse full Materials Legend'
+                      : `Show all ${legendMaterials.length} materials in a grid`
+                  }
+                >
+                  <span>
+                    {legendOverflow.hiddenCount > 0 && !legendExpanded
+                      ? `+${legendOverflow.hiddenCount} · All (${legendMaterials.length})`
+                      : `All (${legendMaterials.length})`}
+                  </span>
+                  {legendExpanded ? (
+                    <ChevronDown className="w-3 h-3" />
+                  ) : (
+                    <ChevronUp className="w-3 h-3" />
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowLegend(false)}
+                className="p-1 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors shrink-0"
+                title="Hide Material Legend"
+                aria-label="Hide Material Legend"
+              >
+                <EyeOff className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -11,6 +11,7 @@ import {
   CrossSectionMesh,
   RenderedPolygon,
   Material,
+  SimulationProjectContext,
 } from '../types/microfab';
 import {
   createStepVariant,
@@ -274,6 +275,7 @@ const CrossSectionPreviewCard: React.FC<CrossSectionPreviewCardProps> = ({
 
 interface VariantManagerModalProps {
   flow: ProcessFlow;
+  projectContext?: SimulationProjectContext;
   isOpen: boolean;
   thicknessUnit?: ThicknessUnit;
   renderMode?: 'hatch' | 'solid';
@@ -285,6 +287,7 @@ interface VariantManagerModalProps {
 
 export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
   flow,
+  projectContext,
   isOpen,
   thicknessUnit = 'nm',
   renderMode = 'hatch',
@@ -631,9 +634,9 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
         for (let i = 0; i <= idx; i++) {
           if (tempFlow.steps[i].enabled) enabledCountUpToStep++;
         }
-        mesh = simulateCrossSection(tempFlow, enabledCountUpToStep - 1);
+        mesh = simulateCrossSection(tempFlow, enabledCountUpToStep - 1, projectContext);
       } else {
-        mesh = simulateCrossSection(tempFlow);
+        mesh = simulateCrossSection(tempFlow, undefined, projectContext);
       }
       const polygons = buildRenderPolygons(mesh, flow.materials);
       return {
@@ -659,7 +662,7 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
       for (let i = 0; i < idx; i++) {
         if (flow.steps[i].enabled) enabledBeforeCount++;
       }
-      const beforeMesh = simulateCrossSection(flow, enabledBeforeCount - 1);
+      const beforeMesh = simulateCrossSection(flow, enabledBeforeCount - 1, projectContext);
       const beforePolygons = buildRenderPolygons(beforeMesh, flow.materials);
       beforeSnap = {
         mesh: beforeMesh,

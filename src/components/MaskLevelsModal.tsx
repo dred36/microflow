@@ -4,7 +4,16 @@
  */
 
 import React, { useState, useRef, useMemo, useEffect, useCallback } from 'react';
-import { ProcessFlow, ProcessStep, PhotomaskLevel, MaskWindow, VariableUnit } from '../types/microfab';
+import {
+  ProcessFlow,
+  ProcessStep,
+  PhotomaskLevel,
+  MaskWindow,
+  VariableUnit,
+  SimulationProjectContext,
+  ProjectSubstrate,
+} from '../types/microfab';
+import { getSubstrateRoleLabel } from '../lib/projectUtils';
 import {
   calculateMaskMetrics,
   updateMaskAndSyncSteps,
@@ -80,9 +89,14 @@ import {
 
 interface MaskLevelsModalProps {
   flow: ProcessFlow;
+  projectSubstrates?: ProjectSubstrate[];
+  activeSubstrateId?: string;
+  projectContext?: SimulationProjectContext;
   isOpen: boolean;
   onClose: () => void;
   onUpdateFlow: (updatedFlow: ProcessFlow) => void;
+  onUpdateSubstrateFlow?: (substrateId: string, updatedFlow: ProcessFlow) => void;
+  onSelectSubstrate?: (substrateId: string, stepIndex?: number) => void;
   onSelectStepIndex?: (index: number) => void;
   initialMaskId?: string;
   initialTab?: 'apertures' | 'stack' | 'gds';
@@ -104,7 +118,7 @@ interface MaskLevelsModalProps {
   lockSharedYScale?: boolean;
   renderMode?: 'hatch' | 'solid';
   showOutlines?: boolean;
-  onOpenImportMasks?: () => void;
+  onOpenImportMasks?: (targetSubstrateId?: string) => void;
   onOpenHelp?: () => void;
 }
 
@@ -233,9 +247,14 @@ interface TrackMarquee {
 
 export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
   flow,
+  projectSubstrates,
+  activeSubstrateId,
+  projectContext,
   isOpen,
   onClose,
   onUpdateFlow,
+  onUpdateSubstrateFlow,
+  onSelectSubstrate,
   onSelectStepIndex,
   initialMaskId,
   initialTab,
@@ -270,24 +289,173 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
       // ignore storage errors
     }
   };
-  const masks = useMemo(() => flow.masks || [], [flow.masks]);
-  const variables = useMemo(() => flow.variables || [], [flow.variables]);
-  const waferWidth = flow.substrateWidth || 10000;
 
-  // Selected mask in the panel
-  const [selectedMaskId, setSelectedMaskId] = useState<string>(() => {
-    if (initialMaskId && masks.some((m) => m.id === initialMaskId)) {
-      return initialMaskId;
+  const substratesList = useMemo<ProjectSubstrate[]>(() => {
+    if (projectSubstrates && projectSubstrates.length > 0) {
+      return projectSubstrates;
     }
-    return masks[0]?.id || '';
-  });
+    return [
+      {
+        id: activeSubstrateId || projectContext?.activeSubstrateId || '__active__',
+        name: flow.title || 'Wafer 1',
+        role: 'primary',
+        color: '#38bdf8',
+        flow,
+      },
+    ];
+  }, [projectSubstrates, activeSubstrateId, projectContext?.activeSubstrateId, flow]);
 
-  // Track if selectedMaskId is still valid when masks change
+  const effectiveActiveSubstrateId =
+    activeSubstrateId ||
+    projectContext?.activeSubstrateId ||
+    substratesList[0]?.id ||
+    '__active__';
+  const isMultiSubstrate = substratesList.length > 1;
+
+  const [waferScope, setWaferScope] = useState<'all' | 'active'>('all');
+
+  const resolveInitialSelection = useCallback(
+    (preferredMaskId?: string): { substrateId: string; maskId: string } => {
+      const activeEntry =
+        substratesList.find((s) => s.id === effectiveActiveSubstrateId) ||
+        substratesList[0];
+      if (preferredMaskId) {
+        const activeMasks =
+          activeEntry?.id === effectiveActiveSubstrateId
+            ? flow.masks || []
+            : activeEntry?.flow.masks || [];
+        if (activeEntry && activeMasks.some((m) => m.id === preferredMaskId)) {
+          return { substrateId: activeEntry.id, maskId: preferredMaskId };
+        }
+        for (const sub of substratesList) {
+          const subMasks =
+            sub.id === effectiveActiveSubstrateId ? flow.masks || [] : sub.flow.masks || [];
+          if (subMasks.some((m) => m.id === preferredMaskId)) {
+            return { substrateId: sub.id, maskId: preferredMaskId };
+          }
+        }
+      }
+      const activeMasks =
+        activeEntry?.id === effectiveActiveSubstrateId
+          ? flow.masks || []
+          : activeEntry?.flow.masks || [];
+      if (activeEntry && activeMasks.length > 0) {
+        return { substrateId: activeEntry.id, maskId: activeMasks[0].id };
+      }
+      for (const sub of substratesList) {
+        const subMasks =
+          sub.id === effectiveActiveSubstrateId ? flow.masks || [] : sub.flow.masks || [];
+        if (subMasks.length > 0) {
+          return { substrateId: sub.id, maskId: subMasks[0].id };
+        }
+      }
+      return {
+        substrateId: activeEntry?.id || effectiveActiveSubstrateId,
+        maskId: '',
+      };
+    },
+    [substratesList, effectiveActiveSubstrateId, flow.masks]
+  );
+
+  const latestActiveSubIdRef = useRef(effectiveActiveSubstrateId);
+  latestActiveSubIdRef.current = effectiveActiveSubstrateId;
+  const latestOnSelectSubstrateRef = useRef(onSelectSubstrate);
+  latestOnSelectSubstrateRef.current = onSelectSubstrate;
+
+  const activateWaferForMask = useCallback((substrateId: string) => {
+    if (
+      substrateId &&
+      substrateId !== latestActiveSubIdRef.current &&
+      latestOnSelectSubstrateRef.current
+    ) {
+      latestOnSelectSubstrateRef.current(substrateId);
+    }
+  }, []);
+
+  // Selected (substrate, mask) pair in the panel
+  const [selectedSubstrateId, setSelectedSubstrateId] = useState<string>(
+    () => resolveInitialSelection(initialMaskId).substrateId
+  );
+  const [selectedMaskId, setSelectedMaskId] = useState<string>(
+    () => resolveInitialSelection(initialMaskId).maskId
+  );
+
+  const selectMaskAndActivateWafer = useCallback(
+    (substrateId: string, maskId: string) => {
+      setSelectedSubstrateId(substrateId);
+      setSelectedMaskId(maskId);
+      activateWaferForMask(substrateId);
+    },
+    [activateWaferForMask]
+  );
+
+  // Sync focus when opening with an initialMaskId (and ensure owning wafer is active)
+  const prevOpenRef = useRef<boolean>(false);
   useEffect(() => {
-    if (masks.length > 0 && (!selectedMaskId || !masks.some((m) => m.id === selectedMaskId))) {
-      setSelectedMaskId(masks[0].id);
+    if (isOpen && !prevOpenRef.current) {
+      const initSel = resolveInitialSelection(initialMaskId);
+      selectMaskAndActivateWafer(initSel.substrateId, initSel.maskId);
     }
-  }, [masks, selectedMaskId]);
+    prevOpenRef.current = isOpen;
+  }, [isOpen, initialMaskId, resolveInitialSelection, selectMaskAndActivateWafer]);
+
+  const ownerSub = useMemo(() => {
+    return (
+      substratesList.find((s) => s.id === selectedSubstrateId) ||
+      substratesList.find((s) => s.id === effectiveActiveSubstrateId) ||
+      substratesList[0]
+    );
+  }, [substratesList, selectedSubstrateId, effectiveActiveSubstrateId]);
+
+  const isOwnerActive = ownerSub.id === effectiveActiveSubstrateId;
+  const ownerFlow = isOwnerActive ? flow : ownerSub.flow;
+  const ownerProjectContext = useMemo<SimulationProjectContext | undefined>(() => {
+    if (!projectContext) return undefined;
+    return {
+      ...projectContext,
+      activeSubstrateId: ownerSub.id,
+    };
+  }, [projectContext, ownerSub.id]);
+
+  const masks = useMemo(() => ownerFlow.masks || [], [ownerFlow.masks]);
+  const variables = useMemo(
+    () => ownerFlow.variables || flow.variables || [],
+    [ownerFlow.variables, flow.variables]
+  );
+  const waferWidth = ownerFlow.substrateWidth || 10000;
+
+  const totalProjectMaskCount = useMemo(() => {
+    return substratesList.reduce((sum, s) => {
+      const sMasks =
+        s.id === effectiveActiveSubstrateId ? flow.masks || [] : s.flow.masks || [];
+      return sum + sMasks.length;
+    }, 0);
+  }, [substratesList, effectiveActiveSubstrateId, flow.masks]);
+
+  const activeSubstrateMaskCount = useMemo(() => (flow.masks || []).length, [flow.masks]);
+
+  // Keep (selectedSubstrateId, selectedMaskId) valid when masks/substrates change
+  useEffect(() => {
+    if (!isOpen) return;
+    if (masks.length > 0 && selectedMaskId && masks.some((m) => m.id === selectedMaskId)) {
+      return;
+    }
+    if (masks.length > 0) {
+      setSelectedMaskId(masks[0].id);
+      return;
+    }
+    for (const sub of substratesList) {
+      const subMasks =
+        sub.id === effectiveActiveSubstrateId ? flow.masks || [] : sub.flow.masks || [];
+      if (subMasks.length > 0) {
+        selectMaskAndActivateWafer(sub.id, subMasks[0].id);
+        return;
+      }
+    }
+    if (selectedMaskId !== '') {
+      setSelectedMaskId('');
+    }
+  }, [isOpen, masks, selectedMaskId, substratesList, effectiveActiveSubstrateId, flow.masks, selectMaskAndActivateWafer]);
 
   const selectedMask = useMemo(() => {
     return masks.find((m) => m.id === selectedMaskId) || masks[0] || null;
@@ -331,20 +499,20 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     (rawStepIdx: number): number => {
       if (rawStepIdx < 0) return -1;
       let enabledCount = 0;
-      for (let i = 0; i <= rawStepIdx && i < flow.steps.length; i++) {
-        if (flow.steps[i].enabled !== false) enabledCount++;
+      for (let i = 0; i <= rawStepIdx && i < ownerFlow.steps.length; i++) {
+        if (ownerFlow.steps[i].enabled !== false) enabledCount++;
       }
       return enabledCount - 1;
     },
-    [flow.steps]
+    [ownerFlow.steps]
   );
 
   const finalEnabledStepIndex = useMemo(() => {
-    for (let i = flow.steps.length - 1; i >= 0; i--) {
-      if (flow.steps[i].enabled !== false) return i;
+    for (let i = ownerFlow.steps.length - 1; i >= 0; i--) {
+      if (ownerFlow.steps[i].enabled !== false) return i;
     }
     return -1;
-  }, [flow.steps]);
+  }, [ownerFlow.steps]);
 
   const handleEditorNotify = (message: string, type: 'success' | 'warn') => {
     setFeedbackNotice({ message, type });
@@ -369,6 +537,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
   const [arraySourceWinId, setArraySourceWinId] = useState<string | null>(null);
 
   interface TrackHistorySnapshot {
+    substrateId: string;
     masks: ProcessFlow['masks'];
     steps: ProcessFlow['steps'];
     variables: ProcessFlow['variables'];
@@ -388,8 +557,21 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
   const lastSimSyncTsRef = useRef<number>(0);
   const dragSyncRafRef = useRef<number | null>(null);
   const dragSyncTimeoutRef = useRef<number | null>(null);
-  const latestFlowRef = useRef(flow);
-  latestFlowRef.current = flow;
+
+  const flowsBySubIdMap = useMemo(() => {
+    const map: Record<string, ProcessFlow> = {};
+    for (const s of substratesList) {
+      map[s.id] = s.id === effectiveActiveSubstrateId ? flow : s.flow;
+    }
+    return map;
+  }, [substratesList, effectiveActiveSubstrateId, flow]);
+  const latestFlowsBySubIdRef = useRef<Record<string, ProcessFlow>>(flowsBySubIdMap);
+  latestFlowsBySubIdRef.current = flowsBySubIdMap;
+
+  const latestFlowRef = useRef(ownerFlow);
+  latestFlowRef.current = ownerFlow;
+  const latestOwnerSubIdRef = useRef(ownerSub.id);
+  latestOwnerSubIdRef.current = ownerSub.id;
   const latestSelectedMaskIdRef = useRef(selectedMaskId);
   latestSelectedMaskIdRef.current = selectedMaskId;
   const selectedWindowIdsRef = useRef(selectedWindowIds);
@@ -399,6 +581,17 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
   const dragStateRef = useRef(dragState);
   dragStateRef.current = dragState;
   const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
+
+  const updateFlowForSubstrate = useCallback(
+    (targetSubId: string, nextFlow: ProcessFlow) => {
+      if (onUpdateSubstrateFlow) {
+        onUpdateSubstrateFlow(targetSubId, nextFlow);
+      } else if (targetSubId === effectiveActiveSubstrateId) {
+        onUpdateFlow(nextFlow);
+      }
+    },
+    [onUpdateSubstrateFlow, effectiveActiveSubstrateId, onUpdateFlow]
+  );
 
   const cancelPendingDragSync = useCallback(() => {
     if (dragSyncRafRef.current !== null) {
@@ -433,7 +626,8 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
   }, []);
 
   const makeTrackSnapshot = useCallback(
-    (targetFlow: ProcessFlow, selId: string): TrackHistorySnapshot => ({
+    (substrateId: string, targetFlow: ProcessFlow, selId: string): TrackHistorySnapshot => ({
+      substrateId,
       masks: targetFlow.masks,
       steps: targetFlow.steps,
       variables: targetFlow.variables,
@@ -444,14 +638,29 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
   );
 
   const trackSnapshotsEqual = (a: TrackHistorySnapshot, b: TrackHistorySnapshot): boolean =>
+    a.substrateId === b.substrateId &&
     JSON.stringify({ m: a.masks, s: a.steps, v: a.variables, a: a.alignmentMarks }) ===
-    JSON.stringify({ m: b.masks, s: b.steps, v: b.variables, a: b.alignmentMarks });
+      JSON.stringify({ m: b.masks, s: b.steps, v: b.variables, a: b.alignmentMarks });
 
   const commitTrackFlow = useCallback(
-    (nextFlow: ProcessFlow, options?: { skipHistory?: boolean; nextSelectedMaskId?: string }) => {
+    (
+      nextFlow: ProcessFlow,
+      options?: {
+        skipHistory?: boolean;
+        nextSelectedMaskId?: string;
+        targetSubstrateId?: string;
+      }
+    ) => {
+      const targetSubId = options?.targetSubstrateId ?? latestOwnerSubIdRef.current;
+      const baseFlow = latestFlowsBySubIdRef.current[targetSubId] || latestFlowRef.current;
       if (!options?.skipHistory) {
-        const prevSnap = makeTrackSnapshot(latestFlowRef.current, latestSelectedMaskIdRef.current);
+        const prevSnap = makeTrackSnapshot(
+          targetSubId,
+          baseFlow,
+          latestSelectedMaskIdRef.current
+        );
         const nextSnap = makeTrackSnapshot(
+          targetSubId,
           nextFlow,
           options?.nextSelectedMaskId ?? latestSelectedMaskIdRef.current
         );
@@ -464,9 +673,9 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
           syncHistoryState();
         }
       }
-      onUpdateFlow(nextFlow);
+      updateFlowForSubstrate(targetSubId, nextFlow);
     },
-    [makeTrackSnapshot, onUpdateFlow, syncHistoryState]
+    [makeTrackSnapshot, updateFlowForSubstrate, syncHistoryState]
   );
 
   const scheduleWindowsSync = useCallback(() => {
@@ -477,17 +686,19 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
       dragSyncRafRef.current = null;
       dragSyncTimeoutRef.current = null;
       const nextWins = pendingDragWindowsRef.current;
-      const activeMask = (latestFlowRef.current.masks || []).find(
+      const targetSubId = latestOwnerSubIdRef.current;
+      const baseFlow = latestFlowsBySubIdRef.current[targetSubId] || latestFlowRef.current;
+      const activeMask = (baseFlow.masks || []).find(
         (m) => m.id === latestSelectedMaskIdRef.current
       );
       if (!nextWins || !activeMask) return;
       pendingDragWindowsRef.current = null;
       lastSimSyncTsRef.current = performance.now();
-      const newFlow = updateMaskAndSyncSteps(latestFlowRef.current, {
+      const newFlow = updateMaskAndSyncSteps(baseFlow, {
         ...activeMask,
         windows: nextWins,
       });
-      commitTrackFlow(newFlow, { skipHistory: true });
+      commitTrackFlow(newFlow, { skipHistory: true, targetSubstrateId: targetSubId });
     };
     const DRAG_SIM_INTERVAL_MS = 45;
     const elapsed = performance.now() - lastSimSyncTsRef.current;
@@ -514,24 +725,25 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     pendingDragWindowsRef.current = null;
     liveWindowsRef.current = null;
 
-    const activeMask = (latestFlowRef.current.masks || []).find(
-      (m) => m.id === latestSelectedMaskIdRef.current
-    );
+    const targetSubId = startSnap?.substrateId || latestOwnerSubIdRef.current;
+    const baseFlow = latestFlowsBySubIdRef.current[targetSubId] || latestFlowRef.current;
+    const targetMaskId = startSnap?.selectedMaskId || latestSelectedMaskIdRef.current;
+    const activeMask = (baseFlow.masks || []).find((m) => m.id === targetMaskId);
     const finalWins = pendingWins ?? liveWins;
-    let finalFlow = latestFlowRef.current;
+    let finalFlow = baseFlow;
 
     if (finalWins && activeMask) {
-      finalFlow = updateMaskAndSyncSteps(latestFlowRef.current, {
+      finalFlow = updateMaskAndSyncSteps(baseFlow, {
         ...activeMask,
         windows: finalWins,
       });
       if (pendingWins) {
-        commitTrackFlow(finalFlow, { skipHistory: true });
+        commitTrackFlow(finalFlow, { skipHistory: true, targetSubstrateId: targetSubId });
       }
     }
 
     if (startSnap) {
-      const currSnap = makeTrackSnapshot(finalFlow, latestSelectedMaskIdRef.current);
+      const currSnap = makeTrackSnapshot(targetSubId, finalFlow, targetMaskId);
       if (!trackSnapshotsEqual(startSnap, currSnap)) {
         undoStackRef.current = [
           ...undoStackRef.current.slice(-(MAX_HISTORY - 1)),
@@ -550,9 +762,17 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     if (undoStackRef.current.length === 0) return;
     const prevSnap = undoStackRef.current[undoStackRef.current.length - 1];
     undoStackRef.current = undoStackRef.current.slice(0, -1);
+    const snapTargetFlow =
+      latestFlowsBySubIdRef.current[prevSnap.substrateId] || latestFlowRef.current;
     redoStackRef.current = [
       ...redoStackRef.current.slice(-(MAX_HISTORY - 1)),
-      makeTrackSnapshot(latestFlowRef.current, latestSelectedMaskIdRef.current),
+      makeTrackSnapshot(
+        prevSnap.substrateId,
+        snapTargetFlow,
+        latestOwnerSubIdRef.current === prevSnap.substrateId
+          ? latestSelectedMaskIdRef.current
+          : prevSnap.selectedMaskId
+      ),
     ];
     cancelPendingDragSync();
     clearKeyNudgeTimer();
@@ -564,29 +784,39 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     setDragState(null);
     setTrackMarquee(null);
     syncHistoryState();
-    onUpdateFlow({
-      ...latestFlowRef.current,
+    updateFlowForSubstrate(prevSnap.substrateId, {
+      ...snapTargetFlow,
       masks: prevSnap.masks,
       steps: prevSnap.steps,
       variables: prevSnap.variables,
       alignmentMarks: prevSnap.alignmentMarks,
     });
+    setSelectedSubstrateId(prevSnap.substrateId);
     if (
       prevSnap.selectedMaskId &&
       (prevSnap.masks || []).some((m) => m.id === prevSnap.selectedMaskId)
     ) {
       setSelectedMaskId(prevSnap.selectedMaskId);
     }
-  }, [cancelPendingDragSync, clearKeyNudgeTimer, flushKeyboardNudge, makeTrackSnapshot, onUpdateFlow, syncHistoryState]);
+    activateWaferForMask(prevSnap.substrateId);
+  }, [cancelPendingDragSync, clearKeyNudgeTimer, flushKeyboardNudge, makeTrackSnapshot, updateFlowForSubstrate, syncHistoryState, activateWaferForMask]);
 
   const handleRedoTrack = useCallback(() => {
     flushKeyboardNudge();
     if (redoStackRef.current.length === 0) return;
     const nextSnap = redoStackRef.current[redoStackRef.current.length - 1];
     redoStackRef.current = redoStackRef.current.slice(0, -1);
+    const snapTargetFlow =
+      latestFlowsBySubIdRef.current[nextSnap.substrateId] || latestFlowRef.current;
     undoStackRef.current = [
       ...undoStackRef.current.slice(-(MAX_HISTORY - 1)),
-      makeTrackSnapshot(latestFlowRef.current, latestSelectedMaskIdRef.current),
+      makeTrackSnapshot(
+        nextSnap.substrateId,
+        snapTargetFlow,
+        latestOwnerSubIdRef.current === nextSnap.substrateId
+          ? latestSelectedMaskIdRef.current
+          : nextSnap.selectedMaskId
+      ),
     ];
     cancelPendingDragSync();
     clearKeyNudgeTimer();
@@ -598,20 +828,22 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     setDragState(null);
     setTrackMarquee(null);
     syncHistoryState();
-    onUpdateFlow({
-      ...latestFlowRef.current,
+    updateFlowForSubstrate(nextSnap.substrateId, {
+      ...snapTargetFlow,
       masks: nextSnap.masks,
       steps: nextSnap.steps,
       variables: nextSnap.variables,
       alignmentMarks: nextSnap.alignmentMarks,
     });
+    setSelectedSubstrateId(nextSnap.substrateId);
     if (
       nextSnap.selectedMaskId &&
       (nextSnap.masks || []).some((m) => m.id === nextSnap.selectedMaskId)
     ) {
       setSelectedMaskId(nextSnap.selectedMaskId);
     }
-  }, [cancelPendingDragSync, clearKeyNudgeTimer, flushKeyboardNudge, makeTrackSnapshot, onUpdateFlow, syncHistoryState]);
+    activateWaferForMask(nextSnap.substrateId);
+  }, [cancelPendingDragSync, clearKeyNudgeTimer, flushKeyboardNudge, makeTrackSnapshot, updateFlowForSubstrate, syncHistoryState, activateWaferForMask]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -641,7 +873,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     setSelectedWindowIds([]);
     setArraySourceWinId(null);
     setOpenWinBind(null);
-  }, [selectedMaskId, cancelPendingDragSync, clearKeyNudgeTimer]);
+  }, [selectedMaskId, selectedSubstrateId, cancelPendingDragSync, clearKeyNudgeTimer]);
 
   useEffect(() => {
     const wins = selectedMask?.windows || [];
@@ -739,6 +971,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
 
       if (keyNudgeStartSnapRef.current === null) {
         keyNudgeStartSnapRef.current = makeTrackSnapshot(
+          latestOwnerSubIdRef.current,
           currentFlow,
           latestSelectedMaskIdRef.current
         );
@@ -793,14 +1026,14 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     flushKeyboardNudge,
   ]);
 
-  // List of all lithography steps in the process flow
+  // List of all lithography steps in the selected mask's owning process flow
   const lithoSteps = useMemo(() => {
-    return flow.steps
+    return ownerFlow.steps
       .map((step, idx) => ({ step, index: idx }))
       .filter(({ step }) => step.type === 'lithography');
-  }, [flow.steps]);
+  }, [ownerFlow.steps]);
 
-  // Filtered masks
+  // Filtered masks (single-wafer fallback helper)
   const filteredMasks = useMemo(() => {
     if (!searchQuery.trim()) return masks;
     const q = searchQuery.toLowerCase();
@@ -813,8 +1046,8 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
   }, [masks, searchQuery]);
 
   const selectedMaskLinks = useMemo(
-    () => (selectedMask ? getMaskVariantLinks(flow, selectedMask) : []),
-    [flow, selectedMask]
+    () => (selectedMask ? getMaskVariantLinks(ownerFlow, selectedMask) : []),
+    [ownerFlow, selectedMask]
   );
 
   // Assigned step for current mask (supports active and inactive step variants)
@@ -857,7 +1090,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
       : assignedStepInfo
         ? assignedStepInfo.index
         : -1;
-    const targetStep = rawStepIndex >= 0 ? flow.steps[rawStepIndex] : null;
+    const targetStep = rawStepIndex >= 0 ? ownerFlow.steps[rawStepIndex] : null;
 
     if (!targetStep) {
       return {
@@ -885,17 +1118,17 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     const simFlow =
       needsVariantSwitch && activeOrFirstLink?.variant
         ? {
-            ...flow,
-            steps: flow.steps.map((s) =>
+            ...ownerFlow,
+            steps: ownerFlow.steps.map((s) =>
               s.id === targetStep.id
                 ? switchStepVariant(s, activeOrFirstLink.variant!.id)
                 : s
             ),
           }
-        : flow;
+        : ownerFlow;
 
     const simIdx = getEnabledSimIndexForRawStep(rawStepIndex);
-    const mesh = simulateCrossSection(simFlow, simIdx);
+    const mesh = simulateCrossSection(simFlow, simIdx, ownerProjectContext);
     const polygons = buildRenderPolygons(mesh, simFlow.materials);
 
     return {
@@ -918,16 +1151,17 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     selectedMask,
     selectedMaskLinks,
     assignedStepInfo,
-    flow,
+    ownerFlow,
+    ownerProjectContext,
     getEnabledSimIndexForRawStep,
   ]);
 
   const finalInsetData = useMemo(() => {
     if (!showFinalStepInset) return null;
     const simIdx = getEnabledSimIndexForRawStep(finalEnabledStepIndex);
-    const mesh = simulateCrossSection(flow, simIdx);
-    const polygons = buildRenderPolygons(mesh, flow.materials);
-    const step = finalEnabledStepIndex >= 0 ? flow.steps[finalEnabledStepIndex] : null;
+    const mesh = simulateCrossSection(ownerFlow, simIdx, ownerProjectContext);
+    const polygons = buildRenderPolygons(mesh, ownerFlow.materials);
+    const step = finalEnabledStepIndex >= 0 ? ownerFlow.steps[finalEnabledStepIndex] : null;
     return {
       isUnassigned: false as const,
       mesh,
@@ -943,7 +1177,13 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
       maskCode: '',
       maskColor: '#10b981',
     };
-  }, [showFinalStepInset, getEnabledSimIndexForRawStep, finalEnabledStepIndex, flow]);
+  }, [
+    showFinalStepInset,
+    getEnabledSimIndexForRawStep,
+    finalEnabledStepIndex,
+    ownerFlow,
+    ownerProjectContext,
+  ]);
 
   if (!isOpen) return null;
 
@@ -956,16 +1196,29 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     commitTrackFlow(newFlow, { skipHistory });
   };
 
-  // Handler: Add new mask level beforehand
-  const handleCreateNewMask = () => {
-    const { flow: newFlow, newMask } = createNewMaskInFlow(latestFlowRef.current);
-    commitTrackFlow(newFlow, { nextSelectedMaskId: newMask.id });
-    setSelectedMaskId(newMask.id);
+  // Handler: Add new mask level beforehand (targets active wafer in Active filter, otherwise selected wafer unless explicit)
+  const defaultNewMaskTargetSubId =
+    isMultiSubstrate && waferScope === 'active'
+      ? effectiveActiveSubstrateId
+      : ownerSub.id;
+  const handleCreateNewMask = (targetSubId: string = defaultNewMaskTargetSubId) => {
+    const targetFlow = latestFlowsBySubIdRef.current[targetSubId] || latestFlowRef.current;
+    const { flow: newFlow, newMask } = createNewMaskInFlow(targetFlow);
+    commitTrackFlow(newFlow, {
+      nextSelectedMaskId: newMask.id,
+      targetSubstrateId: targetSubId,
+    });
+    selectMaskAndActivateWafer(targetSubId, newMask.id);
   };
 
-  // Handler: Duplicate mask level
-  const handleDuplicateMask = (maskToDup: PhotomaskLevel, e?: React.MouseEvent) => {
+  // Handler: Duplicate mask level within its owning wafer
+  const handleDuplicateMask = (
+    maskToDup: PhotomaskLevel,
+    e?: React.MouseEvent,
+    targetSubId: string = ownerSub.id
+  ) => {
     e?.stopPropagation();
+    const targetFlow = latestFlowsBySubIdRef.current[targetSubId] || latestFlowRef.current;
     const newMask: PhotomaskLevel = {
       ...maskToDup,
       id: `mask_${Date.now()}`,
@@ -974,23 +1227,74 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
       maskField: maskToDup.maskField || 'dark-field',
       assignedStepId: undefined, // Fresh copy is unassigned
       assignedVariantId: undefined,
-      windows: maskToDup.windows.map((w) => ({ ...w, id: `w_${Date.now()}_${Math.random().toString(36).substring(2, 6)}` })),
+      windows: maskToDup.windows.map((w) => ({
+        ...w,
+        id: `w_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      })),
     };
-    const { flow: newFlow } = createNewMaskInFlow(latestFlowRef.current, newMask);
-    commitTrackFlow(newFlow, { nextSelectedMaskId: newMask.id });
-    setSelectedMaskId(newMask.id);
+    const { flow: newFlow } = createNewMaskInFlow(targetFlow, newMask);
+    commitTrackFlow(newFlow, {
+      nextSelectedMaskId: newMask.id,
+      targetSubstrateId: targetSubId,
+    });
+    selectMaskAndActivateWafer(targetSubId, newMask.id);
   };
 
-  const isMaskAssigned = (mask: PhotomaskLevel): boolean =>
-    isMaskAssignedInFlow(flow, mask);
+  // Handler: Copy a reticle from another wafer onto the active wafer
+  const handleCopyMaskToActiveWafer = (maskToCopy: PhotomaskLevel) => {
+    const activeTargetFlow =
+      latestFlowsBySubIdRef.current[effectiveActiveSubstrateId] || flow;
+    const activeW = activeTargetFlow.substrateWidth || 10000;
+    const srcW = waferWidth || 10000;
+    const scale = srcW > 0 && Math.abs(activeW - srcW) > 1 ? activeW / srcW : 1;
+    const nowTs = Date.now();
+    const newMask: PhotomaskLevel = {
+      ...maskToCopy,
+      id: `mask_${nowTs}`,
+      name: `${maskToCopy.name} (Copy)`,
+      layerCode: `${maskToCopy.layerCode || 'LVL'}-CPY`,
+      maskField: maskToCopy.maskField || 'dark-field',
+      assignedStepId: undefined,
+      assignedVariantId: undefined,
+      windows: maskToCopy.windows.map((w, wIdx) => {
+        const x1 = Math.max(0, Math.min(activeW, Math.round(w.xStart * scale)));
+        const x2 = Math.max(x1 + 10, Math.min(activeW, Math.round(w.xEnd * scale)));
+        return {
+          ...w,
+          id: `w_${nowTs}_${wIdx}`,
+          xStart: x1,
+          xEnd: Math.min(activeW, x2),
+        };
+      }),
+    };
+    const { flow: newFlow } = createNewMaskInFlow(activeTargetFlow, newMask);
+    setSelectedSubstrateId(effectiveActiveSubstrateId);
+    setSelectedMaskId(newMask.id);
+    commitTrackFlow(newFlow, {
+      nextSelectedMaskId: newMask.id,
+      targetSubstrateId: effectiveActiveSubstrateId,
+    });
+    const activeSubName =
+      substratesList.find((s) => s.id === effectiveActiveSubstrateId)?.name ||
+      'Active Wafer';
+    handleEditorNotify(`Copied "${maskToCopy.name}" into ${activeSubName}.`, 'success');
+  };
+
+  const isMaskAssigned = (mask: PhotomaskLevel, targetFlow: ProcessFlow = ownerFlow): boolean =>
+    isMaskAssignedInFlow(targetFlow, mask);
 
   // Handler: Delete unassigned mask level
-  const handleDeleteMask = (maskId: string, e?: React.MouseEvent) => {
+  const handleDeleteMask = (
+    maskId: string,
+    e?: React.MouseEvent,
+    targetSubId: string = ownerSub.id
+  ) => {
     e?.stopPropagation();
-    const targetMask = masks.find((m) => m.id === maskId);
+    const targetFlow = latestFlowsBySubIdRef.current[targetSubId] || latestFlowRef.current;
+    const targetMask = (targetFlow.masks || []).find((m) => m.id === maskId);
     if (!targetMask) return;
 
-    if (isMaskAssignedInFlow(latestFlowRef.current, targetMask)) {
+    if (isMaskAssignedInFlow(targetFlow, targetMask)) {
       handleEditorNotify(
         'Assigned mask levels cannot be deleted. Clear its aperture track or unassign it from the step/variant first.',
         'warn'
@@ -998,25 +1302,35 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
       return;
     }
 
-    const newFlow = deleteMaskFromFlow(latestFlowRef.current, maskId);
+    const newFlow = deleteMaskFromFlow(targetFlow, maskId);
     const remaining = newFlow.masks || [];
-    const nextSelId = selectedMaskId === maskId ? (remaining[0]?.id || '') : selectedMaskId;
-    commitTrackFlow(newFlow, { nextSelectedMaskId: nextSelId });
-    if (selectedMaskId === maskId) {
+    const isCur = targetSubId === ownerSub.id && selectedMaskId === maskId;
+    const nextSelId = isCur ? (remaining[0]?.id || '') : selectedMaskId;
+    commitTrackFlow(newFlow, {
+      nextSelectedMaskId: nextSelId,
+      targetSubstrateId: targetSubId,
+    });
+    if (isCur) {
       setSelectedMaskId(nextSelId);
     }
     handleEditorNotify(`Deleted unassigned mask "${targetMask.name}".`, 'success');
   };
 
   // Handler: Clear all apertures on a mask level track
-  const handleClearApertureTrack = (targetMask: PhotomaskLevel | null = selectedMask, e?: React.MouseEvent) => {
+  const handleClearApertureTrack = (
+    targetMask: PhotomaskLevel | null = selectedMask,
+    e?: React.MouseEvent,
+    targetSubId: string = ownerSub.id
+  ) => {
     e?.stopPropagation();
     if (!targetMask) return;
-    handleUpdateMask({
+    const targetFlow = latestFlowsBySubIdRef.current[targetSubId] || latestFlowRef.current;
+    const newFlow = updateMaskAndSyncSteps(targetFlow, {
       ...targetMask,
       windows: [],
     });
-    if (targetMask.id === selectedMask?.id) {
+    commitTrackFlow(newFlow, { targetSubstrateId: targetSubId });
+    if (targetSubId === ownerSub.id && targetMask.id === selectedMask?.id) {
       setSelectedWindowIds([]);
     }
     handleEditorNotify(`Cleared aperture track on "${targetMask.name}".`, 'success');
@@ -1251,9 +1565,13 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     }
   };
 
-  // Handler: Jump to assigned step
+  // Handler: Jump to assigned step (switching active wafer first if reticle belongs to another substrate)
   const handleJumpToStep = () => {
-    if (assignedStepInfo && onSelectStepIndex) {
+    if (!assignedStepInfo) return;
+    if (!isOwnerActive && onSelectSubstrate) {
+      onSelectSubstrate(ownerSub.id, assignedStepInfo.index);
+      onClose();
+    } else if (onSelectStepIndex) {
       onSelectStepIndex(assignedStepInfo.index);
       onClose();
     }
@@ -1689,7 +2007,11 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
       const targets = wins
         .filter((w) => nextSet.has(w.id))
         .map((w) => ({ id: w.id, xStart: w.xStart, xEnd: w.xEnd }));
-      dragStartSnapRef.current = makeTrackSnapshot(latestFlowRef.current, latestSelectedMaskIdRef.current);
+      dragStartSnapRef.current = makeTrackSnapshot(
+        latestOwnerSubIdRef.current,
+        latestFlowRef.current,
+        latestSelectedMaskIdRef.current
+      );
       lastDragSigRef.current = wins.map((w) => `${w.xStart}:${w.xEnd}`).join('|');
       pendingDragWindowsRef.current = null;
       liveWindowsRef.current = null;
@@ -1722,7 +2044,11 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
       moveTargets = [{ id: win.id, xStart: win.xStart, xEnd: win.xEnd }];
     }
 
-    dragStartSnapRef.current = makeTrackSnapshot(latestFlowRef.current, latestSelectedMaskIdRef.current);
+    dragStartSnapRef.current = makeTrackSnapshot(
+      latestOwnerSubIdRef.current,
+      latestFlowRef.current,
+      latestSelectedMaskIdRef.current
+    );
     lastDragSigRef.current = wins.map((w) => `${w.xStart}:${w.xEnd}`).join('|');
     pendingDragWindowsRef.current = null;
     liveWindowsRef.current = null;
@@ -1849,23 +2175,29 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
       pendingDragWindowsRef.current = null;
       liveWindowsRef.current = null;
       const finalWins = pendingWins ?? liveWins;
+      const activeSubId = dragStartSnapRef.current?.substrateId || latestOwnerSubIdRef.current;
+      const baseFlow = latestFlowsBySubIdRef.current[activeSubId] || latestFlowRef.current;
       const activeMask =
-        (latestFlowRef.current.masks || []).find((m) => m.id === latestSelectedMaskIdRef.current) ||
+        (baseFlow.masks || []).find((m) => m.id === latestSelectedMaskIdRef.current) ||
         selectedMask;
-      let finalFlow = latestFlowRef.current;
+      let finalFlow = baseFlow;
       if (finalWins && activeMask) {
-        finalFlow = updateMaskAndSyncSteps(latestFlowRef.current, {
+        finalFlow = updateMaskAndSyncSteps(baseFlow, {
           ...activeMask,
           windows: finalWins,
         });
         if (pendingWins) {
-          commitTrackFlow(finalFlow, { skipHistory: true });
+          commitTrackFlow(finalFlow, { skipHistory: true, targetSubstrateId: activeSubId });
         }
       }
       if (dragStartSnapRef.current) {
         const startSnap = dragStartSnapRef.current;
         dragStartSnapRef.current = null;
-        const currSnap = makeTrackSnapshot(finalFlow, latestSelectedMaskIdRef.current);
+        const currSnap = makeTrackSnapshot(
+          activeSubId,
+          finalFlow,
+          latestSelectedMaskIdRef.current
+        );
         if (!trackSnapshotsEqual(startSnap, currSnap)) {
           undoStackRef.current = [
             ...undoStackRef.current.slice(-(MAX_HISTORY - 1)),
@@ -1886,8 +2218,11 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
   };
 
   const renderReticleSidebarContent = () => {
-    const getMaskAssignedStep = (mask: PhotomaskLevel) => {
-      const links = getMaskVariantLinks(flow, mask);
+    const getMaskAssignedStepForFlow = (mask: PhotomaskLevel, targetFlow: ProcessFlow) => {
+      const targetLithoSteps = targetFlow.steps
+        .map((step, idx) => ({ step, index: idx }))
+        .filter(({ step }) => step.type === 'lithography');
+      const links = getMaskVariantLinks(targetFlow, mask);
       if (links.length > 0) {
         const primary = links.find((l) => l.isActiveVariant) || links[0];
         return {
@@ -1897,25 +2232,22 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
         };
       }
       const fallback = mask.assignedStepId
-        ? lithoSteps.find(({ step }) => step.id === mask.assignedStepId) || null
-        : lithoSteps.find(({ step }) => step.lithography?.maskId === mask.id) || null;
+        ? targetLithoSteps.find(({ step }) => step.id === mask.assignedStepId) || null
+        : targetLithoSteps.find(({ step }) => step.lithography?.maskId === mask.id) || null;
       return fallback ? { ...fallback, links: [] } : null;
     };
 
-    const assignedFilteredMasks = filteredMasks
-      .filter((mask) => isMaskAssigned(mask))
-      .sort((a, b) => {
-        const sa = getMaskAssignedStep(a)?.index ?? Number.MAX_SAFE_INTEGER;
-        const sb = getMaskAssignedStep(b)?.index ?? Number.MAX_SAFE_INTEGER;
-        return sa - sb;
-      });
-    const unassignedFilteredMasks = filteredMasks.filter((mask) => !isMaskAssigned(mask));
-
-    const renderMaskCard = (mask: PhotomaskLevel, idx: number) => {
-      const isSelected = selectedMask?.id === mask.id;
-      const assigned = getMaskAssignedStep(mask);
-      const mMetrics = calculateMaskMetrics(mask, waferWidth);
-      const isAssigned = isMaskAssigned(mask);
+    const renderMaskCard = (
+      mask: PhotomaskLevel,
+      idx: number,
+      cardSub: ProjectSubstrate,
+      cardFlow: ProcessFlow
+    ) => {
+      const cardWaferWidth = cardFlow.substrateWidth || 10000;
+      const isSelected = ownerSub.id === cardSub.id && selectedMask?.id === mask.id;
+      const assigned = getMaskAssignedStepForFlow(mask, cardFlow);
+      const mMetrics = calculateMaskMetrics(mask, cardWaferWidth);
+      const isAssigned = isMaskAssignedInFlow(cardFlow, mask);
       const links = assigned?.links || [];
       const hasAnyActiveLink = links.some((l) => l.isActiveVariant);
       const isSharedAcrossVariants = links.length > 1;
@@ -1923,9 +2255,9 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
 
       return (
         <div
-          key={mask.id}
+          key={`${cardSub.id}::${mask.id}`}
           onClick={() => {
-            setSelectedMaskId(mask.id);
+            selectMaskAndActivateWafer(cardSub.id, mask.id);
             setMobileReticleDrawerOpen(false);
           }}
           className={`group relative px-2 py-1.5 rounded-lg border transition-colors cursor-pointer ${
@@ -1939,7 +2271,9 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
             <div className="flex items-center gap-1.5 min-w-0 flex-1">
               <span
                 className="w-2 h-2 rounded-full shrink-0"
-                style={{ backgroundColor: mask.color || RETICLE_PALETTE[idx % RETICLE_PALETTE.length] }}
+                style={{
+                  backgroundColor: mask.color || RETICLE_PALETTE[idx % RETICLE_PALETTE.length],
+                }}
               />
               <span className="font-mono text-[10.5px] font-semibold text-slate-400 shrink-0">
                 {mask.layerCode || `L${idx + 1}`}
@@ -1960,7 +2294,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
             {/* Duplicate & Clear Track (Assigned) / Delete (Unassigned) actions */}
             <div className="flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shrink-0">
               <button
-                onClick={(e) => handleDuplicateMask(mask, e)}
+                onClick={(e) => handleDuplicateMask(mask, e, cardSub.id)}
                 className="p-0.5 rounded text-slate-400 hover:text-slate-50 hover:bg-slate-800"
                 title="Duplicate Mask Level"
               >
@@ -1968,7 +2302,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
               </button>
               {isAssigned ? (
                 <button
-                  onClick={(e) => handleClearApertureTrack(mask, e)}
+                  onClick={(e) => handleClearApertureTrack(mask, e, cardSub.id)}
                   disabled={mask.windows.length === 0}
                   className="p-0.5 rounded text-amber-400 hover:text-amber-300 hover:bg-amber-950/30 disabled:opacity-30 disabled:pointer-events-none"
                   title={
@@ -1981,7 +2315,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                 </button>
               ) : (
                 <button
-                  onClick={(e) => handleDeleteMask(mask.id, e)}
+                  onClick={(e) => handleDeleteMask(mask.id, e, cardSub.id)}
                   className="p-0.5 rounded text-rose-400 hover:text-rose-300 hover:bg-rose-950/30"
                   title="Delete Unassigned Mask Level"
                 >
@@ -2003,8 +2337,8 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                 }`}
               >
                 {mask.windows.map((w, wIdx) => {
-                  const leftPct = (w.xStart / waferWidth) * 100;
-                  const widthPct = ((w.xEnd - w.xStart) / waferWidth) * 100;
+                  const leftPct = (w.xStart / cardWaferWidth) * 100;
+                  const widthPct = ((w.xEnd - w.xStart) / cardWaferWidth) * 100;
                   return (
                     <div
                       key={w.id || `mini_${wIdx}`}
@@ -2080,15 +2414,90 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
       );
     };
 
+    const q = searchQuery.trim().toLowerCase();
+    const visibleSubs =
+      isMultiSubstrate && waferScope === 'active'
+        ? substratesList.filter((s) => s.id === effectiveActiveSubstrateId)
+        : substratesList;
+
+    const filterMasksForSub = (sub: ProjectSubstrate, subFlow: ProcessFlow) => {
+      const subMasks = subFlow.masks || [];
+      if (!q) return subMasks;
+      const subMatches =
+        sub.name.toLowerCase().includes(q) ||
+        getSubstrateRoleLabel(sub.role).toLowerCase().includes(q);
+      if (subMatches) return subMasks;
+      return subMasks.filter(
+        (m) =>
+          m.name.toLowerCase().includes(q) ||
+          (m.layerCode && m.layerCode.toLowerCase().includes(q)) ||
+          (m.description && m.description.toLowerCase().includes(q))
+      );
+    };
+
+    const activeSubObj =
+      substratesList.find((s) => s.id === effectiveActiveSubstrateId) || ownerSub;
+    const assignedFilteredMasks = filteredMasks
+      .filter((mask) => isMaskAssignedInFlow(ownerFlow, mask))
+      .sort((a, b) => {
+        const sa = getMaskAssignedStepForFlow(a, ownerFlow)?.index ?? Number.MAX_SAFE_INTEGER;
+        const sb = getMaskAssignedStepForFlow(b, ownerFlow)?.index ?? Number.MAX_SAFE_INTEGER;
+        return sa - sb;
+      });
+    const unassignedFilteredMasks = filteredMasks.filter(
+      (mask) => !isMaskAssignedInFlow(ownerFlow, mask)
+    );
+
+    const anyVisibleProjectMasks = visibleSubs.some((sub) => {
+      const subFlow = sub.id === effectiveActiveSubstrateId ? flow : sub.flow;
+      return filterMasksForSub(sub, subFlow).length > 0;
+    });
+
     return (
       <>
-        {/* Search Bar */}
-        <div className="p-2 border-b border-slate-800">
+        {/* Scope + Search Bar */}
+        <div className="p-2 border-b border-slate-800 space-y-1.5">
+          {isMultiSubstrate && (
+            <div className="grid grid-cols-2 bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[10.5px]">
+              <button
+                type="button"
+                onClick={() => setWaferScope('all')}
+                className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                  waferScope === 'all'
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+                title="Show reticles across all substrates in this project"
+              >
+                All Wafers ({totalProjectMaskCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setWaferScope('active');
+                  if (ownerSub.id !== effectiveActiveSubstrateId) {
+                    setSelectedSubstrateId(effectiveActiveSubstrateId);
+                    const activeMasks = flow.masks || [];
+                    setSelectedMaskId(activeMasks[0]?.id || '');
+                  }
+                }}
+                className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                  waferScope === 'active'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+                title="Show only reticles on the active substrate"
+              >
+                Active ({activeSubstrateMaskCount})
+              </button>
+            </div>
+          )}
+
           <div className="relative">
             <Search className="absolute left-2.5 top-2 w-3.5 h-3.5 text-slate-500" />
             <input
               type="text"
-              placeholder="Search mask levels..."
+              placeholder={isMultiSubstrate ? 'Search masks or wafers...' : 'Search mask levels...'}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full pl-8 pr-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500"
@@ -2096,77 +2505,221 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
           </div>
         </div>
 
-        {/* Mask Level Cards List: Assigned (Top) & Unassigned (Bottom) */}
-        <div className="flex-1 overflow-y-auto p-2 space-y-2">
-          {filteredMasks.length > 0 ? (
-            <>
-              <div className="space-y-1">
-                <div className="flex items-center justify-between px-1">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-sky-400 flex items-center gap-1">
-                    <Check className="w-3 h-3" />
-                    <span>Assigned ({assignedFilteredMasks.length})</span>
-                  </span>
-                </div>
-                {assignedFilteredMasks.length > 0 ? (
-                  <div className="space-y-1.5">
-                    {assignedFilteredMasks.map((mask, i) => renderMaskCard(mask, i))}
-                  </div>
-                ) : (
-                  <div className="px-2.5 py-1.5 rounded-lg border border-dashed border-slate-800 text-[11px] text-slate-500 italic">
-                    No assigned masks{searchQuery.trim() ? ' match your search' : ''}.
-                  </div>
-                )}
-              </div>
+        {/* Mask Level Cards List */}
+        <div className="flex-1 overflow-y-auto p-2 space-y-2.5">
+          {isMultiSubstrate && waferScope === 'all' ? (
+            anyVisibleProjectMasks || !q ? (
+              visibleSubs.map((sub, subIdx) => {
+                const subFlow = sub.id === effectiveActiveSubstrateId ? flow : sub.flow;
+                const subAllMasks = subFlow.masks || [];
+                const subFiltered = filterMasksForSub(sub, subFlow);
+                if (q && subFiltered.length === 0) return null;
 
-              <div className="pt-2 border-t border-slate-800/80 space-y-1">
-                <div className="flex items-center justify-between px-1">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
-                    Unassigned ({unassignedFilteredMasks.length})
-                  </span>
-                </div>
-                {unassignedFilteredMasks.length > 0 ? (
-                  <div className="space-y-1.5">
-                    {unassignedFilteredMasks.map((mask, i) =>
-                      renderMaskCard(mask, assignedFilteredMasks.length + i)
+                const subAssigned = subFiltered
+                  .filter((mask) => isMaskAssignedInFlow(subFlow, mask))
+                  .sort((a, b) => {
+                    const sa =
+                      getMaskAssignedStepForFlow(a, subFlow)?.index ?? Number.MAX_SAFE_INTEGER;
+                    const sb =
+                      getMaskAssignedStepForFlow(b, subFlow)?.index ?? Number.MAX_SAFE_INTEGER;
+                    return sa - sb;
+                  });
+                const subUnassigned = subFiltered.filter(
+                  (mask) => !isMaskAssignedInFlow(subFlow, mask)
+                );
+                const isSubActive = sub.id === effectiveActiveSubstrateId;
+                const isSubSelected = sub.id === ownerSub.id;
+
+                return (
+                  <div
+                    key={sub.id}
+                    className={subIdx > 0 ? 'pt-2 border-t border-slate-800/80 space-y-1.5' : 'space-y-1.5'}
+                  >
+                    <div className="flex items-center justify-between gap-1.5 px-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const firstMask = subAssigned[0] || subUnassigned[0] || subAllMasks[0];
+                          if (firstMask) {
+                            selectMaskAndActivateWafer(sub.id, firstMask.id);
+                          } else {
+                            activateWaferForMask(sub.id);
+                          }
+                        }}
+                        className="flex items-center gap-1.5 min-w-0 text-left hover:text-sky-300 transition-colors"
+                        title={`Activate ${sub.name} (${getSubstrateRoleLabel(sub.role)})`}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: sub.color || '#38bdf8' }}
+                        />
+                        <span
+                          className={`text-[10.5px] font-bold truncate ${
+                            isSubSelected ? 'text-slate-100' : 'text-slate-300'
+                          }`}
+                        >
+                          {sub.name}
+                        </span>
+                        <span className="text-[9.5px] text-slate-500 shrink-0">
+                          {getSubstrateRoleLabel(sub.role)}
+                        </span>
+                        {isSubActive && (
+                          <span className="px-1 py-0 rounded bg-sky-500/15 border border-sky-500/35 text-[9px] font-semibold text-sky-300 shrink-0">
+                            Active
+                          </span>
+                        )}
+                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                          {subAllMasks.length}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleCreateNewMask(sub.id)}
+                          className="p-0.5 rounded text-slate-400 hover:text-sky-300 hover:bg-slate-800 transition-colors"
+                          title={`Add mask level to ${sub.name}`}
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {subFiltered.length > 0 ? (
+                      <div className="space-y-1.5">
+                        {subAssigned.map((mask, i) => renderMaskCard(mask, i, sub, subFlow))}
+                        {subUnassigned.map((mask, i) =>
+                          renderMaskCard(mask, subAssigned.length + i, sub, subFlow)
+                        )}
+                      </div>
+                    ) : (
+                      <div className="px-2.5 py-1.5 rounded-lg border border-dashed border-slate-800 text-[10.5px] text-slate-500 italic flex items-center justify-between gap-2">
+                        <span>No reticles on this wafer.</span>
+                        <button
+                          type="button"
+                          onClick={() => handleCreateNewMask(sub.id)}
+                          className="text-sky-400 hover:text-sky-300 not-italic font-medium"
+                        >
+                          + Add
+                        </button>
+                      </div>
                     )}
                   </div>
-                ) : (
-                  <div className="px-2.5 py-1.5 rounded-lg border border-dashed border-slate-800 text-[11px] text-slate-500 italic">
-                    No unassigned masks{searchQuery.trim() ? ' match your search' : ''}.
-                  </div>
-                )}
+                );
+              })
+            ) : (
+              <div className="p-4 text-center text-slate-500 text-xs">
+                No mask levels match your search.
               </div>
-            </>
-          ) : (
-            <div className="p-4 text-center text-slate-500 text-xs">
-              {masks.length === 0
-                ? 'No mask levels defined yet. Click "+ Add Mask" below.'
-                : 'No mask levels match your search.'}
-            </div>
-          )}
+            )
+          ) : (() => {
+            const targetSub = waferScope === 'active' ? activeSubObj : ownerSub;
+            const targetFlow = targetSub.id === effectiveActiveSubstrateId ? flow : targetSub.flow;
+            const targetMasks = filterMasksForSub(targetSub, targetFlow);
+            const targetAssigned = targetMasks
+              .filter((mask) => isMaskAssignedInFlow(targetFlow, mask))
+              .sort((a, b) => {
+                const sa =
+                  getMaskAssignedStepForFlow(a, targetFlow)?.index ?? Number.MAX_SAFE_INTEGER;
+                const sb =
+                  getMaskAssignedStepForFlow(b, targetFlow)?.index ?? Number.MAX_SAFE_INTEGER;
+                return sa - sb;
+              });
+            const targetUnassigned = targetMasks.filter(
+              (mask) => !isMaskAssignedInFlow(targetFlow, mask)
+            );
+            const useAssigned = isMultiSubstrate ? targetAssigned : assignedFilteredMasks;
+            const useUnassigned = isMultiSubstrate ? targetUnassigned : unassignedFilteredMasks;
+            const anyTarget = targetMasks.length > 0;
+
+            return anyTarget ? (
+              <>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-sky-400 flex items-center gap-1">
+                      <Check className="w-3 h-3" />
+                      <span>Assigned ({useAssigned.length})</span>
+                    </span>
+                  </div>
+                  {useAssigned.length > 0 ? (
+                    <div className="space-y-1.5">
+                      {useAssigned.map((mask, i) =>
+                        renderMaskCard(mask, i, targetSub, targetFlow)
+                      )}
+                    </div>
+                  ) : (
+                    <div className="px-2.5 py-1.5 rounded-lg border border-dashed border-slate-800 text-[11px] text-slate-500 italic">
+                      No assigned masks{searchQuery.trim() ? ' match your search' : ''}.
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-2 border-t border-slate-800/80 space-y-1">
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                      Unassigned ({useUnassigned.length})
+                    </span>
+                  </div>
+                  {useUnassigned.length > 0 ? (
+                    <div className="space-y-1.5">
+                      {useUnassigned.map((mask, i) =>
+                        renderMaskCard(mask, useAssigned.length + i, targetSub, targetFlow)
+                      )}
+                    </div>
+                  ) : (
+                    <div className="px-2.5 py-1.5 rounded-lg border border-dashed border-slate-800 text-[11px] text-slate-500 italic">
+                      No unassigned masks{searchQuery.trim() ? ' match your search' : ''}.
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="p-4 text-center text-slate-500 text-xs">
+                {(targetFlow.masks || []).length === 0
+                  ? 'No mask levels defined yet. Click "+ Add Mask" below.'
+                  : 'No mask levels match your search.'}
+              </div>
+            );
+          })()}
         </div>
 
         {/* Sidebar Bottom summary */}
         <div className="px-2.5 py-2 border-t border-slate-800 bg-slate-950/80 text-[11px] text-slate-400 flex items-center justify-between gap-2">
-          <span className="font-mono tabular-nums">{masks.length} Reticles</span>
-          <div className="flex items-center gap-2.5">
-            {onOpenImportMasks && (
-              <button
-                type="button"
-                onClick={onOpenImportMasks}
-                className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 font-medium hover:underline text-[11px]"
-                title="Import masks from another process flow as unassigned reticles"
-              >
-                <FileInput className="w-3 h-3" />
-                <span>Import</span>
-              </button>
-            )}
-            <button
-              onClick={handleCreateNewMask}
-              className="text-sky-400 hover:text-sky-300 font-medium hover:underline text-[11px]"
-            >
-              + Add Mask
-            </button>
+          <span className="font-mono tabular-nums truncate">
+            {isMultiSubstrate
+              ? `${totalProjectMaskCount} Reticles · ${substratesList.length}W`
+              : `${masks.length} Reticles`}
+          </span>
+          <div className="flex items-center gap-2.5 shrink-0">
+            {(() => {
+              const footerTargetSub =
+                isMultiSubstrate && waferScope === 'active' ? activeSubObj : ownerSub;
+              return (
+                <>
+                  {onOpenImportMasks && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenImportMasks(footerTargetSub.id)}
+                      className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 font-medium hover:underline text-[11px]"
+                      title={`Import masks into ${footerTargetSub.name} as unassigned reticles`}
+                    >
+                      <FileInput className="w-3 h-3" />
+                      <span>Import</span>
+                    </button>
+                  )}
+                  <button
+                    onClick={() => handleCreateNewMask(footerTargetSub.id)}
+                    className="text-sky-400 hover:text-sky-300 font-medium hover:underline text-[11px]"
+                    title={
+                      isMultiSubstrate
+                        ? `Add new mask level to ${footerTargetSub.name}`
+                        : 'Add new mask level'
+                    }
+                  >
+                    + Add Mask
+                  </button>
+                </>
+              );
+            })()}
           </div>
         </div>
       </>
@@ -2197,8 +2750,12 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                   Photolithography Mask Levels
                 </h2>
                 <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
-                  · {masks.length}
-                  <span className="hidden sm:inline"> {masks.length === 1 ? 'Reticle' : 'Reticles'}</span>
+                  · {totalProjectMaskCount}
+                  <span className="hidden sm:inline">
+                    {' '}
+                    {totalProjectMaskCount === 1 ? 'Reticle' : 'Reticles'}
+                    {isMultiSubstrate ? ` across ${substratesList.length} wafers` : ''}
+                  </span>
                 </span>
               </div>
             </div>
@@ -2206,7 +2763,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
             {/* Mobile/Tablet Quick Close & New Mask Row 1 */}
             <div className="flex lg:hidden items-center gap-1.5 shrink-0">
               <button
-                onClick={handleCreateNewMask}
+                onClick={() => handleCreateNewMask()}
                 className="flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold shadow-sm active:scale-95"
               >
                 <Plus className="w-3 h-3" />
@@ -2313,7 +2870,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                 }`}
                 title={
                   assignedStepInfo
-                    ? `Toggle Selected Mask Cross-Section (Step ${assignedStepInfo.index + 1}/${flow.steps.length} — ${selectedMask?.name || 'Reticle'})`
+                    ? `Toggle Selected Mask Cross-Section (Step ${assignedStepInfo.index + 1}/${ownerFlow.steps.length} — ${selectedMask?.name || 'Reticle'})`
                     : 'Toggle Selected Mask Cross-Section'
                 }
               >
@@ -2330,7 +2887,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                 }`}
                 title={
                   finalEnabledStepIndex >= 0
-                    ? `Toggle Final Step Cross-Section (Step ${finalEnabledStepIndex + 1}/${flow.steps.length})`
+                    ? `Toggle Final Step Cross-Section (Step ${finalEnabledStepIndex + 1}/${ownerFlow.steps.length})`
                     : 'Toggle Final Step Cross-Section (Substrate)'
                 }
               >
@@ -2372,7 +2929,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
               </button>
 
               <button
-                onClick={handleCreateNewMask}
+                onClick={() => handleCreateNewMask()}
                 className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold shadow-sm transition-all active:scale-95"
               >
                 <Plus className="w-3 h-3" />
@@ -2425,7 +2982,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
               <div className="relative w-72 max-w-[85vw] h-full flex flex-col border-r border-slate-800 bg-slate-900 shadow-2xl">
                 <div className="flex items-center justify-between px-3 py-2 border-b border-slate-800 bg-slate-900">
                   <span className="text-xs font-bold uppercase tracking-wider text-sky-400">
-                    Reticle Library ({masks.length})
+                    Reticle Library ({totalProjectMaskCount})
                   </span>
                   <button
                     type="button"
@@ -2447,19 +3004,25 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
             {editorTab === 'gds' ? (
               <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-slate-950 overflow-hidden">
                 <GdsLayoutEditor
-                  flow={flow}
+                  flow={ownerFlow}
                   selectedMask={selectedMask}
-                  onUpdateFlow={onUpdateFlow}
+                  onUpdateFlow={(updatedFlow) => updateFlowForSubstrate(ownerSub.id, updatedFlow)}
                   onNotify={handleEditorNotify}
                   onOpenVariablesModal={onOpenVariablesModal}
                 />
               </div>
             ) : editorTab === 'stack' ? (
               <MaskStackView
-                flow={flow}
+                flow={ownerFlow}
                 masks={masks}
                 selectedMaskId={selectedMask?.id || ''}
                 onSelectMask={(id) => setSelectedMaskId(id)}
+                projectSubstrates={substratesList}
+                activeSubstrateId={effectiveActiveSubstrateId}
+                selectedSubstrateId={ownerSub.id}
+                onSelectMaskEntry={(maskId, subId) => {
+                  selectMaskAndActivateWafer(subId, maskId);
+                }}
                 waferWidth={waferWidth}
                 apertureUnit={apertureUnit}
                 onChangeApertureUnit={handleChangeApertureUnit}
@@ -2481,6 +3044,64 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
               />
             ) : selectedMask ? (
               <div className="flex-1 flex flex-col min-w-0 overflow-y-auto bg-slate-950 p-2 sm:p-3 space-y-2">
+              {isMultiSubstrate && (
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl border text-[11px] ${
+                    isOwnerActive
+                      ? 'bg-slate-900/70 border-slate-800 text-slate-300'
+                      : 'bg-indigo-950/30 border-indigo-500/40 text-indigo-100'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: ownerSub.color || '#38bdf8' }}
+                    />
+                    <span className="font-semibold text-slate-100 truncate">
+                      {ownerSub.name}
+                    </span>
+                    <span className="text-[10px] text-slate-400 shrink-0">
+                      {getSubstrateRoleLabel(ownerSub.role)} · {(waferWidth / 1000).toFixed(1)} µm
+                    </span>
+                    {isOwnerActive ? (
+                      <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-[9.5px] font-semibold text-sky-300 shrink-0">
+                        Active Wafer
+                      </span>
+                    ) : (
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/40 text-[9.5px] font-semibold text-indigo-200 shrink-0">
+                        Other Substrate
+                      </span>
+                    )}
+                  </div>
+                  {!isOwnerActive && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyMaskToActiveWafer(selectedMask)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[10.5px] font-medium transition-colors"
+                        title="Duplicate this mask into the currently active substrate"
+                      >
+                        <Copy className="w-3 h-3 text-sky-400" />
+                        <span>Copy to Active Wafer</span>
+                      </button>
+                      {onSelectSubstrate && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSelectSubstrate(ownerSub.id, assignedStepInfo?.index)
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-600/80 hover:bg-indigo-500 text-white text-[10.5px] font-semibold transition-colors"
+                          title={`Switch active project wafer to ${ownerSub.name}`}
+                        >
+                          <span>Activate Wafer</span>
+                          <ArrowUpRight className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Mask General Configuration Card */}
               <div className="p-2.5 sm:p-3 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2">
                 <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 pb-2 border-b border-slate-800/80">
@@ -2636,8 +3257,8 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                 {/* Step Assignment, Notes & Color Swatches Row */}
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
                   <div className="md:col-span-5 min-w-0">
-                    <label className="block text-[10px] text-slate-400 mb-0.5 font-medium">
-                      Assigned Step / Variant
+                    <label className="block text-[10px] text-slate-400 mb-0.5 font-medium truncate">
+                      Assigned Step / Variant{isMultiSubstrate ? ` (${ownerSub.name})` : ''}
                     </label>
                     <div className="flex items-center gap-1.5 min-w-0">
                       {(() => {
@@ -4418,7 +5039,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                                 {item.label}
                               </span>
                               <span className="text-slate-300 font-mono text-[10px] shrink-0">
-                                {isSubstrate ? 'Sub' : `${stepNumber}/${flow.steps.length}`}
+                                {isSubstrate ? 'Sub' : `${stepNumber}/${ownerFlow.steps.length}`}
                               </span>
                               <span
                                 className="text-slate-400 truncate text-[10px]"
@@ -4428,18 +5049,23 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                               </span>
                             </div>
                             <div className="flex items-center gap-0.5 shrink-0">
-                              {onSelectStepIndex && (
+                              {(onSelectStepIndex || onSelectSubstrate) && (
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    onSelectStepIndex(rawStepIndex);
-                                    onClose();
+                                    if (!isOwnerActive && onSelectSubstrate) {
+                                      onSelectSubstrate(ownerSub.id, rawStepIndex);
+                                      onClose();
+                                    } else if (onSelectStepIndex) {
+                                      onSelectStepIndex(rawStepIndex);
+                                      onClose();
+                                    }
                                   }}
                                   className="p-1 rounded text-slate-400 hover:text-sky-300 hover:bg-slate-800 transition-colors"
                                   title={
                                     isSubstrate
-                                      ? 'Jump to Substrate in main viewer'
-                                      : `Jump to Step ${stepNumber}/${flow.steps.length}`
+                                      ? `Jump to ${isMultiSubstrate ? ownerSub.name : 'Substrate'} in main viewer`
+                                      : `Jump to ${isMultiSubstrate ? `${ownerSub.name} ` : ''}Step ${stepNumber}/${ownerFlow.steps.length}`
                                   }
                                 >
                                   <ArrowUpRight className="w-3 h-3" />
@@ -4494,11 +5120,11 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                               className="w-full h-full block pointer-events-none"
                               preserveAspectRatio="xMidYMid meet"
                             >
-                              <SvgPatterns materials={flow.materials} idPrefix={item.patternPrefix} />
+                              <SvgPatterns materials={ownerFlow.materials} idPrefix={item.patternPrefix} />
 
                               <g>
                                 {polygons.map((poly) => {
-                                  const mat = getMaterialById(flow.materials, poly.materialId);
+                                  const mat = getMaterialById(ownerFlow.materials, poly.materialId);
                                   const d = buildInsetPath(poly.points);
                                   if (!d) return null;
                                   return (

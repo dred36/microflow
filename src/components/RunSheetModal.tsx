@@ -4,7 +4,11 @@
  */
 
 import React, { useState, useMemo } from 'react';
-import { ProcessFlow, ProcessStep } from '../types/microfab';
+import {
+  ProcessFlow,
+  ProcessStep,
+  SimulationProjectContext,
+} from '../types/microfab';
 import { buildTimelineItems } from '../lib/blockUtils';
 import { getActiveStepVariant } from '../lib/variantUtils';
 import { ThicknessUnit, formatThickness } from '../lib/units';
@@ -24,6 +28,7 @@ import {
 
 interface RunSheetModalProps {
   flow: ProcessFlow;
+  projectContext?: SimulationProjectContext;
   thicknessUnit?: ThicknessUnit;
   onExportCsv?: () => void;
   onClose: () => void;
@@ -31,6 +36,7 @@ interface RunSheetModalProps {
 
 export const RunSheetModal: React.FC<RunSheetModalProps> = ({
   flow,
+  projectContext,
   thicknessUnit = 'nm',
   onExportCsv,
   onClose,
@@ -238,7 +244,14 @@ export const RunSheetModal: React.FC<RunSheetModalProps> = ({
               <>
                 <span>·</span>
                 <span className="text-indigo-400/90 font-medium">
-                  {step.bonding.sourceType === 'imported-flow'
+                  {step.bonding.sourceType === 'project-substrate'
+                    ? (step.bonding.sourceSubstrateId &&
+                        projectContext?.substratesById[step.bonding.sourceSubstrateId]
+                          ?.name) ||
+                      step.bonding.importedFlowTitle ||
+                      step.bonding.sourceSubstrateId ||
+                      'Project Wafer'
+                    : step.bonding.sourceType === 'imported-flow'
                     ? step.bonding.importedFlowTitle ||
                       step.bonding.importedFlow?.title ||
                       'Imported Flow'

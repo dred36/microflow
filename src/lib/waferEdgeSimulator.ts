@@ -13,7 +13,10 @@ import {
   DepositionConfig,
   EtchConfig,
   EtchRecipe,
+  SimulationProjectContext,
 } from '../types/microfab';
+import { sliceFlowUpToStepId } from './projectUtils';
+import { resolveFlowParameters } from './variableUtils';
 
 export function isWetEtchType(etchType?: EtchConfig['etchType']): boolean {
   return etchType === 'wet-isotropic' || etchType === 'wet-koh';
@@ -1015,15 +1018,17 @@ function buildSnapshotMetrics(
  */
 export function simulateWaferEdge(
   flow: ProcessFlow,
-  overrideConfig?: WaferEdgeConfig
+  overrideConfig?: WaferEdgeConfig,
+  projectContext?: SimulationProjectContext
 ): WaferEdgeSimulationResult {
-  return simulateWaferEdgeInternal(flow, overrideConfig, 0);
+  return simulateWaferEdgeInternal(flow, overrideConfig, 0, projectContext);
 }
 
 function simulateWaferEdgeInternal(
   flow: ProcessFlow,
   overrideConfig?: WaferEdgeConfig,
-  recursionDepth: number = 0
+  recursionDepth: number = 0,
+  projectContext?: SimulationProjectContext
 ): WaferEdgeSimulationResult {
   const config = resolveWaferEdgeConfig(flow, overrideConfig);
   const materials = flow.materials || [];
@@ -3228,14 +3233,47 @@ function simulateWaferEdgeInternal(
       let bondedTotalNominalNm = ifaceThickNm;
       let bondedDescLabel = 'Custom Stack';
 
+      let resolvedEdgeFlowB: ProcessFlow | null = null;
+      let resolvedEdgeLabelB = 'Imported Wafer';
+      let nextProjectContextForB = projectContext;
+
       if (
         bonding.sourceType === 'imported-flow' &&
         bonding.importedFlow &&
         recursionDepth < 3
       ) {
-        const importedEdgeRaw = bonding.importedFlow.waferEdge;
+        resolvedEdgeFlowB = resolveFlowParameters(bonding.importedFlow);
+        resolvedEdgeLabelB =
+          bonding.importedFlowTitle ||
+          bonding.importedFlow.title ||
+          'Imported Wafer';
+      } else if (
+        bonding.sourceType === 'project-substrate' &&
+        bonding.sourceSubstrateId &&
+        projectContext &&
+        recursionDepth < 3
+      ) {
+        const targetSub = projectContext.substratesById?.[bonding.sourceSubstrateId];
+        const visiting =
+          projectContext.visitingSubstrateIds ||
+          (projectContext.activeSubstrateId ? [projectContext.activeSubstrateId] : []);
+        if (targetSub && !visiting.includes(bonding.sourceSubstrateId)) {
+          resolvedEdgeFlowB = resolveFlowParameters(
+            sliceFlowUpToStepId(targetSub.flow, bonding.sourceUpToStepId)
+          );
+          resolvedEdgeLabelB = targetSub.name || targetSub.flow.title || 'Project Wafer';
+          nextProjectContextForB = {
+            ...projectContext,
+            activeSubstrateId: bonding.sourceSubstrateId,
+            visitingSubstrateIds: [...visiting, bonding.sourceSubstrateId],
+          };
+        }
+      }
+
+      if (resolvedEdgeFlowB && recursionDepth < 3) {
+        const importedEdgeRaw = resolvedEdgeFlowB.waferEdge;
         const simB = simulateWaferEdgeInternal(
-          bonding.importedFlow,
+          resolvedEdgeFlowB,
           {
             diameterMm: importedEdgeRaw?.diameterMm ?? config.diameterMm,
             bevelProfile: importedEdgeRaw?.bevelProfile ?? config.bevelProfile,
@@ -3245,7 +3283,8 @@ function simulateWaferEdgeInternal(
             matchSubstrateThickness: importedEdgeRaw?.matchSubstrateThickness,
             coreLayerId: importedEdgeRaw?.coreLayerId,
           },
-          recursionDepth + 1
+          recursionDepth + 1,
+          nextProjectContextForB
         );
         const snapB = simB.snapshots[simB.snapshots.length - 1];
         const colsB = snapB?.columns ?? [];
@@ -3279,10 +3318,7 @@ function simulateWaferEdgeInternal(
         const isRigidBondedB = simB.nominalWaferThicknessUm >= 20;
 
         bondedTotalNominalNm += simB.nominalWaferThicknessUm * 1000;
-        bondedDescLabel =
-          bonding.importedFlowTitle ||
-          bonding.importedFlow.title ||
-          'Imported Wafer';
+        bondedDescLabel = resolvedEdgeLabelB;
 
         for (let ci = 0; ci < cols.length; ci++) {
           const colA = cols[ci];

@@ -3,8 +3,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ProcessFlow, ProcessZScalingSettings } from '../types/microfab';
+import {
+  ProcessFlow,
+  ProcessProject,
+  ProcessZScalingSettings,
+} from '../types/microfab';
 import { normalizeIncomingFlow } from './flowImportUtils';
+import {
+  flattenFlowForStandaloneExport,
+  getActiveSubstrate,
+  isProcessProject,
+  normalizeLoadedProjectOrFlow,
+  wrapFlowAsProject,
+} from './projectUtils';
+
+export type ProcessExportScope = 'project' | 'active-flattened';
 
 interface SaveFilePickerAcceptType {
   description?: string;
@@ -29,19 +42,55 @@ type ShowSaveFilePickerFn = (options?: {
   excludeAcceptAllOption?: boolean;
 }) => Promise<FileSystemFileHandleLike>;
 
+function stripFlowGds(flow: ProcessFlow): ProcessFlow {
+  const { gdsLayout: _omittedGds, ...flowWithoutGds } = flow;
+  return flowWithoutGds;
+}
+
+export function getExportTargetTitle(
+  target: ProcessFlow | ProcessProject,
+  exportScope: ProcessExportScope = 'project'
+): string {
+  if (isProcessProject(target)) {
+    if (exportScope === 'active-flattened') {
+      return getActiveSubstrate(target).flow.title || target.title || 'process';
+    }
+    return target.title || getActiveSubstrate(target).flow.title || 'project';
+  }
+  return target.title || 'process';
+}
+
 /**
- * Returns a ProcessFlow payload for JSON export/save, optionally stripping 2D GDS layout data
- * while preserving all steps, materials, variables, and sliced 1D mask levels.
+ * Returns a ProcessFlow or ProcessProject payload for JSON export/save,
+ * optionally stripping 2D GDS layout data or flattening the active wafer into a standalone flow.
  */
 export function buildProcessExportPayload(
-  flow: ProcessFlow,
-  options?: { omitGds?: boolean }
-): ProcessFlow {
-  if (options?.omitGds) {
-    const { gdsLayout: _omittedGds, ...flowWithoutGds } = flow;
-    return flowWithoutGds;
+  target: ProcessFlow | ProcessProject,
+  options?: { omitGds?: boolean; exportScope?: ProcessExportScope }
+): ProcessFlow | ProcessProject {
+  const omitGds = Boolean(options?.omitGds);
+  const scope: ProcessExportScope = options?.exportScope || 'project';
+
+  if (isProcessProject(target)) {
+    if (scope === 'active-flattened' || target.substrates.length <= 1) {
+      const active = getActiveSubstrate(target);
+      const flattened = flattenFlowForStandaloneExport(target, active.id);
+      return omitGds ? stripFlowGds(flattened) : flattened;
+    }
+
+    if (omitGds) {
+      return {
+        ...target,
+        substrates: target.substrates.map((sub) => ({
+          ...sub,
+          flow: stripFlowGds(sub.flow),
+        })),
+      };
+    }
+    return target;
   }
-  return flow;
+
+  return omitGds ? stripFlowGds(target) : target;
 }
 
 export function buildDefaultProcessFilename(
@@ -69,10 +118,10 @@ export function formatByteSize(bytes: number): string {
 }
 
 export function estimateProcessJsonBytes(
-  flow: ProcessFlow,
-  options?: { omitGds?: boolean }
+  target: ProcessFlow | ProcessProject,
+  options?: { omitGds?: boolean; exportScope?: ProcessExportScope }
 ): { json: string; bytes: number } {
-  const payload = buildProcessExportPayload(flow, options);
+  const payload = buildProcessExportPayload(target, options);
   const json = JSON.stringify(payload, null, 2);
   const bytes =
     typeof TextEncoder !== 'undefined'
@@ -100,17 +149,19 @@ function triggerBrowserBlobDownload(json: string, filename: string): void {
 }
 
 /**
- * Downloads the ProcessFlow as a formatted .json file.
+ * Downloads the ProcessFlow or ProcessProject as a formatted .json file.
  */
 export function downloadProcessJson(
-  flow: ProcessFlow,
-  options?: { omitGds?: boolean; filename?: string }
+  target: ProcessFlow | ProcessProject,
+  options?: { omitGds?: boolean; filename?: string; exportScope?: ProcessExportScope }
 ): string {
   const omitGds = Boolean(options?.omitGds);
+  const exportScope = options?.exportScope || 'project';
   const safeFilename = normalizeProcessJsonFilename(
-    options?.filename || buildDefaultProcessFilename(flow.title, omitGds)
+    options?.filename ||
+      buildDefaultProcessFilename(getExportTargetTitle(target, exportScope), omitGds)
   );
-  const { json } = estimateProcessJsonBytes(flow, { omitGds });
+  const { json } = estimateProcessJsonBytes(target, { omitGds, exportScope });
   triggerBrowserBlobDownload(json, safeFilename);
   return safeFilename;
 }
@@ -123,21 +174,30 @@ export interface ExportProcessResult {
 }
 
 /**
- * Saves ProcessFlow JSON via "Save As", using the native file destination picker when requested
+ * Saves ProcessFlow/ProcessProject JSON via "Save As", using the native file destination picker when requested
  * and supported, with graceful fallback to standard browser download if blocked.
  */
 export async function exportProcessWithDestination(
-  flow: ProcessFlow,
+  target: ProcessFlow | ProcessProject,
   options: {
     omitGds: boolean;
     filename: string;
     useDestinationPicker: boolean;
+    exportScope?: ProcessExportScope;
   }
 ): Promise<ExportProcessResult> {
+  const exportScope = options.exportScope || 'project';
   const safeFilename = normalizeProcessJsonFilename(
-    options.filename || buildDefaultProcessFilename(flow.title, options.omitGds)
+    options.filename ||
+      buildDefaultProcessFilename(
+        getExportTargetTitle(target, exportScope),
+        options.omitGds
+      )
   );
-  const { json } = estimateProcessJsonBytes(flow, { omitGds: options.omitGds });
+  const { json } = estimateProcessJsonBytes(target, {
+    omitGds: options.omitGds,
+    exportScope,
+  });
 
   if (options.useDestinationPicker && supportsSaveFilePicker()) {
     try {
@@ -198,18 +258,21 @@ export interface DirectSaveResult {
  * and writable, otherwise triggers a direct browser download using the active filename/settings.
  */
 export async function saveProcessDirect(
-  flow: ProcessFlow,
+  target: ProcessFlow | ProcessProject,
   options?: {
     omitGds?: boolean;
     filename?: string;
     fileHandle?: FileSystemFileHandleLike;
+    exportScope?: ProcessExportScope;
   }
 ): Promise<DirectSaveResult> {
   const omitGds = Boolean(options?.omitGds);
+  const exportScope = options?.exportScope || 'project';
   const safeFilename = normalizeProcessJsonFilename(
-    options?.filename || buildDefaultProcessFilename(flow.title, omitGds)
+    options?.filename ||
+      buildDefaultProcessFilename(getExportTargetTitle(target, exportScope), omitGds)
   );
-  const { json } = estimateProcessJsonBytes(flow, { omitGds });
+  const { json } = estimateProcessJsonBytes(target, { omitGds, exportScope });
 
   const handle = options?.fileHandle;
   if (handle) {
@@ -307,12 +370,17 @@ export function sanitizeZScalingSettings(
 }
 
 /**
- * Parses and validates an uploaded .json process file before showing Load Process preview.
+ * Parses and validates an uploaded .json process or multi-wafer project file before showing Load Process preview.
  */
 export function parseAndNormalizeProcessFile(
   rawText: string,
   fileName?: string
-): { flow?: ProcessFlow; error?: string } {
+): {
+  flow?: ProcessFlow;
+  project?: ProcessProject;
+  isMultiSubstrate?: boolean;
+  error?: string;
+} {
   const label = fileName ? `"${fileName}"` : 'the selected file';
   try {
     const parsed = JSON.parse(rawText);
@@ -321,6 +389,34 @@ export function parseAndNormalizeProcessFile(
         error: `${label} does not contain a valid MicroFlow JSON object.`,
       };
     }
+
+    if (isProcessProject(parsed)) {
+      const normalizedRes = normalizeLoadedProjectOrFlow(parsed);
+      if (!normalizedRes) {
+        return {
+          error: `${label} does not contain valid MicroFlow project substrates.`,
+        };
+      }
+      const nextSubstrates = normalizedRes.project.substrates.map((sub, idx) => {
+        const rawSubFlow = parsed.substrates[idx]?.flow;
+        const sanitizedZ = sanitizeZScalingSettings(rawSubFlow?.zScaling);
+        if (sanitizedZ) {
+          return { ...sub, flow: { ...sub.flow, zScaling: sanitizedZ } };
+        }
+        const { zScaling: _removed, ...restFlow } = sub.flow;
+        return { ...sub, flow: restFlow };
+      });
+      const finalProject: ProcessProject = {
+        ...normalizedRes.project,
+        substrates: nextSubstrates,
+      };
+      return {
+        flow: getActiveSubstrate(finalProject).flow,
+        project: finalProject,
+        isMultiSubstrate: normalizedRes.isMultiSubstrate,
+      };
+    }
+
     const candidate = parsed as Partial<ProcessFlow>;
     if (!Array.isArray(candidate.steps)) {
       return {
@@ -339,7 +435,12 @@ export function parseAndNormalizeProcessFile(
     } else {
       delete normalized.zScaling;
     }
-    return { flow: normalized };
+    const wrappedProject = wrapFlowAsProject(normalized);
+    return {
+      flow: normalized,
+      project: wrappedProject,
+      isMultiSubstrate: false,
+    };
   } catch {
     return {
       error: `Could not parse ${label} as valid JSON. Please choose a MicroFlow .json process file.`,

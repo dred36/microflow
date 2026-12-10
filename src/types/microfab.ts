@@ -239,7 +239,7 @@ export interface CmpConfig {
 }
 
 export interface BondingConfig {
-  sourceType: 'custom-substrate' | 'imported-flow';
+  sourceType: 'custom-substrate' | 'imported-flow' | 'project-substrate';
   bondingMethod: 'fusion' | 'anodic' | 'adhesive' | 'eutectic' | 'hybrid';
   incomingFace?: 'front' | 'back';
   mirrorHorizontal?: boolean;
@@ -250,6 +250,8 @@ export interface BondingConfig {
   customLayers?: SubstrateLayer[];
   importedFlow?: ProcessFlow;
   importedFlowTitle?: string;
+  sourceSubstrateId?: string;
+  sourceUpToStepId?: string; // undefined = final enabled step; '__substrate__' = initial substrate only
   interfaceLayer?: {
     enabled: boolean;
     materialId: string;
@@ -535,6 +537,42 @@ export interface ProcessFlow {
   zScaling?: ProcessZScalingSettings; // Saved Z-scaling, aspect, shared Y, and piecewise Z-map settings
 }
 
+export type SubstrateRole =
+  | 'primary'
+  | 'device'
+  | 'handle'
+  | 'cap'
+  | 'carrier'
+  | 'interposer';
+
+export interface ProjectSubstrate {
+  id: string;
+  name: string;
+  role?: SubstrateRole;
+  color?: string;
+  flow: ProcessFlow;
+}
+
+export interface ProcessProject {
+  schemaVersion: 2;
+  kind: 'microfab-project';
+  id: string;
+  title: string;
+  description?: string;
+  activeSubstrateId: string;
+  substrates: ProjectSubstrate[];
+  materials: Material[];
+  etchLibrary?: EtchRecipe[];
+  toolLibrary?: CleanroomTool[];
+  variables?: DesignVariable[];
+}
+
+export interface SimulationProjectContext {
+  substratesById: Record<string, ProjectSubstrate>;
+  activeSubstrateId?: string;
+  visitingSubstrateIds?: string[];
+}
+
 /**
  * 2D Cross Section representation
  * Each vertical column at X coordinate contains an array of segments:
@@ -547,6 +585,7 @@ export interface MaterialSegment {
   stepId?: string;
   side?: 'front' | 'back';
   isOverhang?: boolean;
+  originSubstrateId?: string;
 }
 
 export interface ColumnProfile {
