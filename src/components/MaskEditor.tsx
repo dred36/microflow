@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useRef, useState, useEffect, useCallback } from 'react';
+import React, { useRef, useState, useEffect, useCallback, useMemo } from 'react';
 import {
   DesignVariable,
   GlobalAlignmentMark,
@@ -23,7 +23,7 @@ import {
 } from '../lib/maskUtils';
 import { getActiveStepVariant } from '../lib/variantUtils';
 import { ParamBindingBadge, ParamBindingPanel } from './ParamBindingControl';
-import { MaskWindowArrayPanel } from './MaskWindowArrayPanel';
+import { MaskWindowArrayPanel, getDefaultArrayPitchNm } from './MaskWindowArrayPanel';
 import {
   Plus,
   Trash2,
@@ -37,6 +37,8 @@ import {
   Unlock,
   ChevronUp,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   LayoutGrid,
   Undo2,
@@ -49,6 +51,14 @@ import {
 } from 'lucide-react';
 
 const ALIGN_MARK_COLORS = ['#22d3ee', '#34d399', '#f472b6', '#a78bfa', '#fbbf24'];
+
+export interface LithoStepQuickNav {
+  stepIndex: number;
+  stepNumber: number;
+  title: string;
+  maskName?: string;
+  enabled?: boolean;
+}
 
 interface MaskEditorProps {
   step: ProcessStep;
@@ -66,6 +76,9 @@ interface MaskEditorProps {
   variables?: DesignVariable[];
   onCreateVariable?: (name: string, value: number, unit: VariableUnit, description?: string) => void;
   onOpenVariablesModal?: () => void;
+  lithoSteps?: LithoStepQuickNav[];
+  currentStepIndex?: number;
+  onJumpToLithoStep?: (stepIndex: number) => void;
 }
 
 interface DragState {
@@ -200,6 +213,9 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
   variables = [],
   onCreateVariable,
   onOpenVariablesModal,
+  lithoSteps = [],
+  currentStepIndex = -1,
+  onJumpToLithoStep,
 }) => {
   const litho = step.lithography;
   if (!litho) return null;
@@ -225,7 +241,29 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
     field: 'width' | 'xStart' | 'xEnd';
   } | null>(null);
   const [arraySourceWinId, setArraySourceWinId] = useState<string | null>(null);
+  const [arrayDraftOptions, setArrayDraftOptions] = useState<MaskWindowArrayOptions | null>(null);
   const [branchNotice, setBranchNotice] = useState<string | null>(null);
+
+  const toggleArraySourceWindow = (win: MaskWindow) => {
+    setArraySourceWinId((prev) => {
+      if (prev === win.id) {
+        setArrayDraftOptions(null);
+        return null;
+      }
+      setArrayDraftOptions({
+        count: 4,
+        pitchNm: getDefaultArrayPitchNm(win),
+        direction: 'right',
+      });
+      return win.id;
+    });
+  };
+
+  useEffect(() => {
+    if (!arraySourceWinId) {
+      setArrayDraftOptions(null);
+    }
+  }, [arraySourceWinId]);
 
   const activeVariant =
     step.variants && step.variants.length > 1 ? getActiveStepVariant(step) : null;
@@ -526,6 +564,24 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
   const windows = litho.windows || [];
   const displayWindows = dragPreviewWindows ?? windows;
 
+  const arrayGhostPreview = useMemo(() => {
+    if (!arraySourceWinId || !arrayDraftOptions) return null;
+    const sourceWin = displayWindows.find((w) => w.id === arraySourceWinId);
+    if (!sourceWin) return null;
+    const res = createMaskWindowArray([sourceWin], sourceWin.id, arrayDraftOptions, waferWidth);
+    const ghosts =
+      arrayDraftOptions.direction === 'center'
+        ? res.windows
+        : res.windows.filter((w) => w.id !== sourceWin.id);
+    return {
+      sourceWinId: sourceWin.id,
+      direction: arrayDraftOptions.direction,
+      totalPlaced: res.totalPlaced,
+      addedCount: res.addedIds.length,
+      ghosts,
+    };
+  }, [arraySourceWinId, arrayDraftOptions, displayWindows, waferWidth]);
+
   useEffect(() => {
     const validIds = new Set(windows.map((w) => w.id));
     setSelectedWindowIds((prev) => {
@@ -562,7 +618,12 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
         (e.key.toLowerCase() === 'z' || (e.key.toLowerCase() === 'y' && !e.shiftKey));
       const isEscape = e.key === 'Escape';
       const isArrow = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
-      if (!isUndoRedo && !isEscape && !isArrow) return;
+      const isDelete =
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey;
+      if (!isUndoRedo && !isEscape && !isArrow && !isDelete) return;
 
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
@@ -602,6 +663,26 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
       }
 
       if (dragStateRef.current) return;
+
+      if (isDelete) {
+        const curSelectedIds = selectedWindowIdsRef.current;
+        if (curSelectedIds.length === 0) return;
+        e.preventDefault();
+        flushKeyboardNudge();
+        const delSet = new Set(curSelectedIds);
+        const latestLitho = latestLithoRef.current;
+        const latestWins = latestLitho.windows || [];
+        const nextWins = latestWins.filter((w) => !delSet.has(w.id));
+        if (nextWins.length !== latestWins.length) {
+          commitLitho({
+            ...latestLitho,
+            windows: nextWins,
+          });
+        }
+        setSelectedWindowIds([]);
+        setArraySourceWinId((prev) => (prev && delSet.has(prev) ? null : prev));
+        return;
+      }
 
       const currentLitho = latestLithoRef.current;
       const currentWindows = liveWindowsRef.current ?? currentLitho.windows ?? [];
@@ -668,7 +749,7 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [isMinimized, handleUndo, handleRedo, scheduleWindowsSync, clearKeyNudgeTimer, flushKeyboardNudge]);
+  }, [isMinimized, handleUndo, handleRedo, scheduleWindowsSync, clearKeyNudgeTimer, flushKeyboardNudge, commitLitho]);
 
   const toggleWindowSelection = (id: string, additive: boolean) => {
     if (additive) {
@@ -802,6 +883,7 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
       res.addedIds.length > 0 ? [res.addedIds[res.addedIds.length - 1]] : [sourceId]
     );
     setArraySourceWinId(null);
+    setArrayDraftOptions(null);
   };
 
   const handleUpdateWindowCoord = (
@@ -1319,6 +1401,19 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
     }
   };
 
+  const currentLithoIdx = lithoSteps.findIndex((l) => l.stepIndex === currentStepIndex);
+  const prevLithoStep =
+    lithoSteps.length > 1
+      ? lithoSteps[
+          ((currentLithoIdx >= 0 ? currentLithoIdx : 0) - 1 + lithoSteps.length) %
+            lithoSteps.length
+        ]
+      : null;
+  const nextLithoStep =
+    lithoSteps.length > 1
+      ? lithoSteps[((currentLithoIdx >= 0 ? currentLithoIdx : -1) + 1) % lithoSteps.length]
+      : null;
+
   if (isMinimized) {
     return (
       <div
@@ -1329,6 +1424,15 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
         }
       >
         <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden">
+          {onJumpToLithoStep && (
+            <LithoStepPager
+              lithoCount={lithoSteps.length}
+              currentOrdinal={currentLithoIdx >= 0 ? currentLithoIdx + 1 : null}
+              prevStep={prevLithoStep}
+              nextStep={nextLithoStep}
+              onJump={onJumpToLithoStep}
+            />
+          )}
           <span className="text-[11px] font-semibold tracking-wider uppercase text-sky-400 shrink-0 hidden md:inline">
             Photomask Track
           </span>
@@ -1495,7 +1599,7 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
     <div
       className={
         overlayExpand
-          ? 'absolute top-0 inset-x-0 z-40 bg-slate-900/95 backdrop-blur-md border border-slate-700 rounded-xl p-2 text-slate-200 shadow-2xl max-h-[58vh] overflow-y-auto'
+          ? 'absolute top-0 inset-x-0 z-40 bg-slate-900/95 backdrop-blur-md border border-slate-700 rounded-xl px-2 sm:px-3 py-2 text-slate-200 shadow-2xl max-h-[58vh] overflow-y-auto'
           : dockPosition === 'bottom'
           ? 'bg-slate-900 border border-slate-800 rounded-xl p-2 text-slate-200 max-h-[42vh] overflow-y-auto'
           : 'bg-slate-900 border border-slate-800 rounded-xl p-2 text-slate-200'
@@ -1504,6 +1608,15 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
       <div className="flex items-start justify-between gap-1.5 pb-1.5 mb-1.5 border-b border-slate-800">
         <div className="flex flex-wrap items-center justify-between gap-1.5 flex-1 min-w-0">
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          {onJumpToLithoStep && (
+            <LithoStepPager
+              lithoCount={lithoSteps.length}
+              currentOrdinal={currentLithoIdx >= 0 ? currentLithoIdx + 1 : null}
+              prevStep={prevLithoStep}
+              nextStep={nextLithoStep}
+              onJump={onJumpToLithoStep}
+            />
+          )}
           <span className="text-[11px] font-semibold tracking-wider uppercase text-sky-400 shrink-0">
             Mask Track
           </span>
@@ -1813,6 +1926,11 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
                     : `Sliding ${featureNounCap}...`
                   : `Resizing ${featureNounCap}...`}
               </span>
+            ) : arrayGhostPreview ? (
+              <span className="text-sky-300 font-semibold">
+                Array Preview: {arrayGhostPreview.totalPlaced} {featureNoun}
+                {arrayGhostPreview.totalPlaced === 1 ? '' : 's'} (dashed ghosts)
+              </span>
             ) : trackMarquee ? (
               <span className="text-sky-300 font-semibold">
                 Selecting {featureNoun}s...
@@ -1906,13 +2024,19 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
                 : 'bg-[#cbd5e1]/90 hover:bg-white text-[#020617]'
               : 'bg-[#f59e0b]/90 hover:bg-[#fbbf24] text-[#020617]';
 
+            const isReplacedByCenterPreview =
+              arrayGhostPreview?.direction === 'center' &&
+              arrayGhostPreview.sourceWinId === win.id;
+
             return (
               <div
                 key={win.id}
                 onClick={(e) => {
                   e.stopPropagation();
                 }}
-                className={`absolute top-0 bottom-0 select-none group/box ${dragState ? '' : 'transition-shadow'} ${blockClasses}`}
+                className={`absolute top-0 bottom-0 select-none group/box ${dragState ? '' : 'transition-shadow'} ${blockClasses} ${
+                  isReplacedByCenterPreview ? 'opacity-40' : ''
+                }`}
                 style={{
                   left: `${leftPct}%`,
                   width: `${widthPct}%`,
@@ -1975,6 +2099,42 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
               </div>
             );
           })}
+
+          {/* Ghost Preview Shapes for 1D Array Setup */}
+          {arrayGhostPreview &&
+            arrayGhostPreview.ghosts.map((ghost, gIdx) => {
+              const leftPct = (ghost.xStart / waferWidth) * 100;
+              const widthPct = Math.max(1.2, ((ghost.xEnd - ghost.xStart) / waferWidth) * 100);
+              const ghostTag =
+                arrayGhostPreview.direction === 'center' ? `#${gIdx + 1}` : `+${gIdx + 1}`;
+              return (
+                <div
+                  key={`editor_arr_ghost_${ghost.id || gIdx}`}
+                  className={`absolute top-0 bottom-0 border-2 border-dashed flex items-center justify-center pointer-events-none z-25 ${
+                    isLightField
+                      ? 'bg-slate-900/55 border-sky-300/95'
+                      : 'bg-sky-400/20 border-sky-300/95'
+                  }`}
+                  style={{
+                    left: `${leftPct}%`,
+                    width: `${widthPct}%`,
+                    boxShadow: '0 0 0 1px rgba(56, 189, 248, 0.25) inset',
+                    ...(isLightField
+                      ? {
+                          backgroundImage:
+                            'repeating-linear-gradient(135deg, rgba(125,211,252,0.18) 0, rgba(125,211,252,0.18) 4px, transparent 4px, transparent 8px)',
+                        }
+                      : {}),
+                  }}
+                >
+                  {widthPct >= 3.2 && (
+                    <span className="font-mono text-[9.5px] font-bold px-1 rounded bg-slate-950/75 text-sky-200 border border-sky-400/40 truncate">
+                      {ghostTag}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
 
           {/* Global Substrate Alignment Mark Fiducials on Track */}
           {alignmentMarks.map((mark) => {
@@ -2344,9 +2504,7 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
                     setShowCoordRows(true);
                     setSelectedWindowIds([singleSelectedWin.id]);
                     setOpenWinBind(null);
-                    setArraySourceWinId((prev) =>
-                      prev === singleSelectedWin.id ? null : singleSelectedWin.id
-                    );
+                    toggleArraySourceWindow(singleSelectedWin);
                   }}
                   className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium transition-colors disabled:opacity-40 disabled:pointer-events-none ${
                     singleSelectedWin && arraySourceWinId === singleSelectedWin.id
@@ -2588,9 +2746,7 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
                               e.stopPropagation();
                               setSelectedWindowIds([win.id]);
                               setOpenWinBind(null);
-                              setArraySourceWinId((prev) =>
-                                prev === win.id ? null : win.id
-                              );
+                              toggleArraySourceWindow(win);
                             }}
                             className={`p-0.5 rounded transition-colors ${
                               isArrayOpen
@@ -2623,8 +2779,13 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
                         waferWidth={waferWidth}
                         featureNounCap={featureNounCap}
                         unit="um"
+                        options={arrayDraftOptions || undefined}
+                        onOptionsChange={setArrayDraftOptions}
                         onApply={(opts) => handleCreateWindowArray(win.id, opts)}
-                        onClose={() => setArraySourceWinId(null)}
+                        onClose={() => {
+                          setArraySourceWinId(null);
+                          setArrayDraftOptions(null);
+                        }}
                       />
                     )}
 
@@ -2671,6 +2832,201 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
           </div>
         );
       })()}
+    </div>
+  );
+};
+
+interface LithoStepPagerProps {
+  lithoCount: number;
+  currentOrdinal: number | null;
+  prevStep: LithoStepQuickNav | null;
+  nextStep: LithoStepQuickNav | null;
+  onJump: (stepIndex: number) => void;
+}
+
+const LithoStepPager: React.FC<LithoStepPagerProps> = ({
+  lithoCount,
+  currentOrdinal,
+  prevStep,
+  nextStep,
+  onJump,
+}) => (
+  <div className="inline-flex items-center h-6 rounded-md border border-slate-700 bg-slate-950/90 divide-x divide-slate-800 overflow-hidden shrink-0">
+    <button
+      type="button"
+      disabled={!prevStep}
+      onClick={() => prevStep && onJump(prevStep.stepIndex)}
+      className="flex items-center justify-center w-6 h-full text-slate-300 hover:text-sky-300 hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+      title={
+        prevStep
+          ? `Previous Litho: #${prevStep.stepNumber} · ${prevStep.title}${
+              prevStep.maskName ? ` (${prevStep.maskName})` : ''
+            }`
+          : lithoCount === 0
+          ? 'No lithography steps in flow'
+          : 'Only 1 lithography step in flow'
+      }
+      aria-label="Previous Photolithography Step"
+    >
+      <ChevronLeft className="w-3 h-3" />
+    </button>
+    <span
+      className={`w-10 text-center text-[10px] font-mono tabular-nums whitespace-nowrap select-none ${
+        currentOrdinal !== null ? 'text-sky-300 font-semibold' : 'text-slate-400'
+      }`}
+      title={
+        lithoCount === 0
+          ? 'No lithography steps in flow'
+          : currentOrdinal !== null
+          ? `Photolithography step ${currentOrdinal} of ${lithoCount}`
+          : `${lithoCount} lithography ${lithoCount === 1 ? 'step' : 'steps'} in flow`
+      }
+    >
+      {lithoCount === 0
+        ? '0/0'
+        : currentOrdinal !== null
+        ? `${currentOrdinal}/${lithoCount}`
+        : `–/${lithoCount}`}
+    </span>
+    <button
+      type="button"
+      disabled={!nextStep}
+      onClick={() => nextStep && onJump(nextStep.stepIndex)}
+      className="flex items-center justify-center w-6 h-full text-slate-300 hover:text-sky-300 hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+      title={
+        nextStep
+          ? `Next Litho: #${nextStep.stepNumber} · ${nextStep.title}${
+              nextStep.maskName ? ` (${nextStep.maskName})` : ''
+            }`
+          : lithoCount === 0
+          ? 'No lithography steps in flow'
+          : 'Only 1 lithography step in flow'
+      }
+      aria-label="Next Photolithography Step"
+    >
+      <ChevronRight className="w-3 h-3" />
+    </button>
+  </div>
+);
+
+interface PhotomaskInactiveRibbonProps {
+  activeStepLabel: string;
+  currentStepIndex: number;
+  lithoSteps: LithoStepQuickNav[];
+  onJumpToLithoStep: (stepIndex: number) => void;
+  onOpenMaskLevels?: () => void;
+}
+
+export const PhotomaskInactiveRibbon: React.FC<PhotomaskInactiveRibbonProps> = ({
+  activeStepLabel,
+  currentStepIndex,
+  lithoSteps,
+  onJumpToLithoStep,
+  onOpenMaskLevels,
+}) => {
+  const prevLitho =
+    lithoSteps.length > 0
+      ? [...lithoSteps].reverse().find((l) => l.stepIndex < currentStepIndex) ??
+        lithoSteps[lithoSteps.length - 1]
+      : null;
+  const nextLitho =
+    lithoSteps.length > 0
+      ? lithoSteps.find((l) => l.stepIndex > currentStepIndex) ?? lithoSteps[0]
+      : null;
+
+  return (
+    <div className="h-9 bg-slate-900/90 border border-slate-800 rounded-xl px-2 sm:px-3 text-slate-200 flex items-center justify-between gap-1.5 sm:gap-2 min-w-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden">
+        <LithoStepPager
+          lithoCount={lithoSteps.length}
+          currentOrdinal={null}
+          prevStep={prevLitho}
+          nextStep={nextLitho}
+          onJump={onJumpToLithoStep}
+        />
+        <span className="text-[11px] font-semibold tracking-wider uppercase text-slate-400 shrink-0 hidden md:inline">
+          Photomask Track
+        </span>
+        <span className="text-[11px] font-semibold tracking-wider uppercase text-slate-400 shrink-0 md:hidden">
+          Mask
+        </span>
+        <span className="text-xs text-slate-700 shrink-0">·</span>
+        {lithoSteps.length === 0 ? (
+          <span className="text-[11px] text-slate-500 truncate">
+            No lithography steps in flow
+          </span>
+        ) : (
+          <span className="text-[11px] text-slate-400 truncate">
+            No mask on {activeStepLabel}
+          </span>
+        )}
+      </div>
+
+      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        {lithoSteps.length > 0 && nextLitho && (
+          lithoSteps.length <= 5 ? (
+            <div className="hidden sm:inline-flex items-center h-6 rounded-md border border-slate-700/80 bg-slate-950/90 divide-x divide-slate-800 overflow-hidden shrink-0">
+              {lithoSteps.map((l) => {
+                const isNextTarget = l.stepIndex === nextLitho.stepIndex;
+                return (
+                  <button
+                    key={l.stepIndex}
+                    type="button"
+                    onClick={() => onJumpToLithoStep(l.stepIndex)}
+                    className={`px-1.5 h-full font-mono text-[10px] font-medium whitespace-nowrap transition-colors ${
+                      isNextTarget
+                        ? 'text-sky-300 hover:bg-sky-500/20'
+                        : 'text-slate-300 hover:text-sky-300 hover:bg-slate-800'
+                    } ${l.enabled === false ? 'opacity-50 line-through' : ''}`}
+                    title={`Jump to Litho #${l.stepNumber}: ${l.title}${
+                      l.maskName ? ` (${l.maskName})` : ''
+                    }${l.enabled === false ? ' [Disabled]' : ''}`}
+                  >
+                    #{l.stepNumber}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <select
+              value=""
+              onChange={(e) => {
+                const idx = parseInt(e.target.value, 10);
+                if (Number.isFinite(idx)) {
+                  onJumpToLithoStep(idx);
+                }
+              }}
+              aria-label="Jump to Photolithography Step"
+              className="h-6 rounded-md border border-slate-700/80 bg-slate-950/90 text-sky-300 font-mono text-[10px] font-medium px-1.5 focus:outline-none cursor-pointer max-w-[140px] sm:max-w-[180px]"
+            >
+              <option value="" disabled className="bg-slate-900 text-slate-400">
+                Litho ({lithoSteps.length}) ▾
+              </option>
+              {lithoSteps.map((l) => (
+                <option
+                  key={l.stepIndex}
+                  value={l.stepIndex}
+                  className="bg-slate-900 text-slate-100"
+                >
+                  #{l.stepNumber} · {l.maskName || l.title}
+                </option>
+              ))}
+            </select>
+          )
+        )}
+
+        {onOpenMaskLevels && (
+          <button
+            type="button"
+            onClick={onOpenMaskLevels}
+            className="flex items-center gap-1 px-1.5 sm:px-2 py-0.5 text-[11px] font-medium rounded-md bg-slate-800 hover:bg-slate-700 text-sky-400 hover:text-sky-300 border border-slate-700 transition-colors whitespace-nowrap shrink-0"
+            title="Open Photolithography Mask Levels Panel"
+          >
+            <Scan className="w-3 h-3" />
+            <span className="hidden sm:inline">Masks</span>
+          </button>
+        )}
+      </div>
     </div>
   );
 };

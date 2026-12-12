@@ -36,6 +36,7 @@ import {
   collectZLandmarks,
 } from '../lib/piecewiseZScale';
 import { PiecewiseZPopover, CustomZCanvasTool, BufferedNumberInput } from './PiecewiseZPopover';
+import { ProcessNotesButton } from './ProcessNotesButton';
 import { copySvgElementToClipboard } from '../lib/batchExportUtils';
 import { isLightHexColor } from '../lib/appSettings';
 import {
@@ -81,6 +82,7 @@ import {
   Pause,
   SkipBack,
   SkipForward,
+  Pencil,
 } from 'lucide-react';
 
 interface PinnedMeasurement {
@@ -215,6 +217,10 @@ interface CrossSectionCanvasProps {
   flowId?: string;
   thicknessUnit?: ThicknessUnit;
   title?: string;
+  flowDescription?: string;
+  activeSubstrateColor?: string;
+  onUpdateTitle?: (title: string) => void;
+  onUpdateDescription?: (description: string) => void;
   stepNumber?: number;
   totalSteps?: number;
   activeStepTitle?: string;
@@ -312,6 +318,10 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   flowId,
   thicknessUnit = 'nm',
   title,
+  flowDescription,
+  activeSubstrateColor,
+  onUpdateTitle,
+  onUpdateDescription,
   stepNumber,
   totalSteps,
   activeStepTitle,
@@ -467,6 +477,13 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [isCssFullscreen, setIsCssFullscreen] = useState<boolean>(false);
   const isAnyFullscreen = isFullscreen || isCssFullscreen;
+
+  const [isEditingFlowTitle, setIsEditingFlowTitle] = useState<boolean>(false);
+  const [flowTitleDraft, setFlowTitleDraft] = useState<string>(title || '');
+
+  useEffect(() => {
+    setFlowTitleDraft(title || '');
+  }, [title]);
 
   // Vertical Z-exaggeration factor (essential in semiconductor CAD)
   const [internalZScale, setInternalZScale] = useState<number>(2.0);
@@ -1620,7 +1637,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     setActiveMeasureLabelOffsetPx(DEFAULT_MEASURE_LABEL_OFFSET_PX);
   }, [flowId]);
 
-  // Clear locked viewport metrics when shared Y or piecewise mode changes (locally or from Process Figure)
+  // Clear locked viewport metrics when shared Y or piecewise mode changes (locally or from Process Flow Chart)
   useEffect(() => {
     setLockedMetrics(null);
   }, [lockSharedYScale, piecewiseMode]);
@@ -3722,61 +3739,123 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       className={
         isCssFullscreen
           ? 'fixed inset-0 z-[70] w-screen h-dvh flex flex-col bg-slate-950 overflow-hidden select-none'
-          : 'relative flex flex-col h-full bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden shadow-2xl select-none'
+          : 'relative z-20 flex flex-col h-full bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden shadow-2xl select-none'
       }
     >
-      {/* Top CAD Control Bar - Fixed single-row height across all steps so Lock Y scale never shifts */}
-      <div className="relative z-30 flex items-center gap-1.5 px-2 h-8 shrink-0 bg-slate-900 border-b border-slate-800 text-xs min-w-0">
-        {/* Pinned Top-Left: Active Step Context & Badges (display toggles stay in the top bar) */}
-        <div
-          className={`${
-            isCssFullscreen ? 'flex' : 'hidden lg:flex'
-          } items-center gap-1.5 min-w-[48px] flex-1 h-6 overflow-hidden`}
-        >
-          {stepNumber !== undefined && (
-            <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700/80 text-slate-300 font-mono text-[10px] font-semibold tabular-nums whitespace-nowrap shrink-0">
-              {stepNumber === 0 ? 'Sub' : `#${stepNumber}/${totalSteps}`}
-            </span>
-          )}
-          {activeStepTitle && (
+      {/* Viewport Context Header: Active Process Name + Notes on Left, Active Step Breadcrumb on Right */}
+      <div className="relative z-40 flex items-center justify-between gap-2 px-2.5 h-8 shrink-0 bg-slate-950/90 border-b border-slate-800 text-xs min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          {activeSubstrateColor && (
             <span
-              className={`font-medium truncate text-[11px] ${
-                activeStepDisabled
-                  ? 'text-slate-400 line-through'
-                  : 'text-sky-400'
-              }`}
-            >
-              {activeStepTitle}
-            </span>
+              className="w-2 h-2 rounded-[2px] shrink-0"
+              style={{ backgroundColor: activeSubstrateColor }}
+            />
           )}
-          {activeStepDisabled && (
-            <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 font-mono text-[9px] font-semibold shrink-0">
-              Disabled
-            </span>
+          {title !== undefined && (
+            isEditingFlowTitle && onUpdateTitle ? (
+              <input
+                type="text"
+                autoFocus
+                value={flowTitleDraft}
+                onChange={(e) => setFlowTitleDraft(e.target.value)}
+                onBlur={() => {
+                  setIsEditingFlowTitle(false);
+                  if (flowTitleDraft.trim()) {
+                    onUpdateTitle(flowTitleDraft.trim());
+                  } else {
+                    setFlowTitleDraft(title || '');
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    setIsEditingFlowTitle(false);
+                    if (flowTitleDraft.trim()) {
+                      onUpdateTitle(flowTitleDraft.trim());
+                    } else {
+                      setFlowTitleDraft(title || '');
+                    }
+                  } else if (e.key === 'Escape') {
+                    setFlowTitleDraft(title || '');
+                    setIsEditingFlowTitle(false);
+                  }
+                }}
+                className="px-1.5 py-0.5 rounded bg-slate-900 border border-sky-500 text-xs font-semibold text-slate-50 focus:outline-none min-w-0 max-w-[240px]"
+                aria-label="Active process flow name"
+              />
+            ) : onUpdateTitle ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setFlowTitleDraft(title || '');
+                  setIsEditingFlowTitle(true);
+                }}
+                className="group/canvas-title flex items-center gap-1 px-1.5 py-0.5 -ml-1.5 rounded hover:bg-slate-800/80 transition-colors min-w-0 text-left"
+                title="Click to rename active process flow"
+              >
+                <span className="text-xs font-semibold text-slate-100 group-hover/canvas-title:text-sky-300 truncate transition-colors">
+                  {title}
+                </span>
+                <Pencil className="w-2.5 h-2.5 text-slate-500 opacity-0 group-hover/canvas-title:opacity-100 transition-opacity shrink-0" />
+              </button>
+            ) : (
+              <span className="text-xs font-semibold text-slate-100 truncate">
+                {title}
+              </span>
+            )
           )}
-          {title && (
-            <span className="font-semibold text-slate-400 truncate text-[10px] hidden xl:inline max-w-[140px]">
-              · {title}
-            </span>
-          )}
-          {activeStepSide === 'back' && (
-            <span className="px-1 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono text-[9px] font-semibold shrink-0">
-              -Z
-            </span>
-          )}
-          {activeStepSide === 'both' && (
-            <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono text-[9px] font-semibold shrink-0">
-              ±Z
-            </span>
+          {onUpdateDescription && (
+            <ProcessNotesButton
+              description={flowDescription}
+              onUpdateDescription={onUpdateDescription}
+              align="left"
+              compact
+              showLabel
+            />
           )}
         </div>
 
-        {/* Right Region: Pinned Z-Scale Group + Single-Row Scrollable Tool Strip */}
-        <div
-          className={`flex items-center justify-end gap-1 min-w-0 ${
-            isCssFullscreen ? 'flex-initial shrink' : 'flex-1 lg:flex-initial shrink'
-          }`}
-        >
+        {(stepNumber !== undefined || activeStepTitle) && (
+          <div className="flex items-center gap-1.5 min-w-0 justify-end max-w-[52%] shrink">
+            {stepNumber !== undefined && (
+              <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700/80 text-slate-300 font-mono text-[10px] font-semibold tabular-nums whitespace-nowrap shrink-0">
+                {stepNumber === 0 ? 'Sub' : `#${stepNumber}/${totalSteps}`}
+              </span>
+            )}
+            {activeStepTitle && (
+              <span
+                className={`font-medium truncate text-[11px] hidden sm:inline ${
+                  activeStepDisabled
+                    ? 'text-slate-400 line-through'
+                    : 'text-sky-400'
+                }`}
+                title={activeStepTitle}
+              >
+                {activeStepTitle}
+              </span>
+            )}
+            {activeStepDisabled && (
+              <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 font-mono text-[9px] font-semibold shrink-0">
+                Disabled
+              </span>
+            )}
+            {activeStepSide === 'back' && (
+              <span className="px-1 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono text-[9px] font-semibold shrink-0">
+                -Z
+              </span>
+            )}
+            {activeStepSide === 'both' && (
+              <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono text-[9px] font-semibold shrink-0">
+                ±Z
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Top CAD Control Bar - Fixed single-row height across all steps so Lock Y scale never shifts */}
+      <div className="relative z-30 flex items-center justify-between gap-1.5 px-2 h-8 shrink-0 bg-slate-900 border-b border-slate-800 text-xs min-w-0">
+        {/* Display Toggles, Scale, Measurement & Export Controls */}
+        <div className="flex items-center justify-between gap-1.5 min-w-0 flex-1">
           {/* Scale Group: Z-Scale, Lock Y, Piecewise Z-Map (kept outside overflow-x-auto so popover never clips) */}
           <div className="inline-flex items-center h-6 rounded-md border border-slate-700 bg-slate-800 divide-x divide-slate-700/80 shrink-0">
             <div

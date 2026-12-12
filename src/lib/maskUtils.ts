@@ -1055,6 +1055,54 @@ export function deleteMaskFromFlow(
 }
 
 /**
+ * Deletes every unassigned mask level in the flow while preserving all assigned reticles
+ * (including reticles assigned to inactive step variants) and clearing stale GDS layer links.
+ */
+export function deleteAllUnassignedMasksFromFlow(flow: ProcessFlow): {
+  flow: ProcessFlow;
+  removedCount: number;
+  removedIds: string[];
+} {
+  const existingMasks = flow.masks || [];
+  const removedIds: string[] = [];
+  const keptMasks: PhotomaskLevel[] = [];
+
+  for (const m of existingMasks) {
+    if (isMaskAssignedInFlow(flow, m)) {
+      keptMasks.push(m);
+    } else {
+      removedIds.push(m.id);
+    }
+  }
+
+  if (removedIds.length === 0) {
+    return { flow, removedCount: 0, removedIds: [] };
+  }
+
+  const removedSet = new Set(removedIds);
+  const updatedGdsLayout = flow.gdsLayout
+    ? {
+        ...flow.gdsLayout,
+        layers: flow.gdsLayout.layers.map((l) =>
+          l.assignedMaskId && removedSet.has(l.assignedMaskId)
+            ? { ...l, assignedMaskId: undefined }
+            : l
+        ),
+      }
+    : flow.gdsLayout;
+
+  return {
+    flow: {
+      ...flow,
+      masks: keptMasks,
+      gdsLayout: updatedGdsLayout,
+    },
+    removedCount: removedIds.length,
+    removedIds,
+  };
+}
+
+/**
  * Calculates authentic cleanroom lithography metrics for a mask level,
  * accounting for both Dark-Field (blocks = apertures) and Light-Field (blocks = chrome blockers).
  */

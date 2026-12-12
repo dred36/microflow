@@ -38,7 +38,7 @@ import {
 import { Header } from './components/Header';
 import { ProcessFlowSidebar } from './components/ProcessFlowSidebar';
 import { CrossSectionCanvas } from './components/CrossSectionCanvas';
-import { MaskEditor } from './components/MaskEditor';
+import { MaskEditor, PhotomaskInactiveRibbon, LithoStepQuickNav } from './components/MaskEditor';
 import { StepEditor } from './components/StepEditor';
 import { MultiStepFlowView } from './components/MultiStepFlowView';
 import { MaterialsModal } from './components/MaterialsModal';
@@ -49,6 +49,7 @@ import { ProcessPropertiesModal } from './components/ProcessPropertiesModal';
 import { ProcessSpecModal } from './components/ProcessSpecModal';
 import { WaferEdgeModal } from './components/WaferEdgeModal';
 import { PresetPickerModal } from './components/PresetPickerModal';
+import { PresetLibraryModal } from './components/PresetLibraryModal';
 import { MaskLevelsModal } from './components/MaskLevelsModal';
 import { VariablesModal } from './components/VariablesModal';
 import { VariantManagerModal } from './components/VariantManagerModal';
@@ -82,7 +83,10 @@ import {
 } from './lib/appSettings';
 import { SubstrateEditor } from './components/SubstrateEditor';
 import { resolveFlowParameters } from './lib/variableUtils';
-import { syncActiveVariantSnapshot } from './lib/variantUtils';
+import {
+  syncActiveVariantSnapshot,
+  sanitizeProjectFlowVariants,
+} from './lib/variantUtils';
 import { PiecewiseZMode, CustomZZonesConfig } from './lib/piecewiseZScale';
 import {
   ensureFlowMasks,
@@ -90,6 +94,7 @@ import {
   attachNewMaskToLithoStep,
 } from './lib/maskUtils';
 import { ensureFlowBlocks, createBlock, assignStepToBlock } from './lib/blockUtils';
+import { ModulePreset, insertPresetModuleIntoFlow } from './lib/modulePresets';
 import { DEFAULT_MATERIALS } from './lib/materials';
 import {
   getEtchRecipes,
@@ -104,7 +109,7 @@ import {
 } from './lib/waferEdgeSimulator';
 import { downloadProcessFlowCsv } from './lib/csvExportUtils';
 import { ThicknessUnit } from './lib/units';
-import { ListOrdered, Layers as LayersIcon, Sliders as SlidersIcon, X, Minimize, ChevronLeft, ChevronRight, Play, Pause, FileText } from 'lucide-react';
+import { ListOrdered, Layers as LayersIcon, Sliders as SlidersIcon, X, Minimize, ChevronLeft, ChevronRight, Play, Pause } from 'lucide-react';
 
 export default function App() {
   // Load initial project/process from localStorage if present, or fallback to CMOS preset
@@ -311,6 +316,7 @@ export default function App() {
 
   // Modals state
   const [showPresets, setShowPresets] = useState<boolean>(false);
+  const [showPresetLibrary, setShowPresetLibrary] = useState<boolean>(false);
   const [importFlowModal, setImportFlowModal] = useState<{
     open: boolean;
     initialMode: FlowImportMode;
@@ -321,7 +327,7 @@ export default function App() {
   const [showToolLibrary, setShowToolLibrary] = useState<boolean>(false);
   const [showMaskLevels, setShowMaskLevels] = useState<boolean>(false);
   const [focusMaskId, setFocusMaskId] = useState<string | undefined>(undefined);
-  const [maskLevelsInitialTab, setMaskLevelsInitialTab] = useState<'apertures' | 'stack' | 'gds'>('apertures');
+  const [maskLevelsInitialTab, setMaskLevelsInitialTab] = useState<'apertures' | 'stack' | 'gds'>('stack');
   const [showVariables, setShowVariables] = useState<boolean>(false);
   const [showVariantManager, setShowVariantManager] = useState<boolean>(false);
   const [showPropertiesManager, setShowPropertiesManager] = useState<boolean>(false);
@@ -382,31 +388,6 @@ export default function App() {
   const [isBrowserFullscreen, setIsBrowserFullscreen] = useState<boolean>(false);
   const [isFocusFullscreen, setIsFocusFullscreen] = useState<boolean>(false);
   const isFullScreenDisplay = isBrowserFullscreen || isFocusFullscreen;
-
-  const [isEditingMobileTitle, setIsEditingMobileTitle] = useState<boolean>(false);
-  const [mobileTitleInput, setMobileTitleInput] = useState<string>(flow.title);
-  const [mobileDescOpen, setMobileDescOpen] = useState<boolean>(false);
-  const [mobileDescDraft, setMobileDescDraft] = useState<string>(flow.description || '');
-
-  useEffect(() => {
-    setMobileTitleInput(flow.title);
-  }, [flow.title]);
-
-  useEffect(() => {
-    setMobileDescDraft(flow.description || '');
-  }, [flow.description]);
-
-  const handleMobileTitleSubmit = () => {
-    setIsEditingMobileTitle(false);
-    if (mobileTitleInput.trim()) {
-      handleUpdateTitle(mobileTitleInput.trim());
-    }
-  };
-
-  const handleMobileDescriptionSave = () => {
-    handleUpdateDescription(mobileDescDraft.trim());
-    setMobileDescOpen(false);
-  };
 
   useEffect(() => {
     const handleFsChange = () => {
@@ -717,6 +698,22 @@ export default function App() {
   const isSubstrateActive = activeStepIndex === -1;
   const activeStep = !isSubstrateActive ? flow.steps[activeStepIndex] : undefined;
 
+  const lithoSteps = useMemo<LithoStepQuickNav[]>(() => {
+    const list: LithoStepQuickNav[] = [];
+    flow.steps.forEach((step, idx) => {
+      if (step.type === 'lithography') {
+        list.push({
+          stepIndex: idx,
+          stepNumber: idx + 1,
+          title: step.title,
+          maskName: step.lithography?.maskName,
+          enabled: step.enabled,
+        });
+      }
+    });
+    return list;
+  }, [flow.steps]);
+
   const isSacrificialReleaseStep =
     !isSubstrateActive &&
     activeStep?.type === 'strip' &&
@@ -808,6 +805,7 @@ export default function App() {
       ...Object.keys(next),
     ]) as Set<keyof ProcessFlow>;
     for (const k of keys) {
+      if (k === 'zScaling') continue;
       if (k === 'blocks') {
         const prevBlocks = prev.blocks || [];
         const nextBlocks = next.blocks || [];
@@ -834,6 +832,12 @@ export default function App() {
 
   const canCoalesceFlowEdit = (prev: ProcessFlow, next: ProcessFlow): boolean => {
     if (prev.steps.length !== next.steps.length) return false;
+    if (
+      prev.activeFlowVariantId !== next.activeFlowVariantId ||
+      (prev.flowVariants?.length ?? 0) !== (next.flowVariants?.length ?? 0)
+    ) {
+      return false;
+    }
     for (let i = 0; i < prev.steps.length; i++) {
       const ps = prev.steps[i];
       const ns = next.steps[i];
@@ -879,9 +883,12 @@ export default function App() {
           s.id === targetSub.id ? { ...s, flow: nextFlow } : s
         ),
       };
-      return sharedChanged
+      const resourceSynced = sharedChanged
         ? syncProjectSharedResources(rawNextProj, targetSub.id)
         : rawNextProj;
+      return nextFlow.steps !== prevFlow.steps
+        ? sanitizeProjectFlowVariants(resourceSynced)
+        : resourceSynced;
     },
     []
   );
@@ -1601,6 +1608,30 @@ export default function App() {
     setSaveSession({ omitGds: false, exportScope: 'project' });
     setIsPlaying(false);
     setShowPresets(false);
+    setShowPresetLibrary(false);
+  };
+
+  const handleInsertPresetModule = (
+    preset: ModulePreset,
+    options: {
+      customName: string;
+      customColor: string;
+      placement: 'end' | 'after-selected';
+    }
+  ) => {
+    const curFlow = flowRef.current;
+    const curIdx = activeStepIndexRef.current;
+    const { flow: nextFlow, firstStepIndex } = insertPresetModuleIntoFlow(curFlow, preset, {
+      customName: options.customName,
+      customColor: options.customColor,
+      placement: options.placement,
+      afterStepIndex: curIdx,
+    });
+    commitFlow(nextFlow);
+    if (firstStepIndex >= 0) {
+      setActiveStepIndex(firstStepIndex);
+      setIsPlaying(false);
+    }
   };
 
   const handleUpdateMaterials = (updatedMats: Material[]) => {
@@ -2039,6 +2070,7 @@ export default function App() {
 
       if (
         showPresets ||
+        showPresetLibrary ||
         importFlowModal.open ||
         showMaterials ||
         showEtchLibrary ||
@@ -2057,8 +2089,6 @@ export default function App() {
         showSettings ||
         showAbout ||
         helpModal.open ||
-        isEditingMobileTitle ||
-        mobileDescOpen ||
         hasVisibleOverlay()
       ) {
         return;
@@ -2090,6 +2120,7 @@ export default function App() {
     handleUndoFlow,
     handleRedoFlow,
     showPresets,
+    showPresetLibrary,
     importFlowModal.open,
     showMaterials,
     showEtchLibrary,
@@ -2108,8 +2139,6 @@ export default function App() {
     showSettings,
     showAbout,
     helpModal.open,
-    isEditingMobileTitle,
-    mobileDescOpen,
     isFocusFullscreen,
     isMaskTrackOpen,
     activeStep?.type,
@@ -2123,12 +2152,10 @@ export default function App() {
       {/* Top Application Header (hidden in Focus Full Screen fallback mode) */}
       {!isFocusFullscreen && (
         <Header
-          flow={flow}
           thicknessUnit={thicknessUnit}
           onChangeThicknessUnit={setThicknessUnit}
-          onUpdateTitle={handleUpdateTitle}
-          onUpdateDescription={handleUpdateDescription}
           onOpenPresets={() => setShowPresets(true)}
+          onOpenPresetLibrary={() => setShowPresetLibrary(true)}
           onOpenMaterials={() => setShowMaterials(true)}
           onOpenEtchLibrary={() => setShowEtchLibrary(true)}
           onOpenToolLibrary={() => setShowToolLibrary(true)}
@@ -2139,10 +2166,14 @@ export default function App() {
           onOpenVariables={() => setShowVariables(true)}
           variableCount={flow.variables?.length || 0}
           onOpenVariantManager={() => setShowVariantManager(true)}
-          variantStepCount={flow.steps.filter((s) => s.variants && s.variants.length > 1).length}
+          variantStepCount={project.substrates.reduce(
+            (sum, sub) =>
+              sum + sub.flow.steps.filter((s) => s.variants && s.variants.length > 1).length,
+            0
+          )}
           onOpenPropertiesManager={() => setShowPropertiesManager(true)}
           onOpenSpecManager={() => setShowSpecManager(true)}
-          specCount={flow.specifications?.length || 0}
+          specCount={project.specifications?.length ?? flow.specifications?.length ?? 0}
           onOpenEdgeSimulator={() => setShowEdgeSimulator(true)}
           onOpenRunSheet={() => setShowRunSheet(true)}
           onOpenMultiStepView={() => setShowMultiStep(true)}
@@ -2261,6 +2292,8 @@ export default function App() {
                 }}
                 onOpenVariables={() => setShowVariables(true)}
                 onOpenMaterials={() => setShowMaterials(true)}
+                onUpdateTitle={handleUpdateTitle}
+                onUpdateDescription={handleUpdateDescription}
               />
             </div>
           </aside>
@@ -2271,38 +2304,64 @@ export default function App() {
           style={{ backgroundColor: effectiveAppBg }}
           className="flex-1 flex flex-col h-full p-1.5 sm:p-3 overflow-hidden gap-2 min-w-0"
         >
-          {!isFocusFullscreen && activeStep && activeStep.type === 'lithography' && (
+          {!isFocusFullscreen && (
             <div className="h-9 shrink-0 relative z-[35]">
-              <MaskEditor
-                step={activeStep}
-                waferWidth={flow.substrateWidth}
-                onUpdateStep={handleUpdateStep}
-                onOpenMaskLevels={() => {
-                  setFocusMaskId(activeStep.lithography?.maskId);
-                  setMaskLevelsInitialTab('apertures');
-                  setShowMaskLevels(true);
-                }}
-                alignmentMarks={flow.alignmentMarks || []}
-                onUpdateAlignmentMarks={(marks: GlobalAlignmentMark[]) => {
-                  commitFlow(
-                    (prev) =>
-                      resolveFlowParameters({
-                        ...prev,
-                        alignmentMarks: marks,
-                      }),
-                    'alignment-marks'
-                  );
-                }}
-                isMinimized={!isMaskTrackOpen}
-                onToggleMinimize={() => setIsMaskTrackOpen((prev) => !prev)}
-                isPinned={isMaskTrackPinned}
-                onTogglePin={() => setIsMaskTrackPinned((prev) => !prev)}
-                dockPosition="top"
-                overlayExpand={true}
-                variables={flow.variables || []}
-                onCreateVariable={handleCreateVariable}
-                onOpenVariablesModal={() => setShowVariables(true)}
-              />
+              {activeStep && activeStep.type === 'lithography' ? (
+                <MaskEditor
+                  step={activeStep}
+                  waferWidth={flow.substrateWidth}
+                  onUpdateStep={handleUpdateStep}
+                  onOpenMaskLevels={() => {
+                    setFocusMaskId(activeStep.lithography?.maskId);
+                    setMaskLevelsInitialTab('stack');
+                    setShowMaskLevels(true);
+                  }}
+                  alignmentMarks={flow.alignmentMarks || []}
+                  onUpdateAlignmentMarks={(marks: GlobalAlignmentMark[]) => {
+                    commitFlow(
+                      (prev) =>
+                        resolveFlowParameters({
+                          ...prev,
+                          alignmentMarks: marks,
+                        }),
+                      'alignment-marks'
+                    );
+                  }}
+                  isMinimized={!isMaskTrackOpen}
+                  onToggleMinimize={() => setIsMaskTrackOpen((prev) => !prev)}
+                  isPinned={isMaskTrackPinned}
+                  onTogglePin={() => setIsMaskTrackPinned((prev) => !prev)}
+                  dockPosition="top"
+                  overlayExpand={true}
+                  variables={flow.variables || []}
+                  onCreateVariable={handleCreateVariable}
+                  onOpenVariablesModal={() => setShowVariables(true)}
+                  lithoSteps={lithoSteps}
+                  currentStepIndex={activeStepIndex}
+                  onJumpToLithoStep={(idx) => {
+                    setActiveStepIndex(idx);
+                    setIsPlaying(false);
+                  }}
+                />
+              ) : (
+                <PhotomaskInactiveRibbon
+                  activeStepLabel={
+                    isSubstrateActive
+                      ? 'Starting Substrate'
+                      : `Step #${activeStepIndex + 1}`
+                  }
+                  currentStepIndex={activeStepIndex}
+                  lithoSteps={lithoSteps}
+                  onJumpToLithoStep={(idx) => {
+                    setActiveStepIndex(idx);
+                    setIsPlaying(false);
+                  }}
+                  onOpenMaskLevels={() => {
+                    setFocusMaskId(undefined);
+                    setShowMaskLevels(true);
+                  }}
+                />
+              )}
             </div>
           )}
 
@@ -2329,6 +2388,10 @@ export default function App() {
               flowId={flow.id}
               thicknessUnit={thicknessUnit}
               title={flow.title}
+              flowDescription={flow.description}
+              activeSubstrateColor={activeSubstrate.color}
+              onUpdateTitle={handleUpdateTitle}
+              onUpdateDescription={handleUpdateDescription}
               stepNumber={isSubstrateActive ? 0 : activeStepIndex + 1}
               totalSteps={flow.steps.length}
               activeStepTitle={
@@ -2491,7 +2554,7 @@ export default function App() {
                   showOutlines={canvasShowOutlines}
                   onOpenMaskLevelsModal={(maskId) => {
                     setFocusMaskId(maskId);
-                    setMaskLevelsInitialTab('apertures');
+                    setMaskLevelsInitialTab('stack');
                     setShowMaskLevels(true);
                   }}
                   onCreateBlock={(name) => {
@@ -2526,132 +2589,6 @@ export default function App() {
           </aside>
         )}
       </div>
-
-      {/* Mobile-Only Process Flow Name & Description Info Bar (< md) — Directly Over Process Step Buttons */}
-      {!isFocusFullscreen && (
-        <div className="md:hidden relative z-[42] shrink-0 px-2.5 py-1 border-t border-slate-800 bg-slate-900/95 flex items-center justify-between gap-2 select-none">
-          <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            {isEditingMobileTitle ? (
-              <input
-                type="text"
-                value={mobileTitleInput}
-                onChange={(e) => setMobileTitleInput(e.target.value)}
-                onBlur={handleMobileTitleSubmit}
-                onKeyDown={(e) => e.key === 'Enter' && handleMobileTitleSubmit()}
-                autoFocus
-                className="w-full px-2 py-0.5 rounded bg-slate-950 border border-sky-500 text-xs font-semibold text-slate-50 focus:outline-none min-w-0"
-              />
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileTitleInput(flow.title);
-                  setIsEditingMobileTitle(true);
-                }}
-                className="group flex items-center gap-1.5 min-w-0 text-left py-0.5 px-1 rounded hover:bg-slate-800/80 transition-colors"
-                title="Tap to rename process flow"
-              >
-                <span className="text-xs font-semibold text-slate-100 truncate">
-                  {flow.title}
-                </span>
-                <span className="text-[10px] text-slate-400 shrink-0">✎</span>
-              </button>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              setMobileDescDraft(flow.description || '');
-              setMobileDescOpen((v) => !v);
-            }}
-            className={`flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium shrink-0 transition-colors ${
-              mobileDescOpen || (flow.description && flow.description.trim().length > 0)
-                ? 'bg-sky-950/40 border-sky-500/40 text-sky-300 hover:bg-sky-950/60'
-                : 'bg-slate-800/80 border-slate-700/80 text-slate-300 hover:text-slate-100 hover:bg-slate-800'
-            }`}
-            title={
-              flow.description?.trim()
-                ? `Process Description: ${flow.description}`
-                : 'Add custom process description (shown when importing and in Run Sheet SOP)'
-            }
-          >
-            <FileText className="w-3 h-3 shrink-0" />
-            <span>{flow.description?.trim() ? 'Notes' : 'Add Desc'}</span>
-          </button>
-        </div>
-      )}
-
-      {mobileDescOpen && !isFocusFullscreen && (
-        <>
-          <div
-            className="md:hidden fixed inset-0 z-[54] bg-black/40 backdrop-blur-[1px]"
-            onClick={() => setMobileDescOpen(false)}
-          />
-          <div className="md:hidden fixed inset-x-3 bottom-32 z-[55] rounded-xl bg-slate-900 border border-slate-700 shadow-2xl p-3 space-y-2.5 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-slate-50">
-                Custom Process Description
-              </span>
-              <button
-                type="button"
-                onClick={() => setMobileDescOpen(false)}
-                className="p-0.5 rounded text-slate-400 hover:text-slate-50"
-                aria-label="Close description editor"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <textarea
-              rows={4}
-              autoFocus
-              value={mobileDescDraft}
-              onChange={(e) => setMobileDescDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                  handleMobileDescriptionSave();
-                } else if (e.key === 'Escape') {
-                  setMobileDescOpen(false);
-                }
-              }}
-              placeholder="Describe what this process flow fabricates, key targets, or module notes..."
-              className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder-slate-500 text-xs leading-relaxed focus:outline-none focus:border-sky-500 resize-y"
-            />
-
-            <p className="text-[10.5px] text-slate-400 leading-snug">
-              Saved in recipe JSON and shown in the Import Flow preview and Run Sheet SOP.
-            </p>
-
-            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800">
-              <button
-                type="button"
-                onClick={() => setMobileDescDraft('')}
-                disabled={!mobileDescDraft}
-                className="text-[11px] text-slate-400 hover:text-rose-300 disabled:opacity-35"
-              >
-                Clear
-              </button>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setMobileDescOpen(false)}
-                  className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleMobileDescriptionSave}
-                  className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 text-white font-semibold text-[11px]"
-                >
-                  Save
-                </button>
-              </div>
-            </div>
-          </div>
-        </>
-      )}
 
       {/* Mobile & Tablet Step Scrubber Bar (< lg) — Between Canvas and Lower Menu Buttons */}
       {!isFocusFullscreen && (
@@ -2792,6 +2729,16 @@ export default function App() {
         />
       )}
 
+      <PresetLibraryModal
+        flow={flow}
+        activeStepIndex={activeStepIndex}
+        thicknessUnit={thicknessUnit}
+        isOpen={showPresetLibrary}
+        onClose={() => setShowPresetLibrary(false)}
+        onInsertModule={handleInsertPresetModule}
+        onLoadFlowPreset={handleSelectPreset}
+      />
+
       {showMaterials && (
         <MaterialsModal
           materials={flow.materials}
@@ -2876,23 +2823,37 @@ export default function App() {
       {showVariantManager && (
         <VariantManagerModal
           flow={flow}
+          project={project}
           projectContext={projectContext}
           isOpen={showVariantManager}
           thicknessUnit={thicknessUnit}
+          zScale={zScale}
+          zAspect1to1={zAspect1to1}
+          piecewiseMode={piecewiseZMode}
+          autoCompression={piecewiseAutoCompression}
+          customZConfig={piecewiseCustomConfig}
+          sharedYBounds={sharedYBounds}
+          lockSharedYScale={lockSharedYScale}
           renderMode={canvasRenderMode}
           showOutlines={canvasShowOutlines}
           onClose={() => setShowVariantManager(false)}
           onUpdateFlow={handleUpdateFlow}
+          onUpdateProject={(nextProject) => commitProject(nextProject)}
           onSelectStepIndex={(idx) => {
             setActiveStepIndex(idx);
             setIsPlaying(false);
           }}
+          onSelectSubstrateStep={(subId, idx) =>
+            handleSelectSubstrate(subId, idx)
+          }
         />
       )}
 
       {showPropertiesManager && (
         <ProcessPropertiesModal
           flow={flow}
+          projectSubstrates={project.substrates}
+          activeSubstrateId={activeSubstrateId}
           projectContext={projectContext}
           thicknessUnit={thicknessUnit}
           onChangeThicknessUnit={setThicknessUnit}
@@ -2900,6 +2861,21 @@ export default function App() {
           allEtchRecipes={allEtchRecipes}
           allTools={allTools}
           onUpdateFlow={handleUpdateFlow}
+          onUpdateSubstrateFlow={handleUpdateSubstrateFlow}
+          onBatchUpdateSubstrateFlows={(updates) => {
+            if (updates.length === 0) return;
+            commitProject((curProj) => {
+              let nextProj = curProj;
+              for (const u of updates) {
+                nextProj = buildUpdatedProjectForSubstrateFlow(
+                  nextProj,
+                  u.substrateId,
+                  resolveFlowParameters(u.flow)
+                );
+              }
+              return nextProj;
+            });
+          }}
           onUpdateStepAtIndex={(stepIdx, updatedStep) => {
             const curFlow = flowRef.current;
             const curIdx = activeStepIndexRef.current;
@@ -2930,11 +2906,68 @@ export default function App() {
               `props-step-edit:${updatedStep.id}`
             );
           }}
+          onUpdateSubstrateStepAtIndex={(substrateId, stepIdx, updatedStep) => {
+            if (substrateId === projectRef.current.activeSubstrateId) {
+              const curFlow = flowRef.current;
+              const curIdx = activeStepIndexRef.current;
+              const prevStep = curFlow.steps[stepIdx];
+              const blockChanged = prevStep && updatedStep.blockId !== prevStep.blockId;
+              if (blockChanged) {
+                const activeStepId =
+                  curIdx >= 0 ? curFlow.steps[curIdx]?.id : undefined;
+                const updatedFlow = applyStepUpdateToFlow(curFlow, stepIdx, updatedStep, true);
+                commitFlow(updatedFlow);
+                if (activeStepId) {
+                  const newActiveIdx = updatedFlow.steps.findIndex(
+                    (s) => s.id === activeStepId
+                  );
+                  if (newActiveIdx >= 0 && newActiveIdx !== curIdx) {
+                    setActiveStepIndex(newActiveIdx);
+                  }
+                }
+                return;
+              }
+              commitFlow(
+                (prev) => {
+                  const idx = prev.steps.findIndex((s) => s.id === updatedStep.id);
+                  const targetIdx = idx >= 0 ? idx : stepIdx;
+                  if (targetIdx < 0 || targetIdx >= prev.steps.length) return prev;
+                  return applyStepUpdateToFlow(prev, targetIdx, updatedStep, false);
+                },
+                `props-step-edit:${updatedStep.id}`
+              );
+              return;
+            }
+
+            commitProject(
+              (curProj) => {
+                const targetSub = curProj.substrates.find((s) => s.id === substrateId);
+                if (!targetSub) return curProj;
+                const idx = targetSub.flow.steps.findIndex((s) => s.id === updatedStep.id);
+                const targetIdx = idx >= 0 ? idx : stepIdx;
+                if (targetIdx < 0 || targetIdx >= targetSub.flow.steps.length) return curProj;
+                const prevStep = targetSub.flow.steps[targetIdx];
+                const blockChanged = prevStep && updatedStep.blockId !== prevStep.blockId;
+                const nextFlow = applyStepUpdateToFlow(
+                  targetSub.flow,
+                  targetIdx,
+                  updatedStep,
+                  blockChanged
+                );
+                return buildUpdatedProjectForSubstrateFlow(curProj, substrateId, nextFlow);
+              },
+              `props-step-edit:${substrateId}:${updatedStep.id}`
+            );
+          }}
           onCreateVariable={handleCreateVariable}
           onSelectStepIndex={(idx) => {
             setActiveStepIndex(idx);
             setIsPlaying(false);
           }}
+          onSelectSubstrate={(substrateId) => handleSelectSubstrate(substrateId)}
+          onSelectSubstrateStep={(substrateId, idx) =>
+            handleSelectSubstrate(substrateId, idx)
+          }
           onOpenMaterialsModal={() => setShowMaterials(true)}
           onOpenVariablesModal={() => setShowVariables(true)}
           onOpenMaskLevelsModal={(maskId) => {
@@ -2949,12 +2982,25 @@ export default function App() {
       {showSpecManager && (
         <ProcessSpecModal
           flow={flow}
+          projectSubstrates={project.substrates}
+          activeSubstrateId={activeSubstrateId}
+          projectTitle={project.title}
+          specifications={project.specifications}
           thicknessUnit={thicknessUnit}
           onUpdateFlow={handleUpdateFlow}
+          onUpdateSpecifications={(nextSpecs) =>
+            commitProject((prev) => ({
+              ...prev,
+              specifications: nextSpecs,
+            }))
+          }
           onSelectStepIndex={(idx) => {
             setActiveStepIndex(idx);
             setIsPlaying(false);
           }}
+          onSelectSubstrateStep={(subId, idx) =>
+            handleSelectSubstrate(subId, idx)
+          }
           onClose={() => setShowSpecManager(false)}
         />
       )}
@@ -3010,6 +3056,9 @@ export default function App() {
       {showMultiStep && (
         <MultiStepFlowView
           flow={flow}
+          project={project}
+          projectSubstrates={project.substrates}
+          activeSubstrateId={activeSubstrateId}
           projectContext={projectContext}
           thicknessUnit={thicknessUnit}
           zScale={zScale}
@@ -3027,7 +3076,13 @@ export default function App() {
           defaultRenderMode={canvasRenderMode}
           defaultShowOutlines={canvasShowOutlines}
           onSelectStepIndex={(idx) => setActiveStepIndex(idx)}
+          onSelectSubstrate={(substrateId) => handleSelectSubstrate(substrateId)}
+          onSelectSubstrateStep={(substrateId, idx) =>
+            handleSelectSubstrate(substrateId, idx)
+          }
           onUpdateFlow={handleUpdateFlow}
+          onUpdateSubstrateFlow={handleUpdateSubstrateFlow}
+          onUpdateProject={(nextProject) => commitProject(nextProject)}
           onOpenBatchExport={() => setShowBatchExport(true)}
           onClose={() => setShowMultiStep(false)}
         />

@@ -484,6 +484,7 @@ export interface ProcessSpecification {
   usl?: number; // Upper Spec Limit
   lsl?: number; // Lower Spec Limit
   unit: string;
+  substrateId?: string; // Optional link to a specific substrate in multi-substrate projects (undefined = project-level)
   stepId?: string; // Optional link to a process step
   metrologyMethod?: string;
   notes?: string;
@@ -514,6 +515,15 @@ export interface ProcessZScalingSettings {
   };
 }
 
+export interface ProcessFlowVariant {
+  id: string;
+  name: string;
+  description?: string;
+  /** Maps branched ProcessStep.id -> selected ProcessStepVariant.id */
+  stepVariantIds: Record<string, string>;
+  color?: string;
+}
+
 export interface ProcessFlow {
   id: string;
   title: string;
@@ -535,6 +545,8 @@ export interface ProcessFlow {
   specifications?: ProcessSpecification[]; // Process control specs (Target, USL, LSL & category)
   waferEdge?: WaferEdgeConfig; // Wafer edge condition & bevel simulation configuration
   zScaling?: ProcessZScalingSettings; // Saved Z-scaling, aspect, shared Y, and piecewise Z-map settings
+  flowVariants?: ProcessFlowVariant[]; // Named process flow variants assigning specific combinations of step variants
+  activeFlowVariantId?: string; // Currently activated ProcessFlowVariant id
 }
 
 export type SubstrateRole =
@@ -565,6 +577,9 @@ export interface ProcessProject {
   etchLibrary?: EtchRecipe[];
   toolLibrary?: CleanroomTool[];
   variables?: DesignVariable[];
+  specifications?: ProcessSpecification[]; // Project-level process control specs across all substrates
+  flowVariants?: ProcessFlowVariant[]; // Project-level process flow variants spanning all substrates
+  activeFlowVariantId?: string; // Currently activated project-level ProcessFlowVariant id
 }
 
 export interface SimulationProjectContext {

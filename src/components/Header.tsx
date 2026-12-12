@@ -4,7 +4,6 @@
  */
 
 import React, { useState, useEffect, useRef } from 'react';
-import { ProcessFlow } from '../types/microfab';
 import { ThicknessUnit } from '../lib/units';
 import {
   Layers,
@@ -39,15 +38,14 @@ import {
   Undo2,
   Redo2,
   ChevronDown,
+  BookOpen,
 } from 'lucide-react';
 
 interface HeaderProps {
-  flow: ProcessFlow;
   thicknessUnit: ThicknessUnit;
   onChangeThicknessUnit: (unit: ThicknessUnit) => void;
-  onUpdateTitle: (title: string) => void;
-  onUpdateDescription?: (description: string) => void;
   onOpenPresets: () => void;
+  onOpenPresetLibrary?: () => void;
   onOpenImportFlow?: (initialMode?: 'steps-and-masks' | 'masks-only') => void;
   onOpenMaterials: () => void;
   onOpenEtchLibrary: () => void;
@@ -88,12 +86,10 @@ interface HeaderProps {
 type DesktopMenuId = 'file' | 'libraries' | 'analyze' | null;
 
 export const Header: React.FC<HeaderProps> = ({
-  flow,
   thicknessUnit,
   onChangeThicknessUnit,
-  onUpdateTitle,
-  onUpdateDescription,
   onOpenPresets,
+  onOpenPresetLibrary,
   onOpenImportFlow,
   onOpenMaterials,
   onOpenEtchLibrary,
@@ -130,24 +126,11 @@ export const Header: React.FC<HeaderProps> = ({
   onUndo,
   onRedo,
 }) => {
-  const [isEditingTitle, setIsEditingTitle] = useState<boolean>(false);
-  const [titleInput, setTitleInput] = useState<string>(flow.title);
-  const [descOpen, setDescOpen] = useState<boolean>(false);
-  const [descDraft, setDescDraft] = useState<string>(flow.description || '');
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [openDesktopMenu, setOpenDesktopMenu] = useState<DesktopMenuId>(null);
 
   const menuRef = useRef<HTMLDivElement>(null);
   const desktopNavRef = useRef<HTMLDivElement>(null);
-  const descRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setTitleInput(flow.title);
-  }, [flow.title]);
-
-  useEffect(() => {
-    setDescDraft(flow.description || '');
-  }, [flow.description]);
 
   useEffect(() => {
     if (!mobileMenuOpen) return;
@@ -177,29 +160,6 @@ export const Header: React.FC<HeaderProps> = ({
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [openDesktopMenu]);
-
-  useEffect(() => {
-    if (!descOpen) return;
-    const handleClickOutside = (e: MouseEvent) => {
-      if (descRef.current && !descRef.current.contains(e.target as Node)) {
-        setDescOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [descOpen]);
-
-  const handleTitleSubmit = () => {
-    setIsEditingTitle(false);
-    if (titleInput.trim()) {
-      onUpdateTitle(titleInput.trim());
-    }
-  };
-
-  const handleDescriptionSave = () => {
-    onUpdateDescription?.(descDraft.trim());
-    setDescOpen(false);
-  };
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -248,126 +208,7 @@ export const Header: React.FC<HeaderProps> = ({
           </span>
         </div>
 
-        <span className="text-slate-700 hidden md:inline shrink-0">|</span>
-
-        {/* Active Wafer Process Title & Notes */}
-        <div className="hidden md:flex items-center gap-1 min-w-0">
-          {isEditingTitle ? (
-            <input
-              type="text"
-              value={titleInput}
-              onChange={(e) => setTitleInput(e.target.value)}
-              onBlur={handleTitleSubmit}
-              onKeyDown={(e) => e.key === 'Enter' && handleTitleSubmit()}
-              autoFocus
-              className="px-2 py-0.5 rounded bg-slate-950 border border-sky-500 text-xs font-semibold text-slate-50 focus:outline-none min-w-0 max-w-[180px] xl:max-w-[240px]"
-            />
-          ) : (
-            <button
-              type="button"
-              onClick={() => setIsEditingTitle(true)}
-              className="group flex items-center gap-1 px-1.5 py-1 rounded-md hover:bg-slate-800 cursor-pointer transition-colors min-w-0 text-left"
-              title="Click to rename active wafer process"
-            >
-              <span className="text-xs font-semibold text-slate-100 group-hover:text-sky-300 transition-colors truncate max-w-[140px] lg:max-w-[180px] xl:max-w-[240px]">
-                {flow.title}
-              </span>
-              <span className="text-[10px] text-slate-500 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-                ✎
-              </span>
-            </button>
-          )}
-
-          {onUpdateDescription && (
-            <div className="relative shrink-0" ref={descRef}>
-              <button
-                type="button"
-                onClick={() => {
-                  setDescDraft(flow.description || '');
-                  setDescOpen((v) => !v);
-                }}
-                className={`p-1 rounded-md border transition-colors ${
-                  descOpen || (flow.description && flow.description.trim().length > 0)
-                    ? 'bg-sky-950/40 border-sky-500/40 text-sky-300 hover:bg-sky-950/60'
-                    : 'bg-slate-800/60 border-slate-700/60 text-slate-400 hover:text-slate-200 hover:bg-slate-800'
-                }`}
-                title={
-                  flow.description?.trim()
-                    ? `Process Notes: ${flow.description}`
-                    : 'Add custom process description'
-                }
-                aria-label="Process Notes"
-              >
-                <FileText className="w-3.5 h-3.5" />
-              </button>
-
-              {descOpen && (
-                <div className="fixed left-3 right-3 top-12 sm:absolute sm:left-0 sm:right-auto sm:top-auto sm:mt-1.5 sm:w-96 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl p-3 z-50 space-y-2.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-50">
-                      Process Description
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setDescOpen(false)}
-                      className="p-0.5 rounded text-slate-400 hover:text-slate-50"
-                      aria-label="Close description editor"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  <textarea
-                    rows={4}
-                    autoFocus
-                    value={descDraft}
-                    onChange={(e) => setDescDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                        handleDescriptionSave();
-                      } else if (e.key === 'Escape') {
-                        setDescOpen(false);
-                      }
-                    }}
-                    placeholder="Describe what this process flow fabricates, key targets, or module notes..."
-                    className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder-slate-500 text-xs leading-relaxed focus:outline-none focus:border-sky-500 resize-y"
-                  />
-
-                  <p className="text-[10.5px] text-slate-400 leading-snug">
-                    Saved in recipe JSON and shown in Import preview and Run Sheet SOP.
-                  </p>
-
-                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800">
-                    <button
-                      type="button"
-                      onClick={() => setDescDraft('')}
-                      disabled={!descDraft}
-                      className="text-[11px] text-slate-400 hover:text-rose-300 disabled:opacity-35"
-                    >
-                      Clear
-                    </button>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setDescOpen(false)}
-                        className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px]"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleDescriptionSave}
-                        className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 text-white font-semibold text-[11px]"
-                      >
-                        Save
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+        <span className="text-slate-800 hidden sm:inline shrink-0">|</span>
 
         {(onUndo || onRedo) && (
           <div className="flex items-center bg-slate-950/90 border border-slate-800 rounded-md p-0.5 gap-0.5 shrink-0">
@@ -578,6 +419,19 @@ export const Header: React.FC<HeaderProps> = ({
                   )}
                 </button>
               )}
+              {onOpenPresetLibrary && (
+                <>
+                  <div className="my-1 border-t border-slate-800" />
+                  <button
+                    type="button"
+                    onClick={() => runMenuAction(onOpenPresetLibrary)}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-emerald-300 hover:bg-slate-800"
+                  >
+                    <BookOpen className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Semiconductor Preset Library</span>
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>
@@ -684,6 +538,19 @@ export const Header: React.FC<HeaderProps> = ({
           <Scan className="w-3.5 h-3.5 text-sky-400 shrink-0" />
           <span>Masks</span>
         </button>
+
+        {/* Direct Preset Library shortcut in top toolbar */}
+        {onOpenPresetLibrary && (
+          <button
+            type="button"
+            onClick={onOpenPresetLibrary}
+            className="flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-slate-300 hover:text-slate-50 hover:bg-slate-800/70 whitespace-nowrap transition-colors"
+            title="Browse & Search Semiconductor Preset Modules and Process Flows"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span>Presets</span>
+          </button>
+        )}
       </nav>
 
       {/* Zone 3: Primary Actions, Units, Utilities & Right Inspector Toggle */}
@@ -707,16 +574,16 @@ export const Header: React.FC<HeaderProps> = ({
           <span>{saveFeedback ? 'Saved' : 'Save'}</span>
         </button>
 
-        {/* Primary Output Action: Process Figure */}
+        {/* Primary Output Action: Process Flow Chart */}
         <button
           type="button"
           onClick={onOpenMultiStepView}
           className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold shadow-sm whitespace-nowrap transition-colors"
-          title="Open Multi-Step Process Figure Flowchart"
+          title="Open Multi-Step Process Flow Chart"
         >
           <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden md:inline">Process Figure</span>
-          <span className="md:hidden">Figure</span>
+          <span className="hidden md:inline">Process Flow Chart</span>
+          <span className="md:hidden">Flow Chart</span>
         </button>
 
         {/* Base Thickness Unit Switcher */}
@@ -951,6 +818,16 @@ export const Header: React.FC<HeaderProps> = ({
                   )}
                 </button>
               )}
+              {onOpenPresetLibrary && (
+                <button
+                  type="button"
+                  onClick={() => runMenuAction(onOpenPresetLibrary)}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-left text-emerald-300 hover:bg-slate-800"
+                >
+                  <BookOpen className="w-4 h-4 text-emerald-400" />
+                  <span>Preset Library</span>
+                </button>
+              )}
 
               <div className="my-1 border-t border-slate-800" />
               <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
@@ -1024,7 +901,7 @@ export const Header: React.FC<HeaderProps> = ({
                 className="w-full flex items-center gap-2.5 px-3.5 py-2 text-left text-sky-300 font-semibold hover:bg-slate-800"
               >
                 <LayoutGrid className="w-4 h-4 text-indigo-400" />
-                <span>Process Figure</span>
+                <span>Process Flow Chart</span>
               </button>
 
               <div className="my-1 border-t border-slate-800" />

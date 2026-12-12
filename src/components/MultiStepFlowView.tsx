@@ -6,14 +6,44 @@
 import React, { useRef, useState, useMemo, useEffect, useCallback } from 'react';
 import {
   ProcessFlow,
+  ProcessFlowVariant,
+  ProcessProject,
   ProcessStep,
+  ProcessZScalingSettings,
+  ProjectSubstrate,
   CrossSectionMesh,
   RenderedPolygon,
   SimulationProjectContext,
+  Material,
 } from '../types/microfab';
 import { simulateCrossSection, buildRenderPolygons } from '../lib/simulationEngine';
-import { switchStepVariant, getActiveStepVariant } from '../lib/variantUtils';
+import {
+  switchStepVariant,
+  getActiveStepVariant,
+  buildFlowWithFlowVariant,
+  buildProjectWithFlowVariant,
+  doesProjectMatchFlowVariant,
+} from '../lib/variantUtils';
 import { syncStepWindowsToMask } from '../lib/maskUtils';
+import {
+  buildSimulationProjectContext,
+  getSubstrateRoleLabel,
+} from '../lib/projectUtils';
+import {
+  FlowchartMode,
+  FlowchartStage,
+  FlowchartVariantNode,
+  FlowchartLane,
+  BondLink,
+  CARD_W,
+  CARD_HEADER_H,
+  PAD_X,
+  PAD_Y,
+  BASE_AVAIL_POLY_H,
+  wrapSvgTextLines,
+  resolveBondSourceStageIdx,
+  computeFlowchartLayout,
+} from '../lib/flowchartLayout';
 import {
   PiecewiseZMode,
   CustomZZonesConfig,
@@ -44,10 +74,15 @@ import {
   Check,
   X,
   List,
+  Layers,
+  ArrowLeftRight,
 } from 'lucide-react';
 
 interface MultiStepFlowViewProps {
   flow: ProcessFlow;
+  project?: ProcessProject;
+  projectSubstrates?: ProjectSubstrate[];
+  activeSubstrateId?: string;
   projectContext?: SimulationProjectContext;
   thicknessUnit?: ThicknessUnit;
   zScale?: number;
@@ -65,118 +100,13 @@ interface MultiStepFlowViewProps {
   defaultRenderMode?: 'hatch' | 'solid';
   defaultShowOutlines?: boolean;
   onSelectStepIndex: (idx: number) => void;
+  onSelectSubstrate?: (substrateId: string) => void;
+  onSelectSubstrateStep?: (substrateId: string, stepIndex: number) => void;
   onUpdateFlow?: (updatedFlow: ProcessFlow) => void;
+  onUpdateSubstrateFlow?: (substrateId: string, updatedFlow: ProcessFlow) => void;
+  onUpdateProject?: (updatedProject: ProcessProject) => void;
   onOpenBatchExport?: () => void;
   onClose: () => void;
-}
-
-type FlowchartMode = 'vertical' | 'horizontal' | 'snake-2' | 'snake-3';
-
-interface FlowchartVariantNode {
-  variantId: string;
-  variantName: string;
-  step: ProcessStep;
-  mesh: CrossSectionMesh;
-  polygons: RenderedPolygon[];
-  reticleName?: string;
-}
-
-interface FlowchartStage {
-  key: string;
-  kind: 'substrate' | 'step';
-  letter: string;
-  flowStepIndex: number; // -1 for substrate, 0..N-1 for flow.steps index
-  step: ProcessStep;
-  mesh: CrossSectionMesh;
-  polygons: RenderedPolygon[];
-  customSubtitle?: string;
-  blockId?: string;
-  blockName?: string;
-  blockColor?: string;
-  reticleName?: string;
-  activeVariantId?: string;
-  activeVariantName?: string;
-  totalVariantCount: number;
-  altVariants: FlowchartVariantNode[];
-  blockStepLines?: {
-    text: string;
-    kind: 'header' | 'step' | 'spec' | 'note';
-  }[];
-  extraDescH: number;
-}
-
-interface PlacedNode {
-  x: number;
-  y: number;
-  stageIdx: number;
-  variantIdx: number; // -1 for main trunk, 0..k for altVariants
-}
-
-interface FlowConnector {
-  id: string;
-  d: string;
-  kind: 'trunk' | 'branch' | 'rejoin';
-}
-
-interface FlowDiamond {
-  id: string;
-  cx: number;
-  cy: number;
-  count: number;
-}
-
-interface BlockGroupBox {
-  id: string;
-  name: string;
-  color: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-const CARD_W = 420;
-const BASE_CARD_H = 190;
-const CARD_HEADER_H = 56;
-const PAD_X = 22;
-const PAD_Y = 20;
-const BASE_AVAIL_POLY_H = BASE_CARD_H - PAD_Y - CARD_HEADER_H; // 114
-
-function wrapSvgTextLines(text: string, maxChars: number): string[] {
-  const cleaned = text.replace(/\s+/g, ' ').trim();
-  if (!cleaned) return [];
-  const words = cleaned.split(' ');
-  const lines: string[] = [];
-  let current = '';
-  for (const word of words) {
-    if (!current) {
-      if (word.length <= maxChars) {
-        current = word;
-      } else {
-        for (let i = 0; i < word.length; i += maxChars) {
-          const slice = word.slice(i, i + maxChars);
-          if (i + maxChars < word.length) lines.push(slice);
-          else current = slice;
-        }
-      }
-    } else if (current.length + 1 + word.length <= maxChars) {
-      current = `${current} ${word}`;
-    } else {
-      lines.push(current);
-      if (word.length <= maxChars) {
-        current = word;
-      } else {
-        current = '';
-        for (let i = 0; i < word.length; i += maxChars) {
-          const slice = word.slice(i, i + maxChars);
-          if (i + maxChars < word.length) lines.push(slice);
-          else current = slice;
-        }
-      }
-    }
-  }
-  if (current) lines.push(current);
-  return lines;
 }
 
 const STEP_ACCENT_COLORS: Record<string, string> = {
@@ -193,8 +123,71 @@ const STEP_ACCENT_COLORS: Record<string, string> = {
   anneal: '#9333ea',
 };
 
+const LANE_FALLBACK_COLORS = [
+  '#0284c7',
+  '#10b981',
+  '#8b5cf6',
+  '#f59e0b',
+  '#ec4899',
+  '#06b6d4',
+];
+
+interface ResolvedZScaling {
+  zScale: number;
+  zAspect1to1: boolean;
+  lockSharedYScale: boolean;
+  piecewiseMode: PiecewiseZMode;
+  autoCompression: number;
+  customZConfig: CustomZZonesConfig;
+}
+
+const DEFAULT_Z_SCALING: ResolvedZScaling = {
+  zScale: 2.0,
+  zAspect1to1: false,
+  lockSharedYScale: true,
+  piecewiseMode: 'linear',
+  autoCompression: 0.75,
+  customZConfig: { breakpointsNm: [], zoneGains: [1] },
+};
+
+function resolveZScaling(raw?: ProcessZScalingSettings): ResolvedZScaling {
+  return {
+    zScale:
+      typeof raw?.zScale === 'number' && Number.isFinite(raw.zScale) && raw.zScale > 0
+        ? raw.zScale
+        : DEFAULT_Z_SCALING.zScale,
+    zAspect1to1:
+      typeof raw?.zAspect1to1 === 'boolean'
+        ? raw.zAspect1to1
+        : DEFAULT_Z_SCALING.zAspect1to1,
+    lockSharedYScale:
+      typeof raw?.lockSharedYScale === 'boolean'
+        ? raw.lockSharedYScale
+        : DEFAULT_Z_SCALING.lockSharedYScale,
+    piecewiseMode:
+      raw?.piecewiseMode === 'auto' ||
+      raw?.piecewiseMode === 'custom' ||
+      raw?.piecewiseMode === 'linear'
+        ? raw.piecewiseMode
+        : DEFAULT_Z_SCALING.piecewiseMode,
+    autoCompression:
+      typeof raw?.autoCompression === 'number' && Number.isFinite(raw.autoCompression)
+        ? raw.autoCompression
+        : DEFAULT_Z_SCALING.autoCompression,
+    customZConfig:
+      raw?.customZConfig &&
+      Array.isArray(raw.customZConfig.breakpointsNm) &&
+      Array.isArray(raw.customZConfig.zoneGains)
+        ? raw.customZConfig
+        : DEFAULT_Z_SCALING.customZConfig,
+  };
+}
+
 export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
   flow,
+  project,
+  projectSubstrates,
+  activeSubstrateId,
   projectContext,
   thicknessUnit = 'nm',
   zScale: zScaleProp,
@@ -212,13 +205,75 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
   defaultRenderMode = 'hatch',
   defaultShowOutlines = true,
   onSelectStepIndex,
+  onSelectSubstrate,
+  onSelectSubstrateStep,
   onUpdateFlow,
+  onUpdateSubstrateFlow,
+  onUpdateProject,
   onOpenBatchExport,
   onClose,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const substratesList = useMemo(
+    () =>
+      project?.substrates && project.substrates.length > 0
+        ? project.substrates
+        : projectSubstrates && projectSubstrates.length > 0
+        ? projectSubstrates
+        : [],
+    [project?.substrates, projectSubstrates]
+  );
+  const hasMultipleSubstrates = substratesList.length > 1;
+  const effectiveProject = useMemo<ProcessProject>(() => {
+    const actId = activeSubstrateId || project?.activeSubstrateId || flow.id || 'single_substrate';
+    if (project && project.substrates.length > 0) {
+      return {
+        ...project,
+        flowVariants: project.flowVariants ?? flow.flowVariants,
+        activeFlowVariantId: project.activeFlowVariantId ?? flow.activeFlowVariantId,
+        substrates: project.substrates.map((s) =>
+          s.id === actId ? { ...s, flow } : s
+        ),
+      };
+    }
+    return {
+      schemaVersion: 2,
+      kind: 'microfab-project',
+      id: `proj_${actId}`,
+      title: flow.title || 'Microfabrication Project',
+      description: flow.description,
+      activeSubstrateId: actId,
+      substrates:
+        substratesList.length > 0
+          ? substratesList.map((s) => (s.id === actId ? { ...s, flow } : s))
+          : [
+              {
+                id: actId,
+                name: flow.title || 'Wafer 1',
+                role: 'primary',
+                color: '#0284c7',
+                flow,
+              },
+            ],
+      materials: flow.materials,
+      etchLibrary: flow.etchLibrary,
+      toolLibrary: flow.toolLibrary,
+      variables: flow.variables,
+      specifications: flow.specifications,
+      flowVariants: flow.flowVariants,
+      activeFlowVariantId: flow.activeFlowVariantId,
+    };
+  }, [project, flow, activeSubstrateId, substratesList]);
+  const flowVariants = effectiveProject.flowVariants || [];
+  const activeFlowVariantId = effectiveProject.activeFlowVariantId;
+
   const [flowMode, setFlowMode] = useState<FlowchartMode>('vertical');
   const [theme, setTheme] = useState<'dark' | 'paper'>('paper');
+  const [showParallelFlows, setShowParallelFlows] = useState<boolean>(
+    () => hasMultipleSubstrates
+  );
+  // 'live' = active flow; 'compare-all' = parallel lanes for all ProcessFlowVariants; or specific flowVariantId
+  const [flowVariantView, setFlowVariantView] = useState<string>('live');
   const [showVariants, setShowVariants] = useState<boolean>(true);
   const [showToolInfo, setShowToolInfo] = useState<boolean>(true);
   const [showLegend] = useState<boolean>(true);
@@ -262,52 +317,221 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [flowchartCopied, setFlowchartCopied] = useState<'png' | 'svg' | null>(null);
   const flowchartCopyTimerRef = useRef<number | null>(null);
+  const [targetZSubstrateId, setTargetZSubstrateId] = useState<string>(
+    () => activeSubstrateId || substratesList[0]?.id || ''
+  );
+  const [localZScalingBySubId, setLocalZScalingBySubId] = useState<
+    Record<string, ResolvedZScaling>
+  >({});
 
-  const hasBookmarkedSteps = useMemo(
-    () => flow.steps.some((s) => Boolean(s.bookmarked)),
-    [flow.steps]
+  const effectiveCompareFlowVariants =
+    flowVariantView === 'compare-all' && flowVariants.length > 1;
+  const effectiveParallelSubstrates =
+    hasMultipleSubstrates && showParallelFlows && !effectiveCompareFlowVariants;
+
+  const activeZConfig = useMemo<ResolvedZScaling>(
+    () => ({
+      zScale,
+      zAspect1to1,
+      lockSharedYScale: sharedYScale,
+      piecewiseMode,
+      autoCompression,
+      customZConfig,
+    }),
+    [zScale, zAspect1to1, sharedYScale, piecewiseMode, autoCompression, customZConfig]
   );
 
-  // Enabled steps paired with both their raw flow.steps index and enabled-only simulation index
-  const enabledStepsWithIndices = useMemo(() => {
-    const out: { step: ProcessStep; stepIndex: number; enabledSimIndex: number }[] = [];
-    let enabledCounter = 0;
-    flow.steps.forEach((step, stepIndex) => {
-      if (step.enabled) {
-        out.push({ step, stepIndex, enabledSimIndex: enabledCounter });
-        enabledCounter += 1;
+  const getZConfigForSubstrate = useCallback(
+    (substrateId?: string): ResolvedZScaling => {
+      if (!substrateId || substrateId === activeSubstrateId) {
+        return activeZConfig;
       }
-    });
-    return out;
-  }, [flow.steps]);
+      if (!onUpdateSubstrateFlow && localZScalingBySubId[substrateId]) {
+        return localZScalingBySubId[substrateId];
+      }
+      const sub = substratesList.find((s) => s.id === substrateId);
+      return resolveZScaling(sub?.flow.zScaling);
+    },
+    [
+      activeSubstrateId,
+      activeZConfig,
+      onUpdateSubstrateFlow,
+      localZScalingBySubId,
+      substratesList,
+    ]
+  );
+
+  const effectiveTargetZSubId =
+    effectiveParallelSubstrates &&
+    targetZSubstrateId &&
+    substratesList.some((s) => s.id === targetZSubstrateId)
+      ? targetZSubstrateId
+      : activeSubstrateId || substratesList[0]?.id || '';
+
+  const updateZConfigForSubstrate = useCallback(
+    (substrateId: string, patch: Partial<ResolvedZScaling>) => {
+      if (
+        !effectiveParallelSubstrates ||
+        !substrateId ||
+        substrateId === activeSubstrateId
+      ) {
+        if (patch.zScale !== undefined) setZScale(patch.zScale);
+        if (patch.zAspect1to1 !== undefined) setZAspect1to1(patch.zAspect1to1);
+        if (
+          patch.lockSharedYScale !== undefined &&
+          patch.lockSharedYScale !== activeZConfig.lockSharedYScale
+        ) {
+          toggleSharedYScale();
+        }
+        if (patch.piecewiseMode !== undefined) setPiecewiseMode(patch.piecewiseMode);
+        if (patch.autoCompression !== undefined) {
+          setAutoCompression(patch.autoCompression);
+        }
+        if (patch.customZConfig !== undefined) setCustomZConfig(patch.customZConfig);
+        return;
+      }
+
+      const targetSub = substratesList.find((s) => s.id === substrateId);
+      const currentZ = getZConfigForSubstrate(substrateId);
+      const nextZ: ResolvedZScaling = {
+        ...currentZ,
+        ...patch,
+      };
+      if (onUpdateSubstrateFlow && targetSub) {
+        onUpdateSubstrateFlow(substrateId, {
+          ...targetSub.flow,
+          zScaling: nextZ,
+        });
+      } else {
+        setLocalZScalingBySubId((prev) => ({
+          ...prev,
+          [substrateId]: nextZ,
+        }));
+      }
+    },
+    [
+      effectiveParallelSubstrates,
+      activeSubstrateId,
+      activeZConfig.lockSharedYScale,
+      setZScale,
+      setZAspect1to1,
+      toggleSharedYScale,
+      setPiecewiseMode,
+      setAutoCompression,
+      setCustomZConfig,
+      substratesList,
+      getZConfigForSubstrate,
+      onUpdateSubstrateFlow,
+    ]
+  );
+
+  const canSwitchSubstratesInPlace = Boolean(onSelectSubstrate || onSelectSubstrateStep);
+
+  const handleSwitchActiveSubstrate = useCallback(
+    (nextSubstrateId: string) => {
+      if (!nextSubstrateId || nextSubstrateId === activeSubstrateId) return;
+      setFlowVariantView('live');
+      setTargetZSubstrateId(nextSubstrateId);
+      if (onSelectSubstrate) {
+        onSelectSubstrate(nextSubstrateId);
+      } else if (onSelectSubstrateStep) {
+        onSelectSubstrateStep(nextSubstrateId, 0);
+      }
+    },
+    [activeSubstrateId, onSelectSubstrate, onSelectSubstrateStep]
+  );
+
+  const handleCycleSubstrate = useCallback(() => {
+    if (substratesList.length < 2) return;
+    const curIdx = substratesList.findIndex((s) => s.id === activeSubstrateId);
+    const nextIdx = curIdx >= 0 ? (curIdx + 1) % substratesList.length : 0;
+    const nextSub = substratesList[nextIdx];
+    if (nextSub) handleSwitchActiveSubstrate(nextSub.id);
+  }, [substratesList, activeSubstrateId, handleSwitchActiveSubstrate]);
+
+  const selectedPreviewFlowVariant = useMemo(() => {
+    if (flowVariantView === 'live' || flowVariantView === 'compare-all') return null;
+    return flowVariants.find((fv) => fv.id === flowVariantView) || null;
+  }, [flowVariants, flowVariantView]);
+
+  const activeLiveFlowVariant = useMemo(() => {
+    if (!activeFlowVariantId) return null;
+    const match = flowVariants.find((fv) => fv.id === activeFlowVariantId);
+    if (match && doesProjectMatchFlowVariant(effectiveProject, match)) {
+      return match;
+    }
+    return null;
+  }, [effectiveProject, flowVariants, activeFlowVariantId]);
+
+  const previewProject = useMemo(() => {
+    if (selectedPreviewFlowVariant) {
+      return buildProjectWithFlowVariant(effectiveProject, selectedPreviewFlowVariant);
+    }
+    return effectiveProject;
+  }, [effectiveProject, selectedPreviewFlowVariant]);
+
+  const previewFlowForActiveSubstrate = useMemo(() => {
+    const actId = activeSubstrateId || previewProject.activeSubstrateId;
+    return (
+      previewProject.substrates.find((s) => s.id === actId)?.flow ||
+      previewProject.substrates[0]?.flow ||
+      flow
+    );
+  }, [previewProject, activeSubstrateId, flow]);
+
+  // Effective projectContext when previewing a different Project Flow Variant
+  const effectiveProjectContext = useMemo<SimulationProjectContext | undefined>(() => {
+    if (!selectedPreviewFlowVariant) {
+      return projectContext;
+    }
+    return buildSimulationProjectContext(previewProject);
+  }, [projectContext, selectedPreviewFlowVariant, previewProject]);
+
+  const substrateNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    substratesList.forEach((s) => map.set(s.id, s.name));
+    return map;
+  }, [substratesList]);
+
+  // Aggregate scope checks across rendered flows
+  const scopeFlows = useMemo(() => {
+    if (effectiveParallelSubstrates) {
+      return previewProject.substrates.map((s) => s.flow);
+    }
+    return [previewFlowForActiveSubstrate];
+  }, [
+    effectiveParallelSubstrates,
+    previewProject.substrates,
+    previewFlowForActiveSubstrate,
+  ]);
+
+  const hasBookmarkedSteps = useMemo(
+    () => scopeFlows.some((f) => f.steps.some((s) => Boolean(s.bookmarked))),
+    [scopeFlows]
+  );
 
   const variantStepCount = useMemo(
     () =>
-      enabledStepsWithIndices.filter(
-        ({ step }) => step.variants && step.variants.length > 1
-      ).length,
-    [enabledStepsWithIndices]
+      scopeFlows.reduce(
+        (sum, f) =>
+          sum +
+          f.steps.filter((s) => s.enabled && s.variants && s.variants.length > 1).length,
+        0
+      ),
+    [scopeFlows]
   );
 
   const hasBlocks = useMemo(
-    () => enabledStepsWithIndices.some(({ step }) => Boolean(step.blockId)),
-    [enabledStepsWithIndices]
+    () =>
+      scopeFlows.some((f) =>
+        f.steps.some((s) => s.enabled && Boolean(s.blockId))
+      ),
+    [scopeFlows]
   );
 
-  const lastStepIndexByBlockId = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const { step, stepIndex } of enabledStepsWithIndices) {
-      if (step.blockId) {
-        map.set(step.blockId, stepIndex);
-      }
-    }
-    return map;
-  }, [enabledStepsWithIndices]);
-
-  const getStepLetter = (idx: number) => {
-    if (idx < 0) return '(0)';
-    if (idx < 26) return `(${String.fromCharCode(97 + idx)})`;
-    return `(${idx + 1})`;
+  const getStepLetter = (idx: number, prefix?: string) => {
+    const core = idx < 26 ? String.fromCharCode(97 + idx) : `${idx + 1}`;
+    return prefix ? `(${prefix}${core})` : `(${core})`;
   };
 
   const formatStepSubtitle = useCallback(
@@ -358,13 +582,17 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
       if (step.type === 'liftoff') return `${sidePrefix}Metal Lift-off`;
       if (step.type === 'cmp') return `${sidePrefix}Grind / Polish / Planarize`;
       if (step.type === 'bonding') {
-        return `${sidePrefix}Wafer Bonding (${step.bonding?.bondingMethod || 'fusion'}) · ${
+        const sourceLabel =
           step.bonding?.sourceType === 'project-substrate'
-            ? step.bonding?.importedFlowTitle || step.bonding?.sourceSubstrateId || 'Project Wafer'
+            ? (step.bonding.sourceSubstrateId &&
+                substrateNameById.get(step.bonding.sourceSubstrateId)) ||
+              step.bonding?.importedFlowTitle ||
+              step.bonding?.sourceSubstrateId ||
+              'Project Wafer'
             : step.bonding?.sourceType === 'imported-flow'
             ? step.bonding?.importedFlowTitle || 'Imported Wafer'
-            : 'Custom Substrate'
-        }`;
+            : 'Custom Substrate';
+        return `${sidePrefix}Wafer Bonding (${step.bonding?.bondingMethod || 'fusion'}) · ${sourceLabel}`;
       }
       if (step.type === 'dicing') {
         return `${sidePrefix}Dicing (${step.dicing?.method || 'blade'}) · ${
@@ -382,307 +610,564 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
       if (step.type === 'anneal') return `${sidePrefix}Thermal Anneal`;
       return `${sidePrefix}${step.type}`;
     },
-    [thicknessUnit]
+    [thicknessUnit, substrateNameById]
   );
 
-  // Build ordered flowchart stages along with any alternative variant branch simulations
-  const stages: FlowchartStage[] = useMemo(() => {
-    const list: FlowchartStage[] = [];
+  const buildStagesForFlow = useCallback(
+    (
+      targetFlow: ProcessFlow,
+      simContext: SimulationProjectContext | undefined,
+      options: {
+        letterPrefix?: string;
+        includeAltVariants: boolean;
+        baselineFlowVariant?: ProcessFlowVariant;
+      }
+    ): FlowchartStage[] => {
+      const list: FlowchartStage[] = [];
+      const targetWaferW = targetFlow.substrateWidth || 10000;
 
-    const subLayers = flow.substrateLayers || [
-      {
-        id: 'sub_default',
-        name: 'Bulk Silicon <100>',
-        materialId: flow.substrateMaterialId || 'mat_si_sub',
-        thickness: flow.substrateThickness || 3000,
-      },
-    ];
-
-    if (includeSubstrateFrame && !(milestonesOnly && hasBookmarkedSteps)) {
-      const subMesh = simulateCrossSection(flow, -1, projectContext);
-      const subPolys = buildRenderPolygons(subMesh, flow.materials);
-      const subDesc = subLayers
-        .map((l) => `${l.name || l.materialId} (${formatThickness(l.thickness, thicknessUnit)})`)
-        .join(' · ');
-
-      list.push({
-        key: 'stage_substrate',
-        kind: 'substrate',
-        letter: '(a)',
-        flowStepIndex: -1,
-        step: {
-          id: 'step_init_sub',
-          title: 'Starting Substrate Stack',
-          type: 'deposition',
-          enabled: true,
-        },
-        mesh: subMesh,
-        polygons: subPolys,
-        customSubtitle: `Pre-fab Stack: ${subDesc}`,
-        totalVariantCount: 0,
-        altVariants: [],
-        extraDescH: 0,
+      const enabledEntries: {
+        step: ProcessStep;
+        stepIndex: number;
+        enabledSimIndex: number;
+      }[] = [];
+      let enabledCounter = 0;
+      targetFlow.steps.forEach((step, stepIndex) => {
+        if (step.enabled) {
+          enabledEntries.push({ step, stepIndex, enabledSimIndex: enabledCounter });
+          enabledCounter += 1;
+        }
       });
-    }
 
-    let filtered = enabledStepsWithIndices;
-    if (blockLastStepOnly && hasBlocks) {
-      filtered = filtered.filter(
-        ({ step, stepIndex }) =>
-          !step.blockId || lastStepIndexByBlockId.get(step.blockId) === stepIndex
-      );
-    }
-    if (milestonesOnly && hasBookmarkedSteps) {
-      filtered = filtered.filter(({ step }) => Boolean(step.bookmarked));
-    }
+      const flowHasBlocks = enabledEntries.some(({ step }) => Boolean(step.blockId));
+      const flowHasBookmarks = targetFlow.steps.some((s) => Boolean(s.bookmarked));
+      const lastByBlock = new Map<string, number>();
+      for (const { step, stepIndex } of enabledEntries) {
+        if (step.blockId) lastByBlock.set(step.blockId, stepIndex);
+      }
 
-    const letterOffset = list.length;
+      const subLayers = targetFlow.substrateLayers || [
+        {
+          id: 'sub_default',
+          name: 'Bulk Silicon <100>',
+          materialId: targetFlow.substrateMaterialId || 'mat_si_sub',
+          thickness: targetFlow.substrateThickness || 3000,
+        },
+      ];
 
-    filtered.forEach(({ step, stepIndex, enabledSimIndex }, renderIdx) => {
-      const mesh = simulateCrossSection(flow, enabledSimIndex, projectContext);
-      const polygons = buildRenderPolygons(mesh, flow.materials);
-      const block = flow.blocks?.find((b) => b.id === step.blockId);
-      const maskId = step.lithography?.maskId;
-      const mask = maskId ? flow.masks?.find((m) => m.id === maskId) : undefined;
+      if (includeSubstrateFrame && !(milestonesOnly && flowHasBookmarks)) {
+        const subMesh = simulateCrossSection(targetFlow, -1, simContext);
+        const subPolys = buildRenderPolygons(subMesh, targetFlow.materials);
+        const subDesc = subLayers
+          .map((l) => `${l.name || l.materialId} (${formatThickness(l.thickness, thicknessUnit)})`)
+          .join(' · ');
 
-      const activeVar =
-        step.variants && step.variants.length > 1 ? getActiveStepVariant(step) : null;
-
-      const altVariants: FlowchartVariantNode[] = [];
-      if (showVariants && step.variants && step.variants.length > 1) {
-        step.variants.forEach((variant) => {
-          if (activeVar && variant.id === activeVar.id) return;
-          const variantStep: ProcessStep = {
-            ...switchStepVariant(step, variant.id),
+        list.push({
+          key: `stage_substrate_${targetFlow.id}`,
+          kind: 'substrate',
+          letter: getStepLetter(0, options.letterPrefix),
+          flowStepIndex: -1,
+          step: {
+            id: 'step_init_sub',
+            title: 'Starting Substrate Stack',
+            type: 'deposition',
             enabled: true,
-          };
-          const variantFlow: ProcessFlow = {
-            ...flow,
-            steps: flow.steps.map((s, idx) => (idx === stepIndex ? variantStep : s)),
-          };
-          const vMesh = simulateCrossSection(variantFlow, enabledSimIndex, projectContext);
-          const vPolys = buildRenderPolygons(vMesh, flow.materials);
-          const vMaskId = variantStep.lithography?.maskId;
-          const vMask = vMaskId ? flow.masks?.find((m) => m.id === vMaskId) : undefined;
-          altVariants.push({
-            variantId: variant.id,
-            variantName: variant.name,
-            step: variantStep,
-            mesh: vMesh,
-            polygons: vPolys,
-            reticleName: vMask ? `${vMask.layerCode} ${vMask.name}` : undefined,
-          });
+          },
+          mesh: subMesh,
+          polygons: subPolys,
+          waferWidth: targetWaferW,
+          customSubtitle: `Pre-fab Stack: ${subDesc}`,
+          totalVariantCount: 0,
+          altVariants: [],
+          extraDescH: 0,
         });
       }
 
-      let blockStepLines: FlowchartStage['blockStepLines'] = undefined;
-      let extraDescH = 0;
-      if (blockLastStepOnly && hasBlocks && includeBlockStepsDesc && block) {
-        const blockEntries = enabledStepsWithIndices.filter(
-          (item) => item.step.blockId === block.id
+      let filtered = enabledEntries;
+      if (blockLastStepOnly && flowHasBlocks) {
+        filtered = filtered.filter(
+          ({ step, stepIndex }) =>
+            !step.blockId || lastByBlock.get(step.blockId) === stepIndex
         );
-        if (blockEntries.length > 0) {
-          const lines: NonNullable<FlowchartStage['blockStepLines']> = [
-            {
-              text: `BLOCK STEPS (${blockEntries.length}):`,
-              kind: 'header',
-            },
-          ];
-          blockEntries.forEach(({ step: bStep, stepIndex: bIdx }) => {
-            const bMaskId = bStep.lithography?.maskId;
-            const bMask = bMaskId
-              ? flow.masks?.find((m) => m.id === bMaskId)
-              : undefined;
-            const bReticle = bMask ? `${bMask.layerCode} ${bMask.name}` : undefined;
-            const specText = formatStepSubtitle(bStep, undefined, bReticle);
-            const titleLine = `${bIdx + 1}. ${bStep.title}`;
-            const combinedOneLine = `${titleLine} · ${specText}`;
-            if (combinedOneLine.length <= 66) {
-              lines.push({ text: combinedOneLine, kind: 'step' });
-            } else {
-              wrapSvgTextLines(titleLine, 66).forEach((ln) =>
-                lines.push({ text: ln, kind: 'step' })
-              );
-              wrapSvgTextLines(`   ${specText}`, 68).forEach((ln) =>
-                lines.push({ text: ln, kind: 'spec' })
-              );
-            }
-            const noteText = bStep.notes?.trim();
-            if (noteText) {
-              wrapSvgTextLines(`   Note: ${noteText}`, 68).forEach((ln) =>
-                lines.push({ text: ln, kind: 'note' })
-              );
-            }
-          });
-          blockStepLines = lines;
-          extraDescH = 14 + lines.length * 12 + 8;
-        }
+      }
+      if (milestonesOnly && flowHasBookmarks) {
+        filtered = filtered.filter(({ step }) => Boolean(step.bookmarked));
       }
 
-      list.push({
-        key: step.id,
-        kind: 'step',
-        letter: getStepLetter(renderIdx + letterOffset),
-        flowStepIndex: stepIndex,
-        step,
-        mesh,
-        polygons,
-        blockId: block?.id,
-        blockName: block?.name,
-        blockColor: block?.color,
-        reticleName: mask ? `${mask.layerCode} ${mask.name}` : undefined,
-        activeVariantId: activeVar?.id,
-        activeVariantName: activeVar?.name,
-        totalVariantCount: step.variants?.length || 0,
-        altVariants,
-        blockStepLines,
-        extraDescH,
-      });
-    });
+      const letterOffset = list.length;
 
-    return list;
+      filtered.forEach(({ step, stepIndex, enabledSimIndex }, renderIdx) => {
+        const mesh = simulateCrossSection(targetFlow, enabledSimIndex, simContext);
+        const polygons = buildRenderPolygons(mesh, targetFlow.materials);
+        const block = targetFlow.blocks?.find((b) => b.id === step.blockId);
+        const maskId = step.lithography?.maskId;
+        const mask = maskId ? targetFlow.masks?.find((m) => m.id === maskId) : undefined;
+
+        const activeVar =
+          step.variants && step.variants.length > 1 ? getActiveStepVariant(step) : null;
+
+        const baselineVarId = options.baselineFlowVariant?.stepVariantIds[step.id];
+        const variantDiffersFromBaseline = Boolean(
+          options.baselineFlowVariant &&
+            activeVar &&
+            baselineVarId &&
+            activeVar.id !== baselineVarId
+        );
+
+        const altVariants: FlowchartVariantNode[] = [];
+        if (options.includeAltVariants && step.variants && step.variants.length > 1) {
+          step.variants.forEach((variant) => {
+            if (activeVar && variant.id === activeVar.id) return;
+            const variantStep: ProcessStep = {
+              ...switchStepVariant(step, variant.id),
+              enabled: true,
+            };
+            const variantFlow: ProcessFlow = {
+              ...targetFlow,
+              steps: targetFlow.steps.map((s, idx) => (idx === stepIndex ? variantStep : s)),
+            };
+            const vMesh = simulateCrossSection(variantFlow, enabledSimIndex, simContext);
+            const vPolys = buildRenderPolygons(vMesh, targetFlow.materials);
+            const vMaskId = variantStep.lithography?.maskId;
+            const vMask = vMaskId ? targetFlow.masks?.find((m) => m.id === vMaskId) : undefined;
+            altVariants.push({
+              variantId: variant.id,
+              variantName: variant.name,
+              step: variantStep,
+              mesh: vMesh,
+              polygons: vPolys,
+              reticleName: vMask ? `${vMask.layerCode} ${vMask.name}` : undefined,
+            });
+          });
+        }
+
+        let blockStepLines: FlowchartStage['blockStepLines'] = undefined;
+        let extraDescH = 0;
+        if (blockLastStepOnly && flowHasBlocks && includeBlockStepsDesc && block) {
+          const blockEntries = enabledEntries.filter(
+            (item) => item.step.blockId === block.id
+          );
+          if (blockEntries.length > 0) {
+            const lines: NonNullable<FlowchartStage['blockStepLines']> = [
+              {
+                text: `BLOCK STEPS (${blockEntries.length}):`,
+                kind: 'header',
+              },
+            ];
+            blockEntries.forEach(({ step: bStep, stepIndex: bIdx }) => {
+              const bMaskId = bStep.lithography?.maskId;
+              const bMask = bMaskId
+                ? targetFlow.masks?.find((m) => m.id === bMaskId)
+                : undefined;
+              const bReticle = bMask ? `${bMask.layerCode} ${bMask.name}` : undefined;
+              const specText = formatStepSubtitle(bStep, undefined, bReticle);
+              const titleLine = `${bIdx + 1}. ${bStep.title}`;
+              const combinedOneLine = `${titleLine} · ${specText}`;
+              if (combinedOneLine.length <= 66) {
+                lines.push({ text: combinedOneLine, kind: 'step' });
+              } else {
+                wrapSvgTextLines(titleLine, 66).forEach((ln) =>
+                  lines.push({ text: ln, kind: 'step' })
+                );
+                wrapSvgTextLines(`   ${specText}`, 68).forEach((ln) =>
+                  lines.push({ text: ln, kind: 'spec' })
+                );
+              }
+              const noteText = bStep.notes?.trim();
+              if (noteText) {
+                wrapSvgTextLines(`   Note: ${noteText}`, 68).forEach((ln) =>
+                  lines.push({ text: ln, kind: 'note' })
+                );
+              }
+            });
+            blockStepLines = lines;
+            extraDescH = 14 + lines.length * 12 + 8;
+          }
+        }
+
+        const bondSourceLabel =
+          step.type === 'bonding' &&
+          step.bonding?.sourceType === 'project-substrate' &&
+          step.bonding.sourceSubstrateId
+            ? substrateNameById.get(step.bonding.sourceSubstrateId) ||
+              step.bonding.importedFlowTitle ||
+              'Linked Wafer'
+            : undefined;
+
+        list.push({
+          key: step.id,
+          kind: 'step',
+          letter: getStepLetter(renderIdx + letterOffset, options.letterPrefix),
+          flowStepIndex: stepIndex,
+          step,
+          mesh,
+          polygons,
+          waferWidth: targetWaferW,
+          blockId: block?.id,
+          blockName: block?.name,
+          blockColor: block?.color,
+          reticleName: mask ? `${mask.layerCode} ${mask.name}` : undefined,
+          activeVariantId: activeVar?.id,
+          activeVariantName: activeVar?.name,
+          variantDiffersFromBaseline,
+          totalVariantCount: step.variants?.length || 0,
+          altVariants,
+          blockStepLines,
+          extraDescH,
+          bondSourceLabel,
+        });
+      });
+
+      return list;
+    },
+    [
+      includeSubstrateFrame,
+      milestonesOnly,
+      blockLastStepOnly,
+      includeBlockStepsDesc,
+      thicknessUnit,
+      formatStepSubtitle,
+      substrateNameById,
+    ]
+  );
+
+  // Build Base Lanes (Single flow, Parallel Substrates, or Compare All Flow Variants)
+  const { lanes: baseLanes, bondLinks } = useMemo<{
+    lanes: FlowchartLane[];
+    bondLinks: BondLink[];
+  }>(() => {
+    if (effectiveCompareFlowVariants) {
+      const baselineFv = flowVariants[0];
+      const actId = activeSubstrateId || effectiveProject.activeSubstrateId;
+      const builtLanes: FlowchartLane[] = flowVariants.map((fv, idx) => {
+        const fvProject = buildProjectWithFlowVariant(effectiveProject, fv);
+        const fvFlow =
+          fvProject.substrates.find((s) => s.id === actId)?.flow ||
+          fvProject.substrates[0]?.flow ||
+          flow;
+        const matchesLive = doesProjectMatchFlowVariant(effectiveProject, fv);
+        const isMarkedActive = activeFlowVariantId === fv.id && matchesLive;
+        const fvContext = buildSimulationProjectContext(fvProject);
+
+        const stages = buildStagesForFlow(fvFlow, fvContext, {
+          includeAltVariants: false,
+          baselineFlowVariant: idx > 0 ? baselineFv : undefined,
+        });
+
+        return {
+          id: fv.id,
+          kind: 'flow-variant',
+          flowVariantId: fv.id,
+          title: fv.name,
+          badgeText: isMarkedActive ? 'ACTIVE' : matchesLive ? 'LIVE' : `ROUTE ${idx + 1}`,
+          subBadgeText: `${fvFlow.steps.filter((s) => s.enabled).length} steps`,
+          color: fv.color || LANE_FALLBACK_COLORS[idx % LANE_FALLBACK_COLORS.length],
+          isActive: isMarkedActive,
+          flow: fvFlow,
+          waferWidth: fvFlow.substrateWidth || 10000,
+          stages,
+          endLabel: `END · ${fv.name.toUpperCase()}`,
+        };
+      });
+      return { lanes: builtLanes, bondLinks: [] };
+    }
+
+    if (effectiveParallelSubstrates) {
+      const builtLanes: FlowchartLane[] = previewProject.substrates.map((sub, idx) => {
+        const isAct = sub.id === activeSubstrateId;
+        const subFlow = sub.flow;
+
+        const stages = buildStagesForFlow(subFlow, effectiveProjectContext, {
+          letterPrefix: `W${idx + 1}·`,
+          includeAltVariants: showVariants,
+        });
+
+        return {
+          id: sub.id,
+          kind: 'substrate',
+          substrateId: sub.id,
+          title: sub.name,
+          badgeText: isAct
+            ? `${getSubstrateRoleLabel(sub.role).toUpperCase()} · ACTIVE`
+            : getSubstrateRoleLabel(sub.role).toUpperCase(),
+          subBadgeText: selectedPreviewFlowVariant
+            ? selectedPreviewFlowVariant.name
+            : activeLiveFlowVariant
+            ? activeLiveFlowVariant.name
+            : `${(subFlow.substrateWidth / 1000).toFixed(1)} µm`,
+          color: sub.color || LANE_FALLBACK_COLORS[idx % LANE_FALLBACK_COLORS.length],
+          isActive: isAct,
+          flow: subFlow,
+          waferWidth: subFlow.substrateWidth || 10000,
+          stages,
+          endLabel: `END · ${sub.name.toUpperCase()}`,
+        };
+      });
+
+      const laneIdxBySubId = new Map<string, number>();
+      builtLanes.forEach((lane, idx) => {
+        if (lane.substrateId) laneIdxBySubId.set(lane.substrateId, idx);
+      });
+
+      const links: BondLink[] = [];
+      builtLanes.forEach((dstLane, dstLaneIdx) => {
+        dstLane.stages.forEach((stage, dstStageIdx) => {
+          if (
+            stage.kind !== 'step' ||
+            stage.step.type !== 'bonding' ||
+            stage.step.bonding?.sourceType !== 'project-substrate' ||
+            !stage.step.bonding.sourceSubstrateId
+          ) {
+            return;
+          }
+          const srcLaneIdx = laneIdxBySubId.get(stage.step.bonding.sourceSubstrateId);
+          if (srcLaneIdx === undefined || srcLaneIdx === dstLaneIdx) return;
+          const srcLane = builtLanes[srcLaneIdx];
+          const srcStageIdx = resolveBondSourceStageIdx(
+            srcLane,
+            stage.step.bonding.sourceUpToStepId
+          );
+          if (srcStageIdx < 0) return;
+          links.push({
+            id: `bond_${dstLane.id}_${stage.key}_from_${srcLane.id}`,
+            srcLaneIdx,
+            srcStageIdx,
+            dstLaneIdx,
+            dstStageIdx,
+            methodLabel: (stage.step.bonding.bondingMethod || 'fusion').toUpperCase(),
+          });
+        });
+      });
+
+      return { lanes: builtLanes, bondLinks: links };
+    }
+
+    // Single flow lane
+    const singleStages = buildStagesForFlow(
+      previewFlowForActiveSubstrate,
+      effectiveProjectContext,
+      { includeAltVariants: showVariants }
+    );
+    const activeSub = substratesList.find((s) => s.id === activeSubstrateId);
+    const lane: FlowchartLane = {
+      id: previewFlowForActiveSubstrate.id || 'single',
+      kind: 'single',
+      substrateId: activeSubstrateId,
+      title: activeSub?.name || previewFlowForActiveSubstrate.title,
+      color: activeSub?.color || '#0284c7',
+      isActive: true,
+      flow: previewFlowForActiveSubstrate,
+      waferWidth: previewFlowForActiveSubstrate.substrateWidth || 10000,
+      stages: singleStages,
+      endLabel: 'END · FINAL DEVICE STACK',
+    };
+    return { lanes: [lane], bondLinks: [] };
   }, [
+    effectiveCompareFlowVariants,
+    effectiveParallelSubstrates,
+    flowVariants,
+    activeFlowVariantId,
+    effectiveProject,
+    previewProject,
     flow,
-    enabledStepsWithIndices,
-    includeSubstrateFrame,
-    milestonesOnly,
-    hasBookmarkedSteps,
-    blockLastStepOnly,
-    hasBlocks,
-    includeBlockStepsDesc,
-    lastStepIndexByBlockId,
-    thicknessUnit,
-    formatStepSubtitle,
+    activeSubstrateId,
+    buildStagesForFlow,
+    substratesList,
+    previewFlowForActiveSubstrate,
+    effectiveProjectContext,
     showVariants,
-    projectContext,
+    selectedPreviewFlowVariant,
+    activeLiveFlowVariant,
   ]);
 
-  // Global vertical mesh/polygon bounds across all trunk & variant cross-sections
-  const globalBounds = useMemo(() => {
-    let minY = Infinity;
-    let maxY = -Infinity;
-    const inspect = (mesh: CrossSectionMesh, polygons: RenderedPolygon[]) => {
-      if (Number.isFinite(mesh.minY) && mesh.minY < minY) minY = mesh.minY;
-      if (Number.isFinite(mesh.maxY) && mesh.maxY > maxY) maxY = mesh.maxY;
-      for (const poly of polygons) {
-        if (Number.isFinite(poly.yMin) && poly.yMin < minY) minY = poly.yMin;
-        if (Number.isFinite(poly.yMax) && poly.yMax > maxY) maxY = poly.yMax;
-      }
-    };
-    stages.forEach((st) => {
-      inspect(st.mesh, st.polygons);
-      st.altVariants.forEach((av) => inspect(av.mesh, av.polygons));
-    });
-    if (!Number.isFinite(minY)) minY = 0;
-    if (!Number.isFinite(maxY)) maxY = 3500;
-    if (maxY - minY < 1000) maxY = minY + 1000;
-    return {
-      minY,
-      maxY,
-      span: Math.max(1000, maxY - minY),
-    };
-  }, [stages]);
-
-  const allStagePolygons = useMemo(() => {
-    const list: RenderedPolygon[] = [];
-    stages.forEach((st) => {
-      for (const p of st.polygons) list.push(p);
-      st.altVariants.forEach((av) => {
-        for (const p of av.polygons) list.push(p);
-      });
-    });
-    return list;
-  }, [stages]);
+  const stages = useMemo(
+    () => baseLanes.flatMap((l) => l.stages),
+    [baseLanes]
+  );
 
   const waferWidth = flow.substrateWidth || 10000;
-  const cardScaleX = (CARD_W - PAD_X * 2) / waferWidth;
-  const trueAspectPolyH = globalBounds.span * cardScaleX;
-  const isTrueAspectClamped = trueAspectPolyH < 48 || trueAspectPolyH > 460;
 
-  const availPolyH = useMemo(() => {
-    if (zAspect1to1) {
-      return Math.round(Math.max(48, Math.min(460, trueAspectPolyH)));
+  // Per-substrate / per-lane vertical bounds, card heights, and piecewise Z transforms.
+  // In multi-substrate Parallel Flows mode, Shared Y shares Y bounds across steps of the SAME substrate,
+  // while remaining independent across different substrates.
+  // In Compare Flow Variants mode, all lanes represent the same active substrate and share its Z config & bounds.
+  const laneZProfiles = useMemo(() => {
+    const inspectStages = (laneStages: FlowchartStage[]) => {
+      let minY = Infinity;
+      let maxY = -Infinity;
+      const polygons: RenderedPolygon[] = [];
+      const inspect = (mesh: CrossSectionMesh, polys: RenderedPolygon[]) => {
+        if (Number.isFinite(mesh.minY) && mesh.minY < minY) minY = mesh.minY;
+        if (Number.isFinite(mesh.maxY) && mesh.maxY > maxY) maxY = mesh.maxY;
+        for (const poly of polys) {
+          if (Number.isFinite(poly.yMin) && poly.yMin < minY) minY = poly.yMin;
+          if (Number.isFinite(poly.yMax) && poly.yMax > maxY) maxY = poly.yMax;
+          polygons.push(poly);
+        }
+      };
+      laneStages.forEach((st) => {
+        inspect(st.mesh, st.polygons);
+        st.altVariants.forEach((av) => inspect(av.mesh, av.polygons));
+      });
+      if (!Number.isFinite(minY)) minY = 0;
+      if (!Number.isFinite(maxY)) maxY = 3500;
+      if (maxY - minY < 1000) maxY = minY + 1000;
+      return {
+        bounds: {
+          minY,
+          maxY,
+          span: Math.max(1000, maxY - minY),
+        },
+        polygons,
+      };
+    };
+
+    const compareShared = effectiveCompareFlowVariants
+      ? inspectStages(baseLanes.flatMap((l) => l.stages))
+      : null;
+
+    return baseLanes.map((lane) => {
+      const zConfig = effectiveCompareFlowVariants
+        ? activeZConfig
+        : getZConfigForSubstrate(lane.substrateId);
+      const { bounds, polygons } = compareShared ?? inspectStages(lane.stages);
+      const laneWaferW = lane.waferWidth || waferWidth;
+      const laneScaleX = (CARD_W - PAD_X * 2) / laneWaferW;
+      const trueAspectPolyH = bounds.span * laneScaleX;
+      const isTrueAspectClamped = trueAspectPolyH < 48 || trueAspectPolyH > 460;
+      const availPolyH = zConfig.zAspect1to1
+        ? Math.round(Math.max(48, Math.min(460, trueAspectPolyH)))
+        : Math.round(BASE_AVAIL_POLY_H * Math.max(0.35, zConfig.zScale / 2.0));
+      const cardH = CARD_HEADER_H + availPolyH + PAD_Y;
+
+      const sharedZTransform = computePiecewiseZTransform({
+        mode: zConfig.piecewiseMode,
+        polygons,
+        rawMinY: bounds.minY,
+        rawMaxY: bounds.maxY,
+        waferWidth: laneWaferW,
+        autoCompression: zConfig.autoCompression,
+        customConfig: zConfig.customZConfig,
+      });
+
+      const autoPreviewTransform =
+        zConfig.piecewiseMode === 'auto'
+          ? sharedZTransform
+          : computePiecewiseZTransform({
+              mode: 'auto',
+              polygons,
+              rawMinY: bounds.minY,
+              rawMaxY: bounds.maxY,
+              waferWidth: laneWaferW,
+              autoCompression: zConfig.autoCompression,
+            });
+
+      const zShort = zConfig.zAspect1to1
+        ? isTrueAspectClamped
+          ? '1:1*'
+          : '1:1'
+        : `${zConfig.zScale.toFixed(1).replace(/\.0$/, '')}×`;
+      const shareShort = zConfig.lockSharedYScale ? 'Shared Y' : 'Fit Step';
+      const mapShort =
+        zConfig.piecewiseMode !== 'linear' &&
+        (sharedZTransform.isActive || !zConfig.lockSharedYScale)
+          ? zConfig.piecewiseMode === 'auto'
+            ? ' · Auto'
+            : ' · Custom'
+          : '';
+
+      return {
+        zConfig,
+        bounds,
+        availPolyH,
+        cardH,
+        isTrueAspectClamped,
+        sharedZTransform,
+        autoPreviewTransform,
+        zBadgeText: `${zShort} · ${shareShort}${mapShort}`,
+      };
+    });
+  }, [
+    baseLanes,
+    effectiveCompareFlowVariants,
+    activeZConfig,
+    getZConfigForSubstrate,
+    waferWidth,
+  ]);
+
+  const lanes = useMemo<FlowchartLane[]>(
+    () =>
+      baseLanes.map((lane, idx) => ({
+        ...lane,
+        cardH: laneZProfiles[idx]?.cardH,
+        zBadgeText: effectiveParallelSubstrates
+          ? laneZProfiles[idx]?.zBadgeText
+          : undefined,
+      })),
+    [baseLanes, laneZProfiles, effectiveParallelSubstrates]
+  );
+
+  const targetLaneIdx = useMemo(() => {
+    if (effectiveParallelSubstrates) {
+      const match = lanes.findIndex((l) => l.substrateId === effectiveTargetZSubId);
+      if (match >= 0) return match;
     }
-    const factor = Math.max(0.35, zScale / 2.0);
-    return Math.round(BASE_AVAIL_POLY_H * factor);
-  }, [zAspect1to1, zScale, trueAspectPolyH]);
+    return 0;
+  }, [effectiveParallelSubstrates, lanes, effectiveTargetZSubId]);
 
-  const cardH = CARD_HEADER_H + availPolyH + PAD_Y;
-
-  const sharedZTransform = useMemo(
-    () =>
-      computePiecewiseZTransform({
-        mode: piecewiseMode,
-        polygons: allStagePolygons,
-        rawMinY: globalBounds.minY,
-        rawMaxY: globalBounds.maxY,
-        waferWidth,
-        autoCompression,
-        customConfig: customZConfig,
-      }),
-    [
-      piecewiseMode,
-      allStagePolygons,
-      globalBounds.minY,
-      globalBounds.maxY,
-      waferWidth,
-      autoCompression,
-      customZConfig,
-    ]
-  );
-
-  const autoPreviewTransform = useMemo(
-    () =>
-      piecewiseMode === 'auto'
-        ? sharedZTransform
-        : computePiecewiseZTransform({
-            mode: 'auto',
-            polygons: allStagePolygons,
-            rawMinY: globalBounds.minY,
-            rawMaxY: globalBounds.maxY,
-            waferWidth,
-            autoCompression,
-          }),
-    [
-      piecewiseMode,
-      sharedZTransform,
-      allStagePolygons,
-      globalBounds.minY,
-      globalBounds.maxY,
-      waferWidth,
-      autoCompression,
-    ]
-  );
+  const targetProfile = laneZProfiles[targetLaneIdx] ?? laneZProfiles[0];
+  const targetZConfig = targetProfile?.zConfig ?? activeZConfig;
+  const targetIsTrueAspectClamped = targetProfile?.isTrueAspectClamped ?? false;
+  const targetSharedZTransform = targetProfile?.sharedZTransform ?? {
+    mode: 'linear' as const,
+    isActive: false,
+    rawMinY: 0,
+    rawMaxY: 3500,
+    breakpoints: [],
+    bands: [],
+    mapY: (y: number) => y,
+    unmapY: (y: number) => y,
+  };
+  const targetAutoPreviewTransform =
+    targetProfile?.autoPreviewTransform ?? targetSharedZTransform;
+  const defaultCardH = targetProfile?.cardH ?? CARD_HEADER_H + BASE_AVAIL_POLY_H + PAD_Y;
 
   const handleSeedCustomFromAuto = useCallback(() => {
-    const bps = [...autoPreviewTransform.breakpoints];
-    const gains = autoPreviewTransform.bands.map((b) =>
+    const bps = [...targetAutoPreviewTransform.breakpoints];
+    const gains = targetAutoPreviewTransform.bands.map((b) =>
       Math.max(0.01, Math.round(b.localGain * 100) / 100)
     );
-    setCustomZConfig({
-      breakpointsNm: bps,
-      zoneGains: gains.length === bps.length + 1 ? gains : [1],
+    updateZConfigForSubstrate(effectiveTargetZSubId, {
+      customZConfig: {
+        breakpointsNm: bps,
+        zoneGains: gains.length === bps.length + 1 ? gains : [1],
+      },
+      piecewiseMode: 'custom',
     });
-    setPiecewiseMode('custom');
-  }, [autoPreviewTransform, setCustomZConfig, setPiecewiseMode]);
+  }, [
+    targetAutoPreviewTransform,
+    updateZConfigForSubstrate,
+    effectiveTargetZSubId,
+  ]);
 
   const handleChangePiecewiseMode = useCallback(
     (next: PiecewiseZMode) => {
       if (
         next === 'custom' &&
-        customZConfig.breakpointsNm.length === 0 &&
-        autoPreviewTransform.isActive
+        targetZConfig.customZConfig.breakpointsNm.length === 0 &&
+        targetAutoPreviewTransform.isActive
       ) {
         handleSeedCustomFromAuto();
         return;
       }
-      setPiecewiseMode(next);
+      updateZConfigForSubstrate(effectiveTargetZSubId, { piecewiseMode: next });
     },
     [
-      customZConfig.breakpointsNm.length,
-      autoPreviewTransform.isActive,
+      targetZConfig.customZConfig.breakpointsNm.length,
+      targetAutoPreviewTransform.isActive,
       handleSeedCustomFromAuto,
-      setPiecewiseMode,
+      updateZConfigForSubstrate,
+      effectiveTargetZSubId,
     ]
   );
 
@@ -710,7 +1195,19 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
     };
   }, [showPiecewisePopover]);
 
-  // Overall materials used across trunk & rendered variant nodes
+  // Merged material catalog across active flow & parallel substrates
+  const mergedMaterials = useMemo<Material[]>(() => {
+    const byId = new Map<string, Material>();
+    flow.materials.forEach((m) => byId.set(m.id, m));
+    substratesList.forEach((sub) => {
+      sub.flow.materials.forEach((m) => {
+        if (!byId.has(m.id)) byId.set(m.id, m);
+      });
+    });
+    return Array.from(byId.values());
+  }, [flow.materials, substratesList]);
+
+  // Overall materials used across all rendered lanes, trunk & variant nodes
   const allUsedMaterials = useMemo(() => {
     const ids = new Set<string>();
     stages.forEach((st) => {
@@ -719,537 +1216,23 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
         av.polygons.forEach((p) => ids.add(p.materialId));
       });
     });
-    return Array.from(ids).map((id) => getMaterialById(flow.materials, id));
-  }, [stages, flow.materials]);
+    return Array.from(ids).map((id) => getMaterialById(mergedMaterials, id));
+  }, [stages, mergedMaterials]);
 
-  // Compute deterministic Flowchart geometry (nodes, connectors, branch diamonds, module swimlanes, terminal node)
-  const layoutGeometry = useMemo(() => {
-    const nodes: PlacedNode[] = [];
-    const connectors: FlowConnector[] = [];
-    const diamonds: FlowDiamond[] = [];
-    const blockBoxes: BlockGroupBox[] = [];
-
-    const MARGIN_X = 36;
-    const MARGIN_Y = 32;
-
-    let endBadge: { x: number; y: number; width: number; height: number } | null = null;
-    let contentWidth = 760;
-    let contentHeight = 320;
-
-    if (stages.length === 0) {
-      return {
-        nodes,
-        connectors,
-        diamonds,
-        blockBoxes,
-        endBadge,
-        contentWidth,
-        contentHeight,
-      };
-    }
-
-    if (flowMode === 'vertical') {
-      const COL_GAP = 42;
-      const NORMAL_ROW_GAP = 46;
-      const BRANCH_HEADER_GAP = 64;
-      const REJOIN_FOOTER_GAP = 26;
-
-      const stageYs: number[] = [];
-      const stageHeights = stages.map((st) => cardH + st.extraDescH);
-      let curY = MARGIN_Y;
-
-      for (let i = 0; i < stages.length; i++) {
-        const st = stages[i];
-        const hasVars = st.altVariants.length > 0;
-        if (i > 0) {
-          const prevHadVars = stages[i - 1].altVariants.length > 0;
-          curY += prevHadVars ? REJOIN_FOOTER_GAP : 0;
-          curY += hasVars ? BRANCH_HEADER_GAP : NORMAL_ROW_GAP;
-        } else if (hasVars) {
-          curY += 42; // extra top clearance if step 0 has a branch diamond above it
-        }
-        stageYs.push(curY);
-        curY += stageHeights[i];
-      }
-
-      const lastHasVars = stages[stages.length - 1].altVariants.length > 0;
-      const afterLastY = curY + (lastHasVars ? REJOIN_FOOTER_GAP : 0) + 34;
-
-      const maxCols = Math.max(1, ...stages.map((s) => 1 + s.altVariants.length));
-      contentWidth = Math.max(720, MARGIN_X * 2 + maxCols * CARD_W + (maxCols - 1) * COL_GAP);
-
-      const trunkX = MARGIN_X;
-      const trunkCenterX = trunkX + CARD_W / 2;
-
-      stages.forEach((st, i) => {
-        const y = stageYs[i];
-        const nodeH = stageHeights[i];
-        nodes.push({ x: trunkX, y, stageIdx: i, variantIdx: -1 });
-
-        st.altVariants.forEach((_, vIdx) => {
-          const vx = trunkX + (vIdx + 1) * (CARD_W + COL_GAP);
-          nodes.push({ x: vx, y, stageIdx: i, variantIdx: vIdx });
-        });
-
-        // Incoming connector + optional branch diamond
-        const prevBottomY = i > 0 ? stageYs[i - 1] + stageHeights[i - 1] : y - 34;
-        const prevRejoinY =
-          i > 0 && stages[i - 1].altVariants.length > 0
-            ? stageYs[i - 1] + stageHeights[i - 1] + 18
-            : prevBottomY;
-
-        if (st.altVariants.length > 0) {
-          const diamondCy = y - 32;
-          const diamondTop = diamondCy - 13;
-          const diamondBot = diamondCy + 13;
-          const diamondRight = trunkCenterX + 15;
-
-          diamonds.push({
-            id: `dm_${st.key}`,
-            cx: trunkCenterX,
-            cy: diamondCy,
-            count: st.altVariants.length + 1,
-          });
-
-          if (i > 0) {
-            connectors.push({
-              id: `conn_in_${i}`,
-              d: `M ${trunkCenterX} ${prevBottomY} L ${trunkCenterX} ${diamondTop - 3}`,
-              kind: 'trunk',
-            });
-          }
-
-          connectors.push({
-            id: `conn_act_${i}`,
-            d: `M ${trunkCenterX} ${diamondBot} L ${trunkCenterX} ${y - 4}`,
-            kind: 'trunk',
-          });
-
-          st.altVariants.forEach((_, vIdx) => {
-            const altCenterX = trunkX + (vIdx + 1) * (CARD_W + COL_GAP) + CARD_W / 2;
-            connectors.push({
-              id: `conn_br_${i}_${vIdx}`,
-              d: `M ${diamondRight} ${diamondCy} L ${altCenterX} ${diamondCy} L ${altCenterX} ${y - 4}`,
-              kind: 'branch',
-            });
-
-            const rejoinY = y + nodeH + 18;
-            connectors.push({
-              id: `conn_rj_${i}_${vIdx}`,
-              d: `M ${altCenterX} ${y + cardH} L ${altCenterX} ${rejoinY} L ${trunkCenterX + 6} ${rejoinY}`,
-              kind: 'rejoin',
-            });
-          });
-        } else if (i > 0) {
-          connectors.push({
-            id: `conn_seq_${i}`,
-            d: `M ${trunkCenterX} ${prevBottomY} L ${trunkCenterX} ${y - 4}`,
-            kind: 'trunk',
-          });
-          void prevRejoinY;
-        }
-      });
-
-      // Terminal pill at bottom
-      const END_W = 240;
-      const END_H = 30;
-      endBadge = {
-        x: trunkCenterX - END_W / 2,
-        y: afterLastY,
-        width: END_W,
-        height: END_H,
-      };
-      const lastBottomY =
-        stageYs[stages.length - 1] + stageHeights[stages.length - 1];
-      connectors.push({
-        id: 'conn_end',
-        d: `M ${trunkCenterX} ${lastBottomY} L ${trunkCenterX} ${afterLastY - 4}`,
-        kind: 'trunk',
-      });
-      contentHeight = afterLastY + END_H + 24;
-
-      // Group consecutive steps sharing blockId
-      let runStart = -1;
-      for (let i = 0; i <= stages.length; i++) {
-        const curBlockId = i < stages.length ? stages[i].blockId : undefined;
-        const prevBlockId = runStart >= 0 ? stages[runStart].blockId : undefined;
-        if (curBlockId && curBlockId === prevBlockId) {
-          continue;
-        }
-        if (runStart >= 0 && prevBlockId) {
-          const runEnd = i - 1;
-          const bStage = stages[runStart];
-          const maxSpanCols = Math.max(
-            1,
-            ...stages.slice(runStart, runEnd + 1).map((s) => 1 + s.altVariants.length)
-          );
-          const topPad = stages[runStart].altVariants.length > 0 ? 52 : 24;
-          const boxY = stageYs[runStart] - topPad;
-          const boxBot =
-            stageYs[runEnd] +
-            stageHeights[runEnd] +
-            (stages[runEnd].altVariants.length > 0 ? 24 : 12);
-          blockBoxes.push({
-            id: `blk_${prevBlockId}_${runStart}`,
-            name: bStage.blockName || 'Process Module',
-            color: bStage.blockColor || '#6366f1',
-            x: MARGIN_X - 16,
-            y: boxY,
-            width: maxSpanCols * CARD_W + (maxSpanCols - 1) * COL_GAP + 32,
-            height: boxBot - boxY,
-          });
-        }
-        runStart = curBlockId ? i : -1;
-      }
-    } else if (flowMode === 'horizontal') {
-      const ROW_GAP = 32;
-      const NORMAL_COL_GAP = 54;
-      const BRANCH_COL_GAP = 76;
-      const REJOIN_COL_GAP = 24;
-
-      const stageXs: number[] = [];
-      const stageHeights = stages.map((st) => cardH + st.extraDescH);
-      let curX = MARGIN_X;
-
-      for (let i = 0; i < stages.length; i++) {
-        const hasVars = stages[i].altVariants.length > 0;
-        if (i > 0) {
-          const prevHadVars = stages[i - 1].altVariants.length > 0;
-          curX += prevHadVars ? REJOIN_COL_GAP : 0;
-          curX += hasVars ? BRANCH_COL_GAP : NORMAL_COL_GAP;
-        } else if (hasVars) {
-          curX += 46;
-        }
-        stageXs.push(curX);
-        curX += CARD_W;
-      }
-
-      const lastHasVars = stages[stages.length - 1].altVariants.length > 0;
-      const endX = curX + (lastHasVars ? REJOIN_COL_GAP : 0) + 42;
-      const END_W = 190;
-      const END_H = 38;
-
-      const colTotalHeights = stages.map(
-        (s, i) =>
-          stageHeights[i] +
-          (s.altVariants.length > 0
-            ? s.altVariants.length * (cardH + ROW_GAP)
-            : 0)
-      );
-      const maxColTotalH = Math.max(cardH, ...colTotalHeights);
-      const trunkY = MARGIN_Y + 12;
-      const trunkCenterY = trunkY + cardH / 2;
-
-      contentWidth = endX + END_W + MARGIN_X;
-      contentHeight = Math.max(300, trunkY + maxColTotalH + 32);
-
-      stages.forEach((st, i) => {
-        const x = stageXs[i];
-        const nodeH = stageHeights[i];
-        nodes.push({ x, y: trunkY, stageIdx: i, variantIdx: -1 });
-
-        st.altVariants.forEach((_, vIdx) => {
-          const vy = trunkY + nodeH + ROW_GAP + vIdx * (cardH + ROW_GAP);
-          nodes.push({ x, y: vy, stageIdx: i, variantIdx: vIdx });
-        });
-
-        const prevRightX = i > 0 ? stageXs[i - 1] + CARD_W : x - 40;
-
-        if (st.altVariants.length > 0) {
-          const diamondCx = x - 34;
-          const diamondLeft = diamondCx - 15;
-          const diamondRight = diamondCx + 15;
-          const diamondBot = trunkCenterY + 13;
-
-          diamonds.push({
-            id: `dm_h_${st.key}`,
-            cx: diamondCx,
-            cy: trunkCenterY,
-            count: st.altVariants.length + 1,
-          });
-
-          if (i > 0) {
-            connectors.push({
-              id: `conn_h_in_${i}`,
-              d: `M ${prevRightX} ${trunkCenterY} L ${diamondLeft - 3} ${trunkCenterY}`,
-              kind: 'trunk',
-            });
-          }
-
-          connectors.push({
-            id: `conn_h_act_${i}`,
-            d: `M ${diamondRight} ${trunkCenterY} L ${x - 4} ${trunkCenterY}`,
-            kind: 'trunk',
-          });
-
-          st.altVariants.forEach((_, vIdx) => {
-            const altCenterY =
-              trunkY + nodeH + ROW_GAP + vIdx * (cardH + ROW_GAP) + cardH / 2;
-            connectors.push({
-              id: `conn_h_br_${i}_${vIdx}`,
-              d: `M ${diamondCx} ${diamondBot} L ${diamondCx} ${altCenterY} L ${x - 4} ${altCenterY}`,
-              kind: 'branch',
-            });
-
-            const rejoinX = x + CARD_W + 18;
-            connectors.push({
-              id: `conn_h_rj_${i}_${vIdx}`,
-              d: `M ${x + CARD_W} ${altCenterY} L ${rejoinX} ${altCenterY} L ${rejoinX} ${trunkCenterY + 6}`,
-              kind: 'rejoin',
-            });
-          });
-        } else if (i > 0) {
-          connectors.push({
-            id: `conn_h_seq_${i}`,
-            d: `M ${prevRightX} ${trunkCenterY} L ${x - 4} ${trunkCenterY}`,
-            kind: 'trunk',
-          });
-        }
-      });
-
-      endBadge = {
-        x: endX,
-        y: trunkCenterY - END_H / 2,
-        width: END_W,
-        height: END_H,
-      };
-      const lastRightX = stageXs[stages.length - 1] + CARD_W;
-      connectors.push({
-        id: 'conn_h_end',
-        d: `M ${lastRightX} ${trunkCenterY} L ${endX - 4} ${trunkCenterY}`,
-        kind: 'trunk',
-      });
-
-      // Group consecutive horizontal columns sharing blockId
-      let runStart = -1;
-      for (let i = 0; i <= stages.length; i++) {
-        const curBlockId = i < stages.length ? stages[i].blockId : undefined;
-        const prevBlockId = runStart >= 0 ? stages[runStart].blockId : undefined;
-        if (curBlockId && curBlockId === prevBlockId) {
-          continue;
-        }
-        if (runStart >= 0 && prevBlockId) {
-          const runEnd = i - 1;
-          const bStage = stages[runStart];
-          const maxSpanH = Math.max(
-            cardH,
-            ...colTotalHeights.slice(runStart, runEnd + 1)
-          );
-          const leftPad = stages[runStart].altVariants.length > 0 ? 54 : 18;
-          const boxX = stageXs[runStart] - leftPad;
-          const boxRight =
-            stageXs[runEnd] + CARD_W + (stages[runEnd].altVariants.length > 0 ? 24 : 14);
-          blockBoxes.push({
-            id: `blk_h_${prevBlockId}_${runStart}`,
-            name: bStage.blockName || 'Process Module',
-            color: bStage.blockColor || '#6366f1',
-            x: boxX,
-            y: trunkY - 26,
-            width: boxRight - boxX,
-            height: maxSpanH + 42,
-          });
-        }
-        runStart = curBlockId ? i : -1;
-      }
-    } else {
-      // Serpentine Flowchart (2-Col or 3-Col Snake)
-      const cols = flowMode === 'snake-2' ? 2 : 3;
-      const COL_GAP = 54;
-      const ROW_GAP = 54;
-      const VAR_STACK_GAP = 24;
-
-      const stageHeights = stages.map((st) => cardH + st.extraDescH);
-      const stageStackHeights = stages.map(
-        (st, i) =>
-          stageHeights[i] +
-          st.altVariants.length * (cardH + VAR_STACK_GAP)
-      );
-
-      const totalRows = Math.ceil(stages.length / cols);
-      const rowYs: number[] = [];
-      let curY = MARGIN_Y;
-
-      for (let r = 0; r < totalRows; r++) {
-        rowYs.push(curY);
-        const startIdx = r * cols;
-        const endIdx = Math.min(stages.length, startIdx + cols);
-        let maxStackHInRow = cardH;
-        for (let idx = startIdx; idx < endIdx; idx++) {
-          if (stageStackHeights[idx] > maxStackHInRow) {
-            maxStackHInRow = stageStackHeights[idx];
-          }
-        }
-        curY += maxStackHInRow + ROW_GAP;
-      }
-
-      contentWidth = Math.max(760, MARGIN_X * 2 + cols * CARD_W + (cols - 1) * COL_GAP);
-
-      const stageCoords: { x: number; y: number; row: number; col: number }[] = [];
-
-      stages.forEach((st, idx) => {
-        const row = Math.floor(idx / cols);
-        const posInRow = idx % cols;
-        const col = row % 2 === 0 ? posInRow : cols - 1 - posInRow;
-        const x = MARGIN_X + col * (CARD_W + COL_GAP);
-        const y = rowYs[row];
-        const nodeH = stageHeights[idx];
-        stageCoords.push({ x, y, row, col });
-
-        nodes.push({ x, y, stageIdx: idx, variantIdx: -1 });
-
-        if (st.altVariants.length > 0) {
-          const railX = x - 14;
-          const branchAnchorY = y + cardH / 2;
-          st.altVariants.forEach((_, vIdx) => {
-            const vy = y + nodeH + VAR_STACK_GAP + vIdx * (cardH + VAR_STACK_GAP);
-            nodes.push({ x, y: vy, stageIdx: idx, variantIdx: vIdx });
-            connectors.push({
-              id: `conn_snk_br_${idx}_${vIdx}`,
-              d: `M ${x} ${branchAnchorY} L ${railX} ${branchAnchorY} L ${railX} ${vy + cardH / 2} L ${x - 4} ${vy + cardH / 2}`,
-              kind: 'branch',
-            });
-          });
-        }
-
-        if (idx > 0) {
-          const prev = stageCoords[idx - 1];
-          const prevMidY = prev.y + cardH / 2;
-          const curMidY = y + cardH / 2;
-          if (prev.row === row) {
-            if (col > prev.col) {
-              // Left to Right
-              connectors.push({
-                id: `conn_snk_${idx}`,
-                d: `M ${prev.x + CARD_W} ${prevMidY} L ${x - 4} ${curMidY}`,
-                kind: 'trunk',
-              });
-            } else {
-              // Right to Left
-              connectors.push({
-                id: `conn_snk_${idx}`,
-                d: `M ${prev.x} ${prevMidY} L ${x + CARD_W + 4} ${curMidY}`,
-                kind: 'trunk',
-              });
-            }
-          } else {
-            // Row turn: route down along the outer gutter of the turning column so we never cross stacked variants
-            const turnRightSide = prev.col === cols - 1;
-            const prevAltCount = stages[idx - 1].altVariants.length;
-            if (prevAltCount === 0) {
-              const px = prev.x + CARD_W / 2;
-              const py = prev.y + stageHeights[idx - 1];
-              connectors.push({
-                id: `conn_snk_${idx}`,
-                d: `M ${px} ${py} L ${x + CARD_W / 2} ${y - 4}`,
-                kind: 'trunk',
-              });
-            } else {
-              const gutterX = turnRightSide ? prev.x + CARD_W + 22 : prev.x - 22;
-              const startX = turnRightSide ? prev.x + CARD_W : prev.x;
-              const endX = turnRightSide ? x + CARD_W + 4 : x - 4;
-              connectors.push({
-                id: `conn_snk_${idx}`,
-                d: `M ${startX} ${prevMidY} L ${gutterX} ${prevMidY} L ${gutterX} ${curMidY} L ${endX} ${curMidY}`,
-                kind: 'trunk',
-              });
-            }
-          }
-        }
-      });
-
-      // Group consecutive steps sharing blockId, splitting cleanly per row when a module wraps across columns/rows
-      let runStart = -1;
-      for (let i = 0; i <= stages.length; i++) {
-        const curBlockId = i < stages.length ? stages[i].blockId : undefined;
-        const prevBlockId = runStart >= 0 ? stages[runStart].blockId : undefined;
-        if (curBlockId && curBlockId === prevBlockId) {
-          continue;
-        }
-        if (runStart >= 0 && prevBlockId) {
-          const runEnd = i - 1;
-          const bStage = stages[runStart];
-          const baseName = bStage.blockName || 'Process Module';
-          const blockColor = bStage.blockColor || '#6366f1';
-
-          let segStart = runStart;
-          let segmentIndex = 0;
-          for (let k = runStart + 1; k <= runEnd + 1; k++) {
-            const sameRow =
-              k <= runEnd && stageCoords[k].row === stageCoords[segStart].row;
-            if (sameRow) continue;
-
-            const segEnd = k - 1;
-            const segRow = stageCoords[segStart].row;
-            const segSlice = stages.slice(segStart, segEnd + 1);
-            const segCoords = stageCoords.slice(segStart, segEnd + 1);
-            const minCol = Math.min(...segCoords.map((c) => c.col));
-            const maxCol = Math.max(...segCoords.map((c) => c.col));
-            const hasVarsInSeg = segSlice.some((s) => s.altVariants.length > 0);
-            const maxStackHInSeg = Math.max(
-              cardH,
-              ...stageStackHeights.slice(segStart, segEnd + 1)
-            );
-            const leftPad = hasVarsInSeg ? 22 : 12;
-            const rightPad = 12;
-            const boxX = MARGIN_X + minCol * (CARD_W + COL_GAP) - leftPad;
-            const boxRight =
-              MARGIN_X + maxCol * (CARD_W + COL_GAP) + CARD_W + rightPad;
-            const boxY = rowYs[segRow] - 20;
-            const boxBot = rowYs[segRow] + maxStackHInSeg + 12;
-
-            blockBoxes.push({
-              id: `blk_snk_${prevBlockId}_${runStart}_${segmentIndex}`,
-              name: segmentIndex === 0 ? baseName : `${baseName} (cont.)`,
-              color: blockColor,
-              x: boxX,
-              y: boxY,
-              width: boxRight - boxX,
-              height: boxBot - boxY,
-            });
-
-            segStart = k;
-            segmentIndex += 1;
-          }
-        }
-        runStart = curBlockId ? i : -1;
-      }
-
-      const END_W = 240;
-      const END_H = 30;
-      const lastCoord = stageCoords[stageCoords.length - 1];
-      const lastBottom = curY - ROW_GAP + 24;
-      endBadge = {
-        x: lastCoord.x + CARD_W / 2 - END_W / 2,
-        y: lastBottom,
-        width: END_W,
-        height: END_H,
-      };
-      const lastStackBottom =
-        lastCoord.y + stageStackHeights[stages.length - 1];
-      connectors.push({
-        id: 'conn_snk_end',
-        d: `M ${lastCoord.x + CARD_W / 2} ${lastStackBottom} L ${lastCoord.x + CARD_W / 2} ${lastBottom - 4}`,
-        kind: 'trunk',
-      });
-      contentHeight = lastBottom + END_H + 24;
-    }
-
-    return {
-      nodes,
-      connectors,
-      diamonds,
-      blockBoxes,
-      endBadge,
-      contentWidth,
-      contentHeight,
-    };
-  }, [stages, flowMode, cardH]);
+  const layoutGeometry = useMemo(
+    () => computeFlowchartLayout(lanes, bondLinks, flowMode, defaultCardH),
+    [lanes, bondLinks, flowMode, defaultCardH]
+  );
 
   const uniqueCardHeights = useMemo(() => {
-    const set = new Set<number>([cardH]);
-    stages.forEach((st) => set.add(cardH + st.extraDescH));
+    const set = new Set<number>([defaultCardH]);
+    lanes.forEach((lane, lIdx) => {
+      const lCardH = laneZProfiles[lIdx]?.cardH ?? defaultCardH;
+      set.add(lCardH);
+      lane.stages.forEach((st) => set.add(lCardH + st.extraDescH));
+    });
     return Array.from(set);
-  }, [cardH, stages]);
+  }, [defaultCardH, lanes, laneZProfiles]);
 
   // Wrapped Materials Legend computation
   const legendLayout = useMemo(() => {
@@ -1272,23 +1255,61 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
   const masterSvgWidth = layoutGeometry.contentWidth;
   const masterSvgHeight = layoutGeometry.contentHeight + legendLayout.height;
 
-  const handleActivateVariantFromChart = (stage: FlowchartStage, variantId: string) => {
-    if (!onUpdateFlow || stage.flowStepIndex < 0) {
-      onSelectStepIndex(stage.flowStepIndex);
+  const handleActivateFlowVariant = (fvId: string) => {
+    const fv = flowVariants.find((item) => item.id === fvId);
+    if (!fv) return;
+    const applyStep = (baseFlow: ProcessFlow, stepIdx: number, nextStep: ProcessStep) => {
+      let updated: ProcessFlow = {
+        ...baseFlow,
+        steps: baseFlow.steps.map((s, idx) => (idx === stepIdx ? nextStep : s)),
+      };
+      if (nextStep.type === 'lithography') {
+        updated = syncStepWindowsToMask(updated, nextStep);
+      }
+      return updated;
+    };
+    if (onUpdateProject) {
+      const nextProj = buildProjectWithFlowVariant(effectiveProject, fv, applyStep);
+      onUpdateProject(nextProj);
+      return;
+    }
+    if (!onUpdateFlow) return;
+    const nextFlow = buildFlowWithFlowVariant(flow, fv, applyStep);
+    onUpdateFlow(nextFlow);
+  };
+
+  const handleActivateVariantFromChart = (
+    lane: FlowchartLane,
+    stage: FlowchartStage,
+    variantId: string
+  ) => {
+    if (stage.flowStepIndex < 0) {
+      if (lane.substrateId && onSelectSubstrateStep) {
+        onSelectSubstrateStep(lane.substrateId, stage.flowStepIndex);
+      } else {
+        onSelectStepIndex(stage.flowStepIndex);
+      }
       onClose();
       return;
     }
-    const targetStep = flow.steps[stage.flowStepIndex];
+
+    const targetFlow = lane.flow;
+    const targetStep = targetFlow.steps[stage.flowStepIndex];
     if (!targetStep) return;
     const switched = switchStepVariant(targetStep, variantId);
     let nextFlow: ProcessFlow = {
-      ...flow,
-      steps: flow.steps.map((s, idx) => (idx === stage.flowStepIndex ? switched : s)),
+      ...targetFlow,
+      steps: targetFlow.steps.map((s, idx) => (idx === stage.flowStepIndex ? switched : s)),
     };
     if (switched.type === 'lithography') {
       nextFlow = syncStepWindowsToMask(nextFlow, switched);
     }
-    onUpdateFlow(nextFlow);
+
+    if (lane.substrateId && lane.substrateId !== activeSubstrateId && onUpdateSubstrateFlow) {
+      onUpdateSubstrateFlow(lane.substrateId, nextFlow);
+    } else if (onUpdateFlow) {
+      onUpdateFlow(nextFlow);
+    }
   };
 
   // Export full flowchart diagram to SVG
@@ -1301,7 +1322,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${flow.title.toLowerCase().replace(/\s+/g, '-')}-process-flowchart.svg`;
+    a.download = `${flow.title.toLowerCase().replace(/\s+/g, '-')}-process-flow-chart.svg`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -1340,7 +1361,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
         const pngUrl = canvas.toDataURL('image/png');
         const a = document.createElement('a');
         a.href = pngUrl;
-        a.download = `${flow.title.toLowerCase().replace(/\s+/g, '-')}-process-flowchart.png`;
+        a.download = `${flow.title.toLowerCase().replace(/\s+/g, '-')}-process-flow-chart.png`;
         a.click();
         URL.revokeObjectURL(url);
         setIsExporting(false);
@@ -1358,7 +1379,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
     }
   };
 
-  // Copy full flowchart figure (PNG with SVG fallback) to clipboard
+  // Copy full flowchart (PNG with SVG fallback) to clipboard
   const handleCopyFlowchartToClipboard = () => {
     const svgEl = containerRef.current?.querySelector(
       '#multi-step-master-svg'
@@ -1377,13 +1398,37 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
         }, 1800);
       })
       .catch((err) => {
-        console.error('Copy flowchart to clipboard failed', err);
+        console.error('Copy flow chart to clipboard failed', err);
       });
   };
 
   const trunkStrokeColor = theme === 'paper' ? '#0284c7' : '#38bdf8';
   const branchStrokeColor = theme === 'paper' ? '#7c3aed' : '#a78bfa';
   const rejoinStrokeColor = theme === 'paper' ? '#64748b' : '#94a3b8';
+  const bondStrokeColor = theme === 'paper' ? '#4f46e5' : '#818cf8';
+
+  const activeSubstrate = useMemo(
+    () => substratesList.find((s) => s.id === activeSubstrateId) ?? substratesList[0],
+    [substratesList, activeSubstrateId]
+  );
+  const activeSubstrateIdx = useMemo(
+    () => substratesList.findIndex((s) => s.id === activeSubstrate?.id),
+    [substratesList, activeSubstrate]
+  );
+  const singleSubTitlePrefix =
+    hasMultipleSubstrates && !effectiveParallelSubstrates && activeSubstrate
+      ? `W${activeSubstrateIdx >= 0 ? activeSubstrateIdx + 1 : 1} (${activeSubstrate.name}) · `
+      : '';
+
+  const headerTitle = effectiveParallelSubstrates
+    ? `${flow.title} · Multi-Substrate Parallel Flows (${substratesList.length})`
+    : effectiveCompareFlowVariants
+    ? `${singleSubTitlePrefix}${flow.title} · Process Flow Variants Comparison (${flowVariants.length})`
+    : selectedPreviewFlowVariant
+    ? `${singleSubTitlePrefix}${flow.title} · ${selectedPreviewFlowVariant.name}`
+    : activeLiveFlowVariant
+    ? `${singleSubTitlePrefix}${flow.title} · ${activeLiveFlowVariant.name}`
+    : `${singleSubTitlePrefix}${flow.title}`;
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-slate-950/95 backdrop-blur-md text-slate-100">
@@ -1393,10 +1438,10 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
           <Workflow className="w-5 h-5 text-sky-400 shrink-0" />
           <div className="min-w-0">
             <h2 className="text-xs sm:text-sm font-bold text-slate-50 tracking-wide truncate">
-              Process Flowchart Figure
+              Process Flow Chart
             </h2>
             <span className="hidden sm:block text-xs text-slate-400 font-mono">
-              Sequential Fabrication Flowchart with Cross-Sections &amp; Variant Branches
+              Fabrication Flow Chart with Cross-Sections, Parallel Substrates &amp; Variants
             </span>
           </div>
         </div>
@@ -1407,7 +1452,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
           <div
             className="inline-flex items-center h-7 bg-slate-800 rounded-lg border border-slate-700 divide-x divide-slate-700/80 overflow-hidden text-[11px] shrink-0"
             role="group"
-            aria-label="Flowchart Layout"
+            aria-label="Flow Chart Layout"
           >
             <button
               type="button"
@@ -1417,7 +1462,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                   ? 'bg-sky-600 text-white'
                   : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'
               }`}
-              title="Top-to-bottom flowchart with side variant branches"
+              title="Top-to-bottom flow chart with parallel lanes & variant branches"
             >
               <ArrowDown className="w-3 h-3" />
               <span>Vertical</span>
@@ -1430,7 +1475,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                   ? 'bg-sky-600 text-white'
                   : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'
               }`}
-              title="Left-to-right pipeline flowchart with downward variant branches"
+              title="Left-to-right pipeline flow chart with parallel swimlanes"
             >
               <ArrowRight className="w-3 h-3" />
               <span>Horizontal</span>
@@ -1443,7 +1488,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                   ? 'bg-sky-600 text-white'
                   : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'
               }`}
-              title="Compact 2-column serpentine flowchart"
+              title="Compact 2-column serpentine flow chart"
             >
               2-Col
             </button>
@@ -1455,13 +1500,163 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                   ? 'bg-sky-600 text-white'
                   : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'
               }`}
-              title="Compact 3-column serpentine flowchart"
+              title="Compact 3-column serpentine flow chart"
             >
               3-Col
             </button>
           </div>
 
-          {/* 2. Steps & Branch Filtering Group */}
+          {/* 2. Multi-Substrate & Process Variants Controls */}
+          <div
+            className="inline-flex items-center h-7 bg-slate-800 rounded-lg border border-slate-700 divide-x divide-slate-700/80 overflow-hidden text-[11px] shrink-0"
+            role="group"
+            aria-label="Parallel Substrates and Variants"
+          >
+            <button
+              type="button"
+              disabled={!hasMultipleSubstrates}
+              onClick={() => {
+                setShowParallelFlows((prev) => {
+                  const next = !prev;
+                  if (next && flowVariantView === 'compare-all') {
+                    setFlowVariantView('live');
+                  }
+                  return next;
+                });
+              }}
+              aria-pressed={effectiveParallelSubstrates}
+              className={`flex items-center gap-1 px-2 h-full font-medium transition-colors ${
+                !hasMultipleSubstrates
+                  ? 'text-slate-500 cursor-not-allowed opacity-60'
+                  : effectiveParallelSubstrates
+                  ? 'bg-indigo-600/35 text-indigo-100'
+                  : 'text-slate-300 hover:text-indigo-200 hover:bg-slate-700/50'
+              }`}
+              title={
+                !hasMultipleSubstrates
+                  ? 'Add another substrate wafer in the Process Flow sidebar to show parallel wafer flows'
+                  : effectiveParallelSubstrates
+                  ? `Showing all ${substratesList.length} project substrates as parallel flows (click to show active substrate only)`
+                  : `Show all ${substratesList.length} project substrates as parallel flows`
+              }
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>
+                Parallel Flows{hasMultipleSubstrates ? ` (${substratesList.length})` : ''}
+              </span>
+            </button>
+
+            {hasMultipleSubstrates &&
+              !effectiveParallelSubstrates &&
+              canSwitchSubstratesInPlace && (
+                <div
+                  className="flex items-center h-full px-1.5 gap-1 bg-slate-800/90"
+                  title="Quickly switch active substrate while Parallel Flows is off"
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: activeSubstrate?.color || '#38bdf8' }}
+                  />
+                  <select
+                    value={activeSubstrate?.id || ''}
+                    onChange={(e) => handleSwitchActiveSubstrate(e.target.value)}
+                    aria-label="Switch active substrate"
+                    className="bg-transparent text-slate-100 font-medium text-[11px] focus:outline-none cursor-pointer max-w-[140px]"
+                  >
+                    {substratesList.map((sub, idx) => (
+                      <option key={sub.id} value={sub.id} className="bg-slate-900">
+                        {`W${idx + 1}: ${sub.name}`}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handleCycleSubstrate}
+                    className="p-0.5 rounded text-slate-300 hover:text-sky-200 hover:bg-slate-700/70 transition-colors"
+                    title="Cycle to next substrate"
+                    aria-label="Cycle to next substrate"
+                  >
+                    <ArrowLeftRight className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+
+            <button
+              type="button"
+              disabled={effectiveCompareFlowVariants}
+              onClick={() => setShowVariants((v) => !v)}
+              aria-pressed={showVariants && !effectiveCompareFlowVariants}
+              className={`flex items-center gap-1 px-2 h-full font-medium transition-colors ${
+                effectiveCompareFlowVariants
+                  ? 'text-slate-500 cursor-not-allowed opacity-60'
+                  : showVariants
+                  ? 'bg-violet-500/20 text-violet-200'
+                  : 'text-slate-400 hover:text-violet-200 hover:bg-slate-700/50'
+              }`}
+              title={
+                effectiveCompareFlowVariants
+                  ? 'Step branch diamonds are hidden while comparing Flow Variants side-by-side'
+                  : variantStepCount > 0
+                  ? `${showVariants ? 'Showing' : 'Hiding'} process step variant branches (${variantStepCount} step${variantStepCount > 1 ? 's' : ''} with variants)`
+                  : 'Include process variant branches when steps define variants'
+              }
+            >
+              <GitBranch className="w-3.5 h-3.5" />
+              <span>Variants{variantStepCount > 0 ? ` (${variantStepCount})` : ''}</span>
+            </button>
+
+            {flowVariants.length > 0 && (
+              <div className="flex items-center h-full px-1.5 gap-1 bg-slate-800/90">
+                <span className="text-[10px] text-violet-300 font-mono hidden md:inline">
+                  Route:
+                </span>
+                <select
+                  value={flowVariantView}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setFlowVariantView(nextVal);
+                  }}
+                  aria-label="Select process flow variant"
+                  className="bg-transparent text-slate-100 font-medium text-[11px] focus:outline-none cursor-pointer max-w-[160px]"
+                  title="Preview a saved Process Flow Variant or compare all Flow Variants in parallel"
+                >
+                  <option value="live" className="bg-slate-900">
+                    {activeLiveFlowVariant
+                      ? `Live: ${activeLiveFlowVariant.name}`
+                      : 'Live Combination'}
+                  </option>
+                  {flowVariants.map((fv) => (
+                    <option key={fv.id} value={fv.id} className="bg-slate-900">
+                      {fv.name}
+                    </option>
+                  ))}
+                  {flowVariants.length > 1 && (
+                    <option value="compare-all" className="bg-slate-900">
+                      Compare All ({flowVariants.length}) Parallel
+                    </option>
+                  )}
+                </select>
+
+                {selectedPreviewFlowVariant &&
+                  !doesProjectMatchFlowVariant(effectiveProject, selectedPreviewFlowVariant) &&
+                  (onUpdateProject || onUpdateFlow) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleActivateFlowVariant(selectedPreviewFlowVariant.id);
+                        setFlowVariantView('live');
+                      }}
+                      className="px-1.5 py-0.5 rounded bg-violet-600 hover:bg-violet-500 text-white text-[10px] font-semibold transition-colors"
+                      title={`Apply "${selectedPreviewFlowVariant.name}" to the active project`}
+                    >
+                      Apply
+                    </button>
+                  )}
+              </div>
+            )}
+          </div>
+
+          {/* 3. Step Content Filters Group */}
           <div
             className="inline-flex items-center h-7 bg-slate-800 rounded-lg border border-slate-700 divide-x divide-slate-700/80 overflow-hidden text-[11px] shrink-0"
             role="group"
@@ -1479,25 +1674,6 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
               title="Toggle starting substrate node"
             >
               Start (a)
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowVariants((v) => !v)}
-              aria-pressed={showVariants}
-              className={`flex items-center gap-1 px-2 h-full font-medium transition-colors ${
-                showVariants
-                  ? 'bg-violet-500/20 text-violet-200'
-                  : 'text-slate-400 hover:text-violet-200 hover:bg-slate-700/50'
-              }`}
-              title={
-                variantStepCount > 0
-                  ? `${showVariants ? 'Showing' : 'Hiding'} process step variant branches (${variantStepCount} step${variantStepCount > 1 ? 's' : ''} with variants)`
-                  : 'Include process variant branches when steps define variants'
-              }
-            >
-              <GitBranch className="w-3.5 h-3.5" />
-              <span>Variants{variantStepCount > 0 ? ` (${variantStepCount})` : ''}</span>
             </button>
 
             <button
@@ -1563,11 +1739,11 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
             )}
           </div>
 
-          {/* 3. Appearance & Annotations Group (Theme, Hatch, Outline, Specs) */}
+          {/* 4. Appearance & Annotations Group (Theme, Hatch, Outline, Specs) */}
           <div
             className="inline-flex items-center h-7 bg-slate-800 rounded-lg border border-slate-700 divide-x divide-slate-700/80 overflow-hidden text-[11px] shrink-0"
             role="group"
-            aria-label="Figure Appearance"
+            aria-label="Flow Chart Appearance"
           >
             <button
               type="button"
@@ -1635,36 +1811,72 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                   ? 'bg-sky-600/20 text-sky-300'
                   : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'
               }`}
-              title="Show or hide recipe parameter subtitles inside flowchart nodes"
+              title="Show or hide recipe parameter subtitles inside flow chart nodes"
             >
               <FileText className="w-3.5 h-3.5" />
               <span className="hidden lg:inline">Specs</span>
             </button>
           </div>
 
-          {/* 4. Scale & Z-Axis Group */}
+          {/* 5. Scale & Z-Axis Group (Per-Substrate in Parallel Flows Mode) */}
           <div
             className="inline-flex items-center h-7 bg-slate-800 rounded-lg border border-slate-700 divide-x divide-slate-700/80 text-[11px] shrink-0"
             role="group"
             aria-label="Z-Axis Scaling"
           >
+            {effectiveParallelSubstrates && substratesList.length > 1 && (
+              <div
+                className="flex items-center gap-1.5 px-2 h-full bg-slate-800/90 text-slate-300 rounded-l-[7px]"
+                title="Select which substrate's Z-scale and Shared Y setting to configure"
+              >
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{
+                    backgroundColor:
+                      substratesList.find((s) => s.id === effectiveTargetZSubId)
+                        ?.color || '#38bdf8',
+                  }}
+                />
+                <select
+                  value={effectiveTargetZSubId}
+                  onChange={(e) => setTargetZSubstrateId(e.target.value)}
+                  aria-label="Target substrate for Z-axis scaling"
+                  className="bg-transparent text-slate-100 font-medium text-[11px] focus:outline-none cursor-pointer max-w-[125px]"
+                >
+                  {substratesList.map((sub, idx) => (
+                    <option key={sub.id} value={sub.id} className="bg-slate-900">
+                      {`W${idx + 1}: ${sub.name}`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <div
               className="flex items-center gap-1 px-2 h-full text-slate-300"
-              title="Vertical Exaggeration Factor (synced with Cross-Section Canvas)"
+              title="Vertical Exaggeration Factor for the selected substrate"
             >
               <span className="text-[10px] text-slate-400 font-mono">Z:</span>
               <select
-                value={zAspect1to1 ? 'aspect-1to1' : zScale.toFixed(1)}
+                value={
+                  targetZConfig.zAspect1to1
+                    ? 'aspect-1to1'
+                    : targetZConfig.zScale.toFixed(1)
+                }
                 onChange={(e) => {
                   const rawVal = e.target.value;
                   if (rawVal === 'aspect-1to1') {
-                    setZAspect1to1(true);
+                    updateZConfigForSubstrate(effectiveTargetZSubId, {
+                      zAspect1to1: true,
+                    });
                     return;
                   }
-                  setZAspect1to1(false);
-                  setZScale(parseFloat(rawVal));
+                  updateZConfigForSubstrate(effectiveTargetZSubId, {
+                    zAspect1to1: false,
+                    zScale: parseFloat(rawVal),
+                  });
                 }}
-                aria-label="Process figure Z scale factor"
+                aria-label="Process flow chart Z scale factor"
                 className="bg-transparent text-slate-50 font-mono text-[11px] focus:outline-none cursor-pointer"
               >
                 <option value="1.0" className="bg-slate-900">1.0×</option>
@@ -1673,32 +1885,42 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                 <option value="3.5" className="bg-slate-900">3.5×</option>
                 <option value="5.0" className="bg-slate-900">5.0×</option>
                 <option value="aspect-1to1" className="bg-slate-900">
-                  {isTrueAspectClamped ? '1:1 (Capped)' : '1:1 (X=Y)'}
+                  {targetIsTrueAspectClamped ? '1:1 (Capped)' : '1:1 (X=Y)'}
                 </option>
               </select>
             </div>
 
             <button
               type="button"
-              onClick={toggleSharedYScale}
-              aria-pressed={sharedYScale}
+              onClick={() =>
+                updateZConfigForSubstrate(effectiveTargetZSubId, {
+                  lockSharedYScale: !targetZConfig.lockSharedYScale,
+                })
+              }
+              aria-pressed={targetZConfig.lockSharedYScale}
               className={`flex items-center gap-1 px-2 h-full font-medium transition-colors ${
-                sharedYScale
+                targetZConfig.lockSharedYScale
                   ? 'bg-amber-500/20 text-amber-200'
                   : 'text-slate-300 hover:text-slate-50 hover:bg-slate-700/50'
               }`}
               title={
-                sharedYScale
+                effectiveParallelSubstrates
+                  ? targetZConfig.lockSharedYScale
+                    ? 'Shared Y-Axis Scale across steps of this substrate (independent per substrate; click to fit each step individually)'
+                    : 'Fit Each Step Independently for this substrate (click to share Y-axis scale across steps of this substrate)'
+                  : targetZConfig.lockSharedYScale
                   ? 'Shared Y-Axis Scale Across All Steps (click to fit each step individually)'
                   : 'Fit Each Step Independently (click to lock shared Y-axis scale across all steps)'
               }
             >
-              {sharedYScale ? (
+              {targetZConfig.lockSharedYScale ? (
                 <Lock className="w-3.5 h-3.5 text-amber-300" />
               ) : (
                 <Unlock className="w-3.5 h-3.5 text-slate-400" />
               )}
-              <span className="hidden xl:inline">{sharedYScale ? 'Shared Y' : 'Fit Step'}</span>
+              <span className="hidden xl:inline">
+                {targetZConfig.lockSharedYScale ? 'Shared Y' : 'Fit Step'}
+              </span>
             </button>
 
             <div ref={piecewiseMenuRef} className="relative h-full">
@@ -1707,8 +1929,8 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                 onClick={() => setShowPiecewisePopover((v) => !v)}
                 aria-expanded={showPiecewisePopover}
                 className={`flex items-center gap-1 px-2 h-full rounded-r-[7px] font-medium transition-colors ${
-                  piecewiseMode !== 'linear'
-                    ? sharedZTransform.isActive || !sharedYScale
+                  targetZConfig.piecewiseMode !== 'linear'
+                    ? targetSharedZTransform.isActive || !targetZConfig.lockSharedYScale
                       ? 'bg-cyan-500/20 text-cyan-200'
                       : 'bg-sky-600/20 text-sky-300'
                     : 'text-slate-300 hover:text-slate-50 hover:bg-slate-700/50'
@@ -1717,33 +1939,42 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
               >
                 <span className="font-mono text-[10px] text-slate-400">Z-Map:</span>
                 <span className="font-mono text-[10px]">
-                  {piecewiseMode === 'linear'
+                  {targetZConfig.piecewiseMode === 'linear'
                     ? 'Linear'
-                    : piecewiseMode === 'auto'
-                    ? sharedZTransform.isActive
-                      ? `Auto (${sharedZTransform.bands.length})`
+                    : targetZConfig.piecewiseMode === 'auto'
+                    ? targetSharedZTransform.isActive
+                      ? `Auto (${targetSharedZTransform.bands.length})`
                       : 'Auto (1)'
-                    : `Custom (${sharedZTransform.bands.length})`}
+                    : `Custom (${targetSharedZTransform.bands.length})`}
                 </span>
-                {piecewiseMode === 'linear' && autoPreviewTransform.isActive && (
-                  <span
-                    className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0"
-                    title={`${autoPreviewTransform.bands.length} Z-scale regimes detected`}
-                  />
-                )}
+                {targetZConfig.piecewiseMode === 'linear' &&
+                  targetAutoPreviewTransform.isActive && (
+                    <span
+                      className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0"
+                      title={`${targetAutoPreviewTransform.bands.length} Z-scale regimes detected`}
+                    />
+                  )}
                 <ChevronDown className="w-3 h-3 opacity-70" />
               </button>
 
               {showPiecewisePopover && (
                 <PiecewiseZPopover
-                  mode={piecewiseMode}
+                  mode={targetZConfig.piecewiseMode}
                   onChangeMode={handleChangePiecewiseMode}
-                  autoCompression={autoCompression}
-                  onChangeAutoCompression={setAutoCompression}
-                  customConfig={customZConfig}
-                  onChangeCustomConfig={setCustomZConfig}
-                  zTransform={sharedZTransform}
-                  autoPreviewTransform={autoPreviewTransform}
+                  autoCompression={targetZConfig.autoCompression}
+                  onChangeAutoCompression={(next) =>
+                    updateZConfigForSubstrate(effectiveTargetZSubId, {
+                      autoCompression: next,
+                    })
+                  }
+                  customConfig={targetZConfig.customZConfig}
+                  onChangeCustomConfig={(next) =>
+                    updateZConfigForSubstrate(effectiveTargetZSubId, {
+                      customZConfig: next,
+                    })
+                  }
+                  zTransform={targetSharedZTransform}
+                  autoPreviewTransform={targetAutoPreviewTransform}
                   thicknessUnit={thicknessUnit}
                   onSeedCustomFromAuto={handleSeedCustomFromAuto}
                   onClose={() => setShowPiecewisePopover(false)}
@@ -1752,11 +1983,11 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
             </div>
           </div>
 
-          {/* 5. Export & Clipboard Group */}
+          {/* 6. Export & Clipboard Group */}
           <div
             className="inline-flex items-center h-7 bg-slate-800 rounded-lg border border-slate-700 divide-x divide-slate-700/80 overflow-hidden text-[11px] shrink-0"
             role="group"
-            aria-label="Export Figure"
+            aria-label="Export Process Flow Chart"
           >
             <button
               type="button"
@@ -1768,10 +1999,10 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
               }`}
               title={
                 flowchartCopied === 'png'
-                  ? 'Copied Flowchart Image to Clipboard!'
+                  ? 'Copied Process Flow Chart Image to Clipboard!'
                   : flowchartCopied === 'svg'
-                  ? 'Copied Flowchart SVG to Clipboard!'
-                  : 'Copy Flowchart Image to Clipboard'
+                  ? 'Copied Process Flow Chart SVG to Clipboard!'
+                  : 'Copy Process Flow Chart Image to Clipboard'
               }
             >
               {flowchartCopied ? (
@@ -1786,7 +2017,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
               type="button"
               onClick={handleExportSvg}
               className="flex items-center gap-1 px-2.5 h-full hover:bg-slate-700/60 text-slate-200 font-medium transition-colors"
-              title="Download Flowchart as SVG Vector"
+              title="Download Process Flow Chart as SVG Vector"
             >
               <FileDown className="w-3.5 h-3.5 text-sky-400" />
               <span>SVG</span>
@@ -1797,7 +2028,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
               onClick={handleExportPng}
               disabled={isExporting}
               className="flex items-center gap-1 px-2.5 h-full bg-sky-600 hover:bg-sky-500 text-white font-semibold transition-colors disabled:opacity-60"
-              title="Download High-Resolution Flowchart PNG"
+              title="Download High-Resolution Process Flow Chart PNG"
             >
               <Download className="w-3.5 h-3.5" />
               <span>{isExporting ? 'Exporting...' : 'PNG'}</span>
@@ -1828,7 +2059,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
         </div>
       </div>
 
-      {/* Main Flowchart Canvas Viewport */}
+      {/* Main Flow Chart Canvas Viewport */}
       <div
         ref={containerRef}
         className={`flex-1 overflow-auto p-3 sm:p-8 ${
@@ -1843,14 +2074,14 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
           }`}
           style={{ width: `${masterSvgWidth + 64}px` }}
         >
-          {/* Flow Title Header on Figure */}
+          {/* Flow Title Header on Chart */}
           <div
             className={`mb-4 pb-3 border-b flex flex-wrap items-end justify-between gap-3 ${
               theme === 'paper' ? 'border-slate-200' : 'border-slate-800'
             }`}
           >
             <div>
-              <h1 className="text-xl font-bold tracking-tight">{flow.title}</h1>
+              <h1 className="text-xl font-bold tracking-tight">{headerTitle}</h1>
               <p className="text-xs text-slate-500 mt-1 max-w-3xl">{flow.description}</p>
             </div>
 
@@ -1863,16 +2094,35 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                     : 'bg-slate-900 border-slate-700 text-slate-300'
                 }`}
               >
-                Z:{' '}
-                {zAspect1to1
-                  ? isTrueAspectClamped
-                    ? '1:1 (Capped)'
-                    : '1:1 (X=Y)'
-                  : `${zScale.toFixed(1).replace(/\.0$/, '')}×`}{' '}
-                · {sharedYScale ? 'Shared Y' : 'Per-Step Fit'}
-                {piecewiseMode !== 'linear' &&
-                  (sharedZTransform.isActive || !sharedYScale) &&
-                  ` · Piecewise ${piecewiseMode === 'auto' ? 'Auto' : 'Custom'}`}
+                {effectiveParallelSubstrates ? (
+                  (() => {
+                    const uniqueBadges = Array.from(
+                      new Set(laneZProfiles.map((p) => p.zBadgeText))
+                    );
+                    if (uniqueBadges.length === 1) {
+                      return `Z: ${uniqueBadges[0]} · Per-Substrate`;
+                    }
+                    if (lanes.length <= 3) {
+                      return `Z: ${lanes
+                        .map((_, idx) => `W${idx + 1} ${laneZProfiles[idx]?.zBadgeText}`)
+                        .join(' | ')}`;
+                    }
+                    return `Z: Per-Substrate (${lanes.length} wafers)`;
+                  })()
+                ) : (
+                  <>
+                    Z:{' '}
+                    {targetZConfig.zAspect1to1
+                      ? targetIsTrueAspectClamped
+                        ? '1:1 (Capped)'
+                        : '1:1 (X=Y)'
+                      : `${targetZConfig.zScale.toFixed(1).replace(/\.0$/, '')}×`}{' '}
+                    · {targetZConfig.lockSharedYScale ? 'Shared Y' : 'Per-Step Fit'}
+                    {targetZConfig.piecewiseMode !== 'linear' &&
+                      (targetSharedZTransform.isActive || !targetZConfig.lockSharedYScale) &&
+                      ` · Piecewise ${targetZConfig.piecewiseMode === 'auto' ? 'Auto' : 'Custom'}`}
+                  </>
+                )}
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span
@@ -1883,7 +2133,18 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                   Primary Flow
                 </span>
               </span>
-              {showVariants && variantStepCount > 0 && (
+              {layoutGeometry.bondConnectors.length > 0 && (
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className="w-3 h-0.5 inline-block border-t-2 border-dashed"
+                    style={{ borderColor: bondStrokeColor }}
+                  />
+                  <span className={theme === 'paper' ? 'text-indigo-700' : 'text-indigo-300'}>
+                    Wafer Bond Transfer
+                  </span>
+                </span>
+              )}
+              {!effectiveCompareFlowVariants && showVariants && variantStepCount > 0 && (
                 <span className="inline-flex items-center gap-1.5">
                   <span
                     className="w-3 h-0.5 inline-block"
@@ -1897,7 +2158,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
             </div>
           </div>
 
-          {/* Master Flowchart SVG */}
+          {/* Master Flow Chart SVG */}
           <svg
             id="multi-step-master-svg"
             viewBox={`0 0 ${masterSvgWidth} ${masterSvgHeight}`}
@@ -1905,9 +2166,9 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
             height={masterSvgHeight}
             className="overflow-visible select-none"
           >
-            <SvgPatterns materials={flow.materials} />
+            <SvgPatterns materials={mergedMaterials} idPrefix="pfc-" />
 
-            {/* Flowchart Arrow Markers & Node Clip Path */}
+            {/* Arrow Markers & Node Clip Paths */}
             <defs>
               <marker
                 id="fc-arrow-trunk"
@@ -1939,12 +2200,212 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
               >
                 <path d="M 0 1 L 6 3.5 L 0 6 Z" fill={rejoinStrokeColor} />
               </marker>
+              <marker
+                id="fc-arrow-bond"
+                markerWidth="9"
+                markerHeight="9"
+                refX="7"
+                refY="4.5"
+                orient="auto"
+              >
+                <path d="M 0 1 L 8 4.5 L 0 8 Z" fill={bondStrokeColor} />
+              </marker>
               {uniqueCardHeights.map((h) => (
                 <clipPath key={`fc-clip-${h}`} id={`fc-card-clip-${h}`}>
                   <rect x="0" y="0" width={CARD_W} height={h} rx="10" />
                 </clipPath>
               ))}
             </defs>
+
+            {/* Layer 0: Multi-Substrate / Multi-Variant Parallel Lane Swimlanes */}
+            {layoutGeometry.laneBoxes.map((lb) => {
+              const headerInnerW = Math.max(220, lb.width - 24);
+              const badgeStr = lb.badgeText || '';
+              const badgeW = badgeStr ? Math.min(130, Math.max(48, badgeStr.length * 6 + 14)) : 0;
+              const zStr = lb.zBadgeText || '';
+              const zW = zStr ? Math.min(148, Math.max(66, zStr.length * 5.6 + 14)) : 0;
+              const subStr = lb.subBadgeText || '';
+              const subW = subStr ? Math.min(115, Math.max(44, subStr.length * 5.8 + 14)) : 0;
+              const rightPillsW =
+                badgeW +
+                (zW ? zW + (badgeW ? 5 : 0) : 0) +
+                (subW ? subW + (badgeW || zW ? 5 : 0) : 0);
+              const maxTitleChars = Math.max(
+                10,
+                Math.floor((headerInnerW - 28 - rightPillsW - 10) / 6.6)
+              );
+              const displayLaneTitle =
+                lb.title.length > maxTitleChars
+                  ? `${lb.title.slice(0, Math.max(8, maxTitleChars - 1))}…`
+                  : lb.title;
+              const clickableHeader = Boolean(lb.flowVariantId || lb.substrateId);
+              const isZTarget = Boolean(
+                effectiveParallelSubstrates &&
+                  lb.substrateId &&
+                  lb.substrateId === effectiveTargetZSubId
+              );
+
+              const badgeX = lb.x + lb.width - 20 - badgeW;
+              const zBadgeX = badgeX - (badgeW ? 5 : 0) - zW;
+              const subBadgeX = (zW ? zBadgeX : badgeX) - (badgeW || zW ? 5 : 0) - subW;
+
+              return (
+                <g key={lb.id}>
+                  <rect
+                    x={lb.x}
+                    y={lb.y}
+                    width={lb.width}
+                    height={lb.height}
+                    rx="16"
+                    fill={lb.color}
+                    fillOpacity={lb.isActive ? (theme === 'paper' ? '0.04' : '0.08') : theme === 'paper' ? '0.02' : '0.04'}
+                    stroke={lb.color}
+                    strokeOpacity={lb.isActive ? '0.75' : '0.4'}
+                    strokeWidth={lb.isActive ? '1.8' : '1.2'}
+                    strokeDasharray={lb.isActive ? undefined : '6 4'}
+                  />
+
+                  <g
+                    className={clickableHeader ? 'cursor-pointer' : undefined}
+                    onClick={() => {
+                      if (lb.flowVariantId && onUpdateFlow) {
+                        handleActivateFlowVariant(lb.flowVariantId);
+                      } else if (lb.substrateId && onSelectSubstrateStep) {
+                        onSelectSubstrateStep(lb.substrateId, 0);
+                        onClose();
+                      }
+                    }}
+                  >
+                    <rect
+                      x={lb.x + 12}
+                      y={lb.y + 8}
+                      width={headerInnerW}
+                      height="30"
+                      rx="8"
+                      fill={theme === 'paper' ? '#ffffff' : '#0f172a'}
+                      stroke={lb.color}
+                      strokeOpacity="0.55"
+                      strokeWidth="1"
+                    />
+                    <circle cx={lb.x + 24} cy={lb.y + 23} r="4.5" fill={lb.color} />
+                    <text
+                      x={lb.x + 35}
+                      y={lb.y + 27}
+                      fill={theme === 'paper' ? '#0f172a' : '#f8fafc'}
+                      fontSize="11"
+                      fontWeight="700"
+                      fontFamily="Plus Jakarta Sans, sans-serif"
+                    >
+                      {displayLaneTitle}
+                    </text>
+
+                    {subStr && (
+                      <g transform={`translate(${subBadgeX}, ${lb.y + 14})`}>
+                        <rect
+                          width={subW}
+                          height="18"
+                          rx="4"
+                          fill={theme === 'paper' ? '#f1f5f9' : '#1e293b'}
+                        />
+                        <text
+                          x={subW / 2}
+                          y="12.5"
+                          textAnchor="middle"
+                          fill={theme === 'paper' ? '#475569' : '#cbd5e1'}
+                          fontSize="8.5"
+                          fontWeight="600"
+                          fontFamily="JetBrains Mono, monospace"
+                        >
+                          {subStr.length > 16 ? `${subStr.slice(0, 14)}…` : subStr}
+                        </text>
+                      </g>
+                    )}
+
+                    {zStr && (
+                      <g
+                        transform={`translate(${zBadgeX}, ${lb.y + 14})`}
+                        className="cursor-pointer"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (lb.substrateId) {
+                            setTargetZSubstrateId(lb.substrateId);
+                          }
+                        }}
+                      >
+                        <title>Click to adjust Z-scale and Shared Y for this substrate</title>
+                        <rect
+                          width={zW}
+                          height="18"
+                          rx="4"
+                          fill={
+                            isZTarget
+                              ? theme === 'paper'
+                                ? '#fef3c7'
+                                : '#451a03'
+                              : theme === 'paper'
+                              ? '#f8fafc'
+                              : '#1e293b'
+                          }
+                          stroke={
+                            isZTarget
+                              ? '#f59e0b'
+                              : theme === 'paper'
+                              ? '#cbd5e1'
+                              : '#475569'
+                          }
+                          strokeWidth={isZTarget ? '1.1' : '0.7'}
+                        />
+                        <text
+                          x={zW / 2}
+                          y="12.5"
+                          textAnchor="middle"
+                          fill={
+                            isZTarget
+                              ? theme === 'paper'
+                                ? '#b45309'
+                                : '#fcd34d'
+                              : theme === 'paper'
+                              ? '#475569'
+                              : '#cbd5e1'
+                          }
+                          fontSize="8"
+                          fontWeight="600"
+                          fontFamily="JetBrains Mono, monospace"
+                        >
+                          {zStr.length > 24 ? `${zStr.slice(0, 22)}…` : zStr}
+                        </text>
+                      </g>
+                    )}
+
+                    {badgeStr && (
+                      <g transform={`translate(${badgeX}, ${lb.y + 14})`}>
+                        <rect
+                          width={badgeW}
+                          height="18"
+                          rx="4"
+                          fill={lb.color}
+                          fillOpacity={theme === 'paper' ? '0.14' : '0.26'}
+                          stroke={lb.color}
+                          strokeOpacity="0.5"
+                          strokeWidth="0.7"
+                        />
+                        <text
+                          x={badgeW / 2}
+                          y="12.5"
+                          textAnchor="middle"
+                          fill={lb.color}
+                          fontSize="8.5"
+                          fontWeight="700"
+                          fontFamily="JetBrains Mono, monospace"
+                        >
+                          {badgeStr.length > 18 ? `${badgeStr.slice(0, 16)}…` : badgeStr}
+                        </text>
+                      </g>
+                    )}
+                  </g>
+                </g>
+              );
+            })}
 
             {/* Layer 1: Process Module / Block Swimlane Containers */}
             {layoutGeometry.blockBoxes.map((box) => (
@@ -2030,6 +2491,46 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
               );
             })}
 
+            {/* Layer 2B: Cross-Substrate Wafer Bonding Bridge Connectors */}
+            {layoutGeometry.bondConnectors.map((bc) => {
+              const pillW = Math.max(78, bc.label.length * 5.6 + 14);
+              return (
+                <g key={bc.id}>
+                  <path
+                    d={bc.d}
+                    fill="none"
+                    stroke={bondStrokeColor}
+                    strokeWidth="2.1"
+                    strokeDasharray="6 3"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    markerEnd="url(#fc-arrow-bond)"
+                  />
+                  <g transform={`translate(${bc.labelX - pillW / 2}, ${bc.labelY - 9})`}>
+                    <rect
+                      width={pillW}
+                      height="18"
+                      rx="9"
+                      fill={theme === 'paper' ? '#eef2ff' : '#1e1b4b'}
+                      stroke={bondStrokeColor}
+                      strokeWidth="1"
+                    />
+                    <text
+                      x={pillW / 2}
+                      y="12"
+                      textAnchor="middle"
+                      fill={theme === 'paper' ? '#4338ca' : '#c7d2fe'}
+                      fontSize="8"
+                      fontWeight="700"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      {bc.label}
+                    </text>
+                  </g>
+                </g>
+              );
+            })}
+
             {/* Layer 3: Variant Branch Decision Diamonds */}
             {layoutGeometry.diamonds.map((dm) => (
               <g key={dm.id} transform={`translate(${dm.cx}, ${dm.cy})`}>
@@ -2066,7 +2567,14 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
 
             {/* Layer 4: Flowchart Step & Variant Cards */}
             {layoutGeometry.nodes.map((node) => {
-              const stage = stages[node.stageIdx];
+              const lane = lanes[node.laneIdx];
+              const laneProfile = laneZProfiles[node.laneIdx] ?? targetProfile;
+              const laneZConfig = laneProfile.zConfig;
+              const laneBounds = laneProfile.bounds;
+              const laneAvailPolyH = laneProfile.availPolyH;
+              const laneCardH = laneProfile.cardH;
+
+              const stage = lane.stages[node.stageIdx];
               const isAltVariant = node.variantIdx >= 0;
               const altVar = isAltVariant ? stage.altVariants[node.variantIdx] : null;
 
@@ -2082,6 +2590,8 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                   ? STEP_ACCENT_COLORS.substrate
                   : isAltVariant
                   ? branchStrokeColor
+                  : stage.variantDiffersFromBaseline
+                  ? lane.color
                   : STEP_ACCENT_COLORS[renderStep.type] || '#0284c7';
 
               const cardBg = isAltVariant
@@ -2094,6 +2604,8 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
 
               const cardBorder = isAltVariant
                 ? branchStrokeColor
+                : stage.variantDiffersFromBaseline
+                ? lane.color
                 : renderStep.bookmarked
                 ? '#f59e0b'
                 : stage.kind === 'substrate'
@@ -2102,10 +2614,11 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                 ? '#cbd5e1'
                 : '#1e293b';
 
-              const scaleX = (CARD_W - PAD_X * 2) / waferWidth;
-              let cardMinY = globalBounds.minY;
-              let cardMaxY = globalBounds.maxY;
-              if (!sharedYScale) {
+              const stageWaferW = stage.waferWidth || waferWidth;
+              const scaleX = (CARD_W - PAD_X * 2) / stageWaferW;
+              let cardMinY = laneBounds.minY;
+              let cardMaxY = laneBounds.maxY;
+              if (!laneZConfig.lockSharedYScale) {
                 let sMinY = Number.isFinite(renderMesh.minY) ? renderMesh.minY : Infinity;
                 let sMaxY = Number.isFinite(renderMesh.maxY) ? renderMesh.maxY : -Infinity;
                 for (const poly of renderPolygons) {
@@ -2119,20 +2632,20 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                 cardMaxY = sMaxY;
               }
               const cardSpanY = Math.max(100, cardMaxY - cardMinY);
-              const scaleY = availPolyH / cardSpanY;
+              const scaleY = laneAvailPolyH / cardSpanY;
 
-              const cardZTransform = sharedYScale
-                ? sharedZTransform
-                : piecewiseMode === 'linear'
+              const cardZTransform = laneZConfig.lockSharedYScale
+                ? laneProfile.sharedZTransform
+                : laneZConfig.piecewiseMode === 'linear'
                 ? null
                 : computePiecewiseZTransform({
-                    mode: piecewiseMode,
+                    mode: laneZConfig.piecewiseMode,
                     polygons: renderPolygons,
                     rawMinY: cardMinY,
                     rawMaxY: cardMaxY,
-                    waferWidth,
-                    autoCompression,
-                    customConfig: customZConfig,
+                    waferWidth: stageWaferW,
+                    autoCompression: laneZConfig.autoCompression,
+                    customConfig: laneZConfig.customZConfig,
                   });
 
               const polysToRender =
@@ -2154,7 +2667,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                     ? cardZTransform.mapY(y)
                     : y;
                 const sx = PAD_X + x * scaleX;
-                const sy = cardH - PAD_Y - (visY - cardMinY) * scaleY;
+                const sy = laneCardH - PAD_Y - (visY - cardMinY) * scaleY;
                 return { x: sx, y: sy };
               };
 
@@ -2163,7 +2676,11 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                 : stage.kind === 'substrate'
                 ? 'START'
                 : hasStepVariants && variantLabel
-                ? `ACTIVE · ${variantLabel}`
+                ? stage.variantDiffersFromBaseline
+                  ? `Δ · ${variantLabel}`
+                  : `ACTIVE · ${variantLabel}`
+                : stage.bondSourceLabel
+                ? `BOND ←`
                 : renderStep.type.toUpperCase();
 
               const badgeFill = isAltVariant
@@ -2174,10 +2691,18 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                 ? theme === 'paper'
                   ? '#d1fae5'
                   : '#064e3b'
+                : stage.variantDiffersFromBaseline
+                ? theme === 'paper'
+                  ? '#f5f3ff'
+                  : '#2e1065'
                 : hasStepVariants
                 ? theme === 'paper'
                   ? '#e0f2fe'
                   : '#0c4a6e'
+                : stage.bondSourceLabel
+                ? theme === 'paper'
+                  ? '#eef2ff'
+                  : '#1e1b4b'
                 : theme === 'paper'
                 ? '#f1f5f9'
                 : '#1e293b';
@@ -2190,16 +2715,25 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                 ? theme === 'paper'
                   ? '#047857'
                   : '#6ee7b7'
+                : stage.variantDiffersFromBaseline
+                ? lane.color
                 : hasStepVariants
                 ? theme === 'paper'
                   ? '#0369a1'
                   : '#7dd3fc'
+                : stage.bondSourceLabel
+                ? theme === 'paper'
+                  ? '#4338ca'
+                  : '#a5b4fc'
                 : theme === 'paper'
                 ? '#475569'
                 : '#94a3b8';
 
-              const badgeWidth = Math.min(136, Math.max(52, badgeText.length * 5.8 + 14));
-              const maxTitleChars = Math.max(20, Math.floor((CARD_W - badgeWidth - PAD_X - 18) / 6.4));
+              const badgeWidth = Math.min(138, Math.max(52, badgeText.length * 5.8 + 14));
+              const maxTitleChars = Math.max(
+                20,
+                Math.floor((CARD_W - badgeWidth - PAD_X - 18) / 6.4)
+              );
               const rawTitleText = `${stage.letter} ${renderStep.title}${
                 renderStep.bookmarked
                   ? ` ★ ${renderStep.bookmarkLabel || 'Milestone'}`
@@ -2215,21 +2749,28 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                 renderReticle
               );
 
-              const nodeH = isAltVariant ? cardH : cardH + stage.extraDescH;
+              const nodeH = isAltVariant ? laneCardH : laneCardH + stage.extraDescH;
               const blockStepLines = !isAltVariant ? stage.blockStepLines : undefined;
 
               return (
                 <g
                   key={
                     altVar
-                      ? `${stage.key}_var_${altVar.variantId}`
-                      : `${stage.key}_trunk`
+                      ? `${lane.id}_${stage.key}_var_${altVar.variantId}`
+                      : `${lane.id}_${stage.key}_trunk`
                   }
                   transform={`translate(${node.x}, ${node.y})`}
                   className="cursor-pointer"
                   onClick={() => {
-                    if (altVar && onUpdateFlow) {
-                      handleActivateVariantFromChart(stage, altVar.variantId);
+                    if (lane.flowVariantId && onUpdateFlow) {
+                      handleActivateFlowVariant(lane.flowVariantId);
+                      onSelectStepIndex(stage.flowStepIndex);
+                      onClose();
+                    } else if (altVar && (onUpdateFlow || onUpdateSubstrateFlow)) {
+                      handleActivateVariantFromChart(lane, stage, altVar.variantId);
+                    } else if (lane.substrateId && onSelectSubstrateStep) {
+                      onSelectSubstrateStep(lane.substrateId, stage.flowStepIndex);
+                      onClose();
                     } else {
                       onSelectStepIndex(stage.flowStepIndex);
                       onClose();
@@ -2243,7 +2784,13 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                     rx="10"
                     fill={cardBg}
                     stroke={cardBorder}
-                    strokeWidth={isAltVariant || renderStep.bookmarked ? '1.6' : '1.2'}
+                    strokeWidth={
+                      isAltVariant ||
+                      renderStep.bookmarked ||
+                      stage.variantDiffersFromBaseline
+                        ? '1.6'
+                        : '1.2'
+                    }
                     strokeDasharray={isAltVariant ? '5 3' : undefined}
                   />
 
@@ -2259,7 +2806,13 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                       height="16"
                       rx="4"
                       fill={badgeFill}
-                      stroke={isAltVariant ? branchStrokeColor : 'none'}
+                      stroke={
+                        isAltVariant
+                          ? branchStrokeColor
+                          : stage.variantDiffersFromBaseline
+                          ? lane.color
+                          : 'none'
+                      }
                       strokeWidth="0.6"
                     />
                     <text
@@ -2304,7 +2857,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                     {/* Cross-Section Polygons */}
                     <g>
                       {polysToRender.map((poly) => {
-                        const mat = getMaterialById(flow.materials, poly.materialId);
+                        const mat = getMaterialById(mergedMaterials, poly.materialId);
                         const pts = poly.points;
                         if (pts.length < 3) return null;
 
@@ -2322,7 +2875,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                             d={pathD}
                             fill={
                               renderMode === 'hatch'
-                                ? `url(#mat-fill-${mat.id})`
+                                ? `url(#pfc-mat-fill-${mat.id})`
                                 : mat.color
                             }
                             stroke={
@@ -2341,26 +2894,26 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                     {/* Datum Line */}
                     <line
                       x1={PAD_X}
-                      y1={cardH - PAD_Y}
+                      y1={laneCardH - PAD_Y}
                       x2={CARD_W - PAD_X}
-                      y2={cardH - PAD_Y}
+                      y2={laneCardH - PAD_Y}
                       stroke={theme === 'paper' ? '#94a3b8' : '#475569'}
                       strokeWidth="1"
                     />
 
-                    {/* Optional All-Steps-In-Block Description Summary (when Block End + Block Steps enabled) */}
+                    {/* Optional All-Steps-In-Block Description Summary */}
                     {blockStepLines && blockStepLines.length > 0 && (
                       <g>
                         <line
                           x1={PAD_X - 4}
-                          y1={cardH - 4}
+                          y1={laneCardH - 4}
                           x2={CARD_W - PAD_X + 4}
-                          y2={cardH - 4}
+                          y2={laneCardH - 4}
                           stroke={theme === 'paper' ? '#e2e8f0' : '#1e293b'}
                           strokeWidth="1"
                         />
                         {blockStepLines.map((ln, lIdx) => {
-                          const ly = cardH + 10 + lIdx * 12;
+                          const ly = laneCardH + 10 + lIdx * 12;
                           const fill =
                             ln.kind === 'header'
                               ? stage.blockColor || accentColor
@@ -2403,32 +2956,30 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
               );
             })}
 
-            {/* Layer 5: Terminal Flowchart Pill */}
-            {layoutGeometry.endBadge && (
-              <g
-                transform={`translate(${layoutGeometry.endBadge.x}, ${layoutGeometry.endBadge.y})`}
-              >
+            {/* Layer 5: Terminal Flow Chart Pills */}
+            {layoutGeometry.endBadges.map((eb, idx) => (
+              <g key={`end_badge_${idx}`} transform={`translate(${eb.x}, ${eb.y})`}>
                 <rect
-                  width={layoutGeometry.endBadge.width}
-                  height={layoutGeometry.endBadge.height}
-                  rx={layoutGeometry.endBadge.height / 2}
+                  width={eb.width}
+                  height={eb.height}
+                  rx={eb.height / 2}
                   fill={theme === 'paper' ? '#ecfdf5' : '#064e3b'}
                   stroke="#10b981"
                   strokeWidth="1.4"
                 />
                 <text
-                  x={layoutGeometry.endBadge.width / 2}
-                  y={layoutGeometry.endBadge.height / 2 + 3.5}
+                  x={eb.width / 2}
+                  y={eb.height / 2 + 3.5}
                   textAnchor="middle"
                   fill={theme === 'paper' ? '#047857' : '#a7f3d0'}
-                  fontSize="10"
+                  fontSize="9.5"
                   fontWeight="700"
                   fontFamily="JetBrains Mono, monospace"
                 >
-                  END · FINAL DEVICE STACK
+                  {eb.label.length > 28 ? `${eb.label.slice(0, 26)}…` : eb.label}
                 </text>
               </g>
-            )}
+            ))}
 
             {/* Layer 6: Wrapped Materials Legend */}
             {showLegend && legendLayout.rows.length > 0 && (
@@ -2454,7 +3005,9 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                         height="14"
                         rx="2"
                         fill={
-                          renderMode === 'hatch' ? `url(#mat-fill-${mat.id})` : mat.color
+                          renderMode === 'hatch'
+                            ? `url(#pfc-mat-fill-${mat.id})`
+                            : mat.color
                         }
                         stroke={theme === 'paper' ? '#334155' : '#64748b'}
                         strokeWidth="1"

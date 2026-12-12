@@ -9,7 +9,9 @@ import {
   EtchRecipe,
   Material,
   ProcessFlow,
+  ProcessFlowVariant,
   ProcessProject,
+  ProcessSpecification,
   ProcessStep,
   ProjectSubstrate,
   SimulationProjectContext,
@@ -19,6 +21,7 @@ import { DEFAULT_MATERIALS } from './materials';
 import { ensureFlowBlocks } from './blockUtils';
 import { ensureFlowMasks } from './maskUtils';
 import { resolveFlowParameters } from './variableUtils';
+import { sanitizeFlowVariants, sanitizeProjectFlowVariants } from './variantUtils';
 
 export const SUBSTRATE_PALETTE = [
   '#38bdf8', // Sky
@@ -172,6 +175,14 @@ export function wrapFlowAsProject(
     flow: normalizedFlow,
   };
 
+  const specs: ProcessSpecification[] | undefined =
+    normalizedFlow.specifications && normalizedFlow.specifications.length > 0
+      ? normalizedFlow.specifications.map((sp) => ({
+          ...sp,
+          ...(sp.stepId && !sp.substrateId ? { substrateId: subId } : {}),
+        }))
+      : undefined;
+
   return {
     schemaVersion: 2,
     kind: 'microfab-project',
@@ -189,6 +200,13 @@ export function wrapFlowAsProject(
       : {}),
     ...(normalizedFlow.variables
       ? { variables: normalizedFlow.variables }
+      : {}),
+    ...(specs ? { specifications: specs } : {}),
+    ...(normalizedFlow.flowVariants && normalizedFlow.flowVariants.length > 0
+      ? { flowVariants: normalizedFlow.flowVariants }
+      : {}),
+    ...(normalizedFlow.activeFlowVariantId
+      ? { activeFlowVariantId: normalizedFlow.activeFlowVariantId }
       : {}),
   };
 }
@@ -497,6 +515,9 @@ function cloneFlowWithFreshIds(
     steps: clonedSteps,
     blocks: clonedBlocks,
     masks: clonedMasks,
+    specifications: undefined,
+    flowVariants: undefined,
+    activeFlowVariantId: undefined,
   });
 }
 
@@ -733,10 +754,21 @@ export function flattenFlowForStandaloneExport(
     return converted;
   });
 
-  return resolveFlowParameters({
+  const standaloneSpecs = (project.specifications || []).filter(
+    (sp) => !sp.substrateId || sp.substrateId === sub.id
+  );
+  const baseExportFlow = resolveFlowParameters({
     ...sub.flow,
     steps: nextSteps,
+    ...(standaloneSpecs.length > 0 ? { specifications: standaloneSpecs } : {}),
+    ...(project.flowVariants && project.flowVariants.length > 0
+      ? { flowVariants: project.flowVariants }
+      : {}),
+    ...(project.activeFlowVariantId
+      ? { activeFlowVariantId: project.activeFlowVariantId }
+      : {}),
   });
+  return sanitizeFlowVariants(baseExportFlow);
 }
 
 export function removeSubstrateFromProject(
@@ -787,11 +819,20 @@ export function removeSubstrateFromProject(
       ? remaining[0].id
       : project.activeSubstrateId;
 
-  return {
+  const nextSpecifications = project.specifications
+    ? project.specifications.map((sp) =>
+        sp.substrateId === substrateId
+          ? { ...sp, substrateId: undefined, stepId: undefined }
+          : sp
+      )
+    : undefined;
+
+  return sanitizeProjectFlowVariants({
     ...project,
     activeSubstrateId: nextActiveId,
     substrates: remaining,
-  };
+    ...(nextSpecifications ? { specifications: nextSpecifications } : {}),
+  });
 }
 
 export function reorderSubstratesInProject(
@@ -850,19 +891,77 @@ export function normalizeLoadedProjectOrFlow(
       ? rawProj.activeSubstrateId
       : substrates[0].id;
 
-    const project = syncProjectSharedResources({
-      schemaVersion: 2,
-      kind: 'microfab-project',
-      id: rawProj.id || `proj_${Date.now()}`,
-      title: rawProj.title || substrates[0].flow.title || 'Microfabrication Project',
-      description: rawProj.description,
-      activeSubstrateId: activeId,
-      substrates,
-      materials: sharedLibs.materials,
-      ...(sharedLibs.etchLibrary ? { etchLibrary: sharedLibs.etchLibrary } : {}),
-      ...(sharedLibs.toolLibrary ? { toolLibrary: sharedLibs.toolLibrary } : {}),
-      ...(sharedLibs.variables ? { variables: sharedLibs.variables } : {}),
-    });
+    // Merge legacy per-substrate specifications into project-level specifications
+    const mergedSpecs: ProcessSpecification[] = [];
+    const seenSpecIds = new Set<string>();
+    const stepOwnerById = new Map<string, string>();
+    for (const s of substrates) {
+      for (const st of s.flow.steps) {
+        stepOwnerById.set(st.id, s.id);
+      }
+    }
+    const pushSpec = (sp: ProcessSpecification, fallbackSubId?: string) => {
+      if (!sp || !sp.id || seenSpecIds.has(sp.id)) return;
+      seenSpecIds.add(sp.id);
+      const inferredSubId =
+        sp.substrateId ||
+        (sp.stepId ? stepOwnerById.get(sp.stepId) : undefined) ||
+        fallbackSubId;
+      mergedSpecs.push(
+        inferredSubId ? { ...sp, substrateId: inferredSubId } : { ...sp }
+      );
+    };
+    for (const sp of rawProj.specifications || []) {
+      pushSpec(sp);
+    }
+    for (const s of substrates) {
+      for (const sp of s.flow.specifications || []) {
+        pushSpec(sp, s.id);
+      }
+    }
+
+    // Merge legacy per-substrate flowVariants into project-level flowVariants
+    const mergedFlowVariants: ProcessFlowVariant[] = [];
+    const seenFvIds = new Set<string>();
+    const pushFv = (fv: ProcessFlowVariant) => {
+      if (!fv || !fv.id || seenFvIds.has(fv.id)) return;
+      seenFvIds.add(fv.id);
+      mergedFlowVariants.push({
+        ...fv,
+        stepVariantIds: { ...(fv.stepVariantIds || {}) },
+      });
+    };
+    for (const fv of rawProj.flowVariants || []) {
+      pushFv(fv);
+    }
+    for (const s of substrates) {
+      for (const fv of s.flow.flowVariants || []) {
+        pushFv(fv);
+      }
+    }
+    const resolvedActiveFvId =
+      rawProj.activeFlowVariantId ||
+      substrates.find((s) => s.id === activeId)?.flow.activeFlowVariantId ||
+      substrates.find((s) => Boolean(s.flow.activeFlowVariantId))?.flow.activeFlowVariantId;
+
+    const project = sanitizeProjectFlowVariants(
+      syncProjectSharedResources({
+        schemaVersion: 2,
+        kind: 'microfab-project',
+        id: rawProj.id || `proj_${Date.now()}`,
+        title: rawProj.title || substrates[0].flow.title || 'Microfabrication Project',
+        description: rawProj.description,
+        activeSubstrateId: activeId,
+        substrates,
+        materials: sharedLibs.materials,
+        ...(sharedLibs.etchLibrary ? { etchLibrary: sharedLibs.etchLibrary } : {}),
+        ...(sharedLibs.toolLibrary ? { toolLibrary: sharedLibs.toolLibrary } : {}),
+        ...(sharedLibs.variables ? { variables: sharedLibs.variables } : {}),
+        ...(mergedSpecs.length > 0 ? { specifications: mergedSpecs } : {}),
+        ...(mergedFlowVariants.length > 0 ? { flowVariants: mergedFlowVariants } : {}),
+        ...(resolvedActiveFvId ? { activeFlowVariantId: resolvedActiveFvId } : {}),
+      })
+    );
 
     return {
       project,

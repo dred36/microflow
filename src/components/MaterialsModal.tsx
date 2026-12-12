@@ -6,7 +6,7 @@
 import React, { useState } from 'react';
 import { Material, PatternType, MaterialCategory } from '../types/microfab';
 import { isCrystallineKohMaterial } from '../lib/materials';
-import { Plus, Trash2, X, Search } from 'lucide-react';
+import { Plus, Trash2, X, Search, Copy } from 'lucide-react';
 
 interface MaterialsModalProps {
   materials: Material[];
@@ -20,6 +20,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
   onClose,
 }) => {
   const [editingMat, setEditingMat] = useState<Material | null>(null);
+  const [basedOnId, setBasedOnId] = useState<string>('');
   const [filterCategory, setFilterCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
@@ -27,6 +28,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
   const [name, setName] = useState<string>('');
   const [formula, setFormula] = useState<string>('');
   const [color, setColor] = useState<string>('#3b82f6');
+  const [strokeColor, setStrokeColor] = useState<string | undefined>(undefined);
   const [pattern, setPattern] = useState<PatternType>('diagonal-right');
   const [category, setCategory] = useState<MaterialCategory>('dielectric');
   const [density, setDensity] = useState<string>('2.5');
@@ -34,8 +36,20 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
   const [notes, setNotes] = useState<string>('');
   const [crystallineAnisotropic, setCrystallineAnisotropic] = useState<boolean>(false);
 
+  const buildUniqueCopyName = (baseName: string): string => {
+    const cleanBase = baseName.replace(/\s*\(Custom(?:\s+\d+)?\)$/i, '').trim();
+    const existingLower = new Set(materials.map((m) => m.name.trim().toLowerCase()));
+    let candidate = `${cleanBase} (Custom)`;
+    let counter = 2;
+    while (existingLower.has(candidate.toLowerCase())) {
+      candidate = `${cleanBase} (Custom ${counter})`;
+      counter += 1;
+    }
+    return candidate;
+  };
+
   const handleStartAdd = () => {
-    setEditingMat({
+    const draft: Material = {
       id: `mat_custom_${Date.now()}`,
       name: 'Custom Thin Film',
       formula: 'X',
@@ -44,25 +58,84 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
       category: 'custom',
       isCustom: true,
       crystallineAnisotropic: false,
-    });
-    setName('Custom Thin Film');
-    setFormula('X');
-    setColor('#06b6d4');
-    setPattern('crosshatch');
-    setCategory('custom');
+    };
+    setEditingMat(draft);
+    setBasedOnId('');
+    setName(draft.name);
+    setFormula(draft.formula);
+    setColor(draft.color);
+    setStrokeColor(undefined);
+    setPattern(draft.pattern);
+    setCategory(draft.category);
     setDensity('2.5');
     setRefractiveIndex('1.5');
     setNotes('');
     setCrystallineAnisotropic(false);
   };
 
+  const handleStartFromMaterial = (source: Material) => {
+    const copyName = buildUniqueCopyName(source.name);
+    const isAniso = isCrystallineKohMaterial(source);
+    const draft: Material = {
+      id: `mat_custom_${Date.now()}`,
+      name: copyName,
+      formula: source.formula,
+      color: source.color,
+      strokeColor: source.strokeColor,
+      pattern: source.pattern,
+      category: source.category,
+      density: source.density,
+      refractiveIndex: source.refractiveIndex,
+      notes: source.notes,
+      isCustom: true,
+      crystallineAnisotropic: isAniso,
+    };
+    setEditingMat(draft);
+    setBasedOnId(source.id);
+    setName(copyName);
+    setFormula(source.formula);
+    setColor(source.color);
+    setStrokeColor(source.strokeColor);
+    setPattern(source.pattern);
+    setCategory(source.category);
+    setDensity(source.density !== undefined ? source.density.toString() : '');
+    setRefractiveIndex(
+      source.refractiveIndex !== undefined ? source.refractiveIndex.toString() : ''
+    );
+    setNotes(source.notes || '');
+    setCrystallineAnisotropic(isAniso);
+  };
+
+  const handleApplyBaseTemplate = (sourceId: string) => {
+    setBasedOnId(sourceId);
+    if (!sourceId) return;
+    const source = materials.find((m) => m.id === sourceId);
+    if (!source) return;
+    const isAniso = isCrystallineKohMaterial(source);
+    setName(buildUniqueCopyName(source.name));
+    setFormula(source.formula);
+    setColor(source.color);
+    setStrokeColor(source.strokeColor);
+    setPattern(source.pattern);
+    setCategory(source.category);
+    setDensity(source.density !== undefined ? source.density.toString() : '');
+    setRefractiveIndex(
+      source.refractiveIndex !== undefined ? source.refractiveIndex.toString() : ''
+    );
+    setNotes(source.notes || '');
+    setCrystallineAnisotropic(isAniso);
+  };
+
   const handleSave = () => {
     if (!name.trim()) return;
+    const preservedStroke =
+      strokeColor && editingMat?.color === color ? strokeColor : undefined;
     const newOrUpdated: Material = {
       id: editingMat?.id || `mat_custom_${Date.now()}`,
       name: name.trim(),
       formula: formula.trim() || name.substring(0, 4),
       color,
+      ...(preservedStroke ? { strokeColor: preservedStroke } : {}),
       pattern,
       category,
       density: parseFloat(density) || undefined,
@@ -81,14 +154,21 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
     }
 
     onUpdateMaterials(updated);
-    setEditingMat(null);
+    setEditingMat(newOrUpdated);
+    setBasedOnId('');
   };
 
   const handleDelete = (id: string) => {
     const updated = materials.filter((m) => m.id !== id);
     onUpdateMaterials(updated);
-    if (editingMat?.id === id) setEditingMat(null);
+    if (editingMat?.id === id) {
+      setEditingMat(null);
+      setBasedOnId('');
+    }
   };
+
+  const isEditingNewDraft =
+    Boolean(editingMat) && !materials.some((m) => m.id === editingMat?.id);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filtered = materials.filter((m) => {
@@ -115,7 +195,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-6 sm:py-4 border-b border-slate-800 shrink-0">
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-bold text-slate-50 truncate">
-              Semiconductor Materials & Thin Films Library
+              Semiconductor Materials &amp; Thin Films Library
             </h2>
             <p className="hidden sm:block text-xs text-slate-400">
               Configure physical layers, optical properties, and cleanroom hatch patterns
@@ -124,6 +204,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <button
+              type="button"
               onClick={handleStartAdd}
               className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold shadow-md transition-colors"
             >
@@ -132,6 +213,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
               <span className="sm:hidden">Custom</span>
             </button>
             <button
+              type="button"
               onClick={onClose}
               className="p-1.5 rounded-lg text-slate-400 hover:text-slate-50 hover:bg-slate-800 transition-colors"
             >
@@ -185,6 +267,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
                 (cat) => (
                   <button
                     key={cat}
+                    type="button"
                     onClick={() => setFilterCategory(cat)}
                     className={`px-2.5 py-1 rounded-md capitalize font-medium whitespace-nowrap transition-colors ${
                       filterCategory === cat
@@ -226,9 +309,11 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
                       key={mat.id}
                       onClick={() => {
                         setEditingMat(mat);
+                        setBasedOnId('');
                         setName(mat.name);
                         setFormula(mat.formula);
                         setColor(mat.color);
+                        setStrokeColor(mat.strokeColor);
                         setPattern(mat.pattern);
                         setCategory(mat.category);
                         setDensity(mat.density?.toString() || '');
@@ -236,7 +321,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
                         setNotes(mat.notes || '');
                         setCrystallineAnisotropic(isCrystallineKohMaterial(mat));
                       }}
-                      className={`flex items-center justify-between p-2.5 rounded-xl text-xs cursor-pointer border transition-colors ${
+                      className={`group flex items-center justify-between p-2.5 rounded-xl text-xs cursor-pointer border transition-colors ${
                         isSelected
                           ? 'bg-sky-950/60 border-sky-500 text-slate-50 shadow-md'
                           : 'bg-slate-950/40 border-slate-800 hover:bg-slate-800/40 text-slate-300'
@@ -248,23 +333,44 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
                           style={{ backgroundColor: mat.color }}
                         />
                         <div className="min-w-0">
-                          <div className="font-semibold truncate">{mat.name}</div>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-semibold truncate">{mat.name}</span>
+                            {mat.isCustom && (
+                              <span className="px-1 py-0.2 rounded bg-sky-500/15 border border-sky-500/30 text-[9px] font-mono text-sky-300 shrink-0">
+                                CUSTOM
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[11px] text-slate-400 font-mono">
                             {mat.formula} · <span className="capitalize">{mat.category}</span>
                           </div>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400">
-                        <span className="capitalize">{mat.pattern}</span>
+                      <div className="flex items-center gap-1.5 font-mono text-[11px] text-slate-400 shrink-0">
+                        <span className="capitalize hidden sm:inline mr-1">{mat.pattern}</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleStartFromMaterial(mat);
+                          }}
+                          className="p-1 rounded text-slate-500 hover:text-sky-300 hover:bg-slate-800/80 transition-colors"
+                          title={`Create new custom material based on ${mat.name}`}
+                          aria-label={`Create custom material based on ${mat.name}`}
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </button>
                         {mat.isCustom && (
                           <button
+                            type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               handleDelete(mat.id);
                             }}
-                            className="p-1 text-slate-500 hover:text-rose-400 transition-colors"
+                            className="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-slate-800/80 transition-colors"
                             title="Delete custom material"
+                            aria-label={`Delete ${mat.name}`}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -281,9 +387,46 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
           <div className="w-full md:w-2/5 p-3 sm:p-4 md:overflow-y-auto bg-slate-950/40">
             {editingMat ? (
               <div className="space-y-3 text-xs">
-                <span className="text-xs font-bold text-sky-400 uppercase tracking-wide block">
-                  {editingMat.isCustom ? 'Custom Material Config' : 'View Material Specs'}
-                </span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-sky-400 uppercase tracking-wide">
+                    {isEditingNewDraft
+                      ? 'New Custom Material'
+                      : editingMat.isCustom
+                      ? 'Custom Material Config'
+                      : 'View Material Specs'}
+                  </span>
+                  {!isEditingNewDraft && (
+                    <button
+                      type="button"
+                      onClick={() => handleStartFromMaterial(editingMat)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10.5px] font-medium text-sky-300 transition-colors shrink-0"
+                      title={`Create a new custom material starting from ${editingMat.name}`}
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>Clone as Custom</span>
+                    </button>
+                  )}
+                </div>
+
+                {isEditingNewDraft && (
+                  <div className="p-2 rounded-lg bg-slate-900/90 border border-slate-800 space-y-1">
+                    <label className="block text-[10.5px] text-slate-400 font-medium">
+                      Base on existing material (optional)
+                    </label>
+                    <select
+                      value={basedOnId}
+                      onChange={(e) => handleApplyBaseTemplate(e.target.value)}
+                      className="w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200 text-[11px] focus:outline-none focus:border-sky-500"
+                    >
+                      <option value="">-- Blank custom thin film --</option>
+                      {materials.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name} ({m.formula})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-slate-400 mb-1">Material Name</label>
@@ -426,18 +569,42 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
                   )}
                 </div>
 
-                {editingMat.isCustom && (
+                {editingMat.isCustom ? (
+                  <div className="flex items-center gap-2 pt-1">
+                    {isEditingNewDraft && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingMat(null);
+                          setBasedOnId('');
+                        }}
+                        className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium transition-colors"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleSave}
+                      className="flex-1 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold transition-colors"
+                    >
+                      {isEditingNewDraft ? 'Create Custom Material' : 'Save Custom Material'}
+                    </button>
+                  </div>
+                ) : (
                   <button
-                    onClick={handleSave}
-                    className="w-full py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold transition-colors mt-2"
+                    type="button"
+                    onClick={() => handleStartFromMaterial(editingMat)}
+                    className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 font-semibold transition-colors mt-1"
                   >
-                    Save Custom Material
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Create Custom Material Based on This</span>
                   </button>
                 )}
               </div>
             ) : (
               <div className="h-full flex items-center justify-center text-center p-4 text-slate-500 text-xs">
-                Select a material from the list or click "Add Custom Material" to configure a new thin film.
+                Select a material from the list to view or clone it, or click &ldquo;Add Custom Material&rdquo; to configure a new thin film.
               </div>
             )}
           </div>

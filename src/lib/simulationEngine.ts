@@ -6014,11 +6014,11 @@ function applyEtchSide(
         const topSeg = col.segments[col.segments.length - 1];
         const botSeg = col.segments[0];
         if (targetSide === 'front') {
-          if (!isBarrierSegment(topSeg) && topSeg.yTop < lowestFrontAirY) {
+          if (topSeg.yTop < lowestFrontAirY) {
             lowestFrontAirY = topSeg.yTop;
           }
         } else {
-          if (!isBarrierSegment(botSeg) && botSeg.yBottom > highestBackAirY) {
+          if (botSeg.yBottom > highestBackAirY) {
             highestBackAirY = botSeg.yBottom;
           }
         }

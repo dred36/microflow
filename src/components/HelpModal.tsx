@@ -332,10 +332,10 @@ const HELP_TOPICS: HelpTopic[] = [
           'Generate printable Standard Operating Procedure run sheets containing tool recipes, temperatures, gases, pressures, and inspection notes, or export structured CSVs for Excel/PLM/MES.',
       },
       {
-        title: 'Process Figure & Batch Step Export',
-        where: 'Top Toolbar → Process Figure · Batch Export',
+        title: 'Process Flow Chart & Batch Step Export',
+        where: 'Top Toolbar → Process Flow Chart · Batch Export',
         description:
-          'Compose multi-step publication figures with synced Z scaling (1.0×–5.0× or 1:1 aspect), Shared Y vs. Per-Step Fit, and Piecewise Z-Map (Linear / Auto / Custom Zones), or batch-export every step cross-section as individual SVG or PNG images.',
+          'Compose multi-step publication flow charts with parallel multi-substrate swimlanes, wafer bonding links, process flow variant comparisons, synced Z scaling (1.0×–5.0× or 1:1 aspect), Shared Y vs. Per-Step Fit, and Piecewise Z-Map, or batch-export every step cross-section as SVG or PNG.',
       },
       {
         title: 'Save, Save As & Load Process (with Preview)',

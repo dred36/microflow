@@ -6,9 +6,13 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   ProcessFlow,
+  ProcessBlock,
   ProcessStep,
   ProcessStepType,
   ProcessSide,
+  ProjectSubstrate,
+  DesignVariable,
+  PhotomaskLevel,
   SubstrateLayer,
   EtchRecipe,
   CleanroomTool,
@@ -30,6 +34,7 @@ import {
   insertStepAfterIndex,
   deleteStepFromTimeline,
   toggleBlockCollapsed,
+  assignStepToBlock,
   TimelineItem,
 } from '../lib/blockUtils';
 import {
@@ -41,6 +46,7 @@ import {
   getActiveStepVariant,
   switchStepVariant,
   detachVariantsForDuplicatedStep,
+  syncActiveVariantSnapshot,
 } from '../lib/variantUtils';
 import {
   getEtchRateNmMin,
@@ -56,6 +62,7 @@ import {
 import { getDefaultStepTitle, getStripActionTitle } from '../lib/stepDefaults';
 import { resolveResistMaterialId, getMaterialById } from '../lib/materials';
 import { resolveFlowParameters } from '../lib/variableUtils';
+import { getSubstrateRoleLabel } from '../lib/projectUtils';
 import {
   isWetEtchType,
   isBothSidesDepositionMethod,
@@ -96,17 +103,29 @@ import {
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
+  CheckSquare,
 } from 'lucide-react';
 
 interface ProcessPropertiesModalProps {
   flow: ProcessFlow;
+  projectSubstrates?: ProjectSubstrate[];
+  activeSubstrateId?: string;
   thicknessUnit: ThicknessUnit;
   onChangeThicknessUnit: (unit: ThicknessUnit) => void;
   activeStepIndex: number;
   allEtchRecipes: EtchRecipe[];
   allTools: CleanroomTool[];
   onUpdateFlow: (updated: ProcessFlow) => void;
+  onUpdateSubstrateFlow?: (substrateId: string, updated: ProcessFlow) => void;
+  onBatchUpdateSubstrateFlows?: (
+    updates: { substrateId: string; flow: ProcessFlow }[]
+  ) => void;
   onUpdateStepAtIndex: (stepIndex: number, updatedStep: ProcessStep) => void;
+  onUpdateSubstrateStepAtIndex?: (
+    substrateId: string,
+    stepIndex: number,
+    updatedStep: ProcessStep
+  ) => void;
   onCreateVariable?: (
     name: string,
     value: number,
@@ -114,6 +133,8 @@ interface ProcessPropertiesModalProps {
     description?: string
   ) => void;
   onSelectStepIndex: (stepIndex: number) => void;
+  onSelectSubstrate?: (substrateId: string) => void;
+  onSelectSubstrateStep?: (substrateId: string, stepIndex: number) => void;
   onOpenMaterialsModal: () => void;
   onOpenVariablesModal: () => void;
   onOpenMaskLevelsModal: (maskId?: string) => void;
@@ -124,6 +145,31 @@ interface ProcessPropertiesModalProps {
 
 type PropertiesTab = 'process' | 'tools' | 'substrate';
 type StatusFilter = 'all' | 'enabled' | 'disabled' | 'bound';
+
+interface FlowEntry {
+  substrateId: string;
+  seqNum: number;
+  name: string;
+  roleLabel: string;
+  color: string;
+  isActive: boolean;
+  flow: ProcessFlow;
+  blocks: ProcessBlock[];
+  variables: DesignVariable[];
+  masks: PhotomaskLevel[];
+  subLayers: SubstrateLayer[];
+  totalSubThickness: number;
+  timelineItems: TimelineItem[];
+}
+
+const FLOW_FALLBACK_COLORS = [
+  '#0284c7',
+  '#10b981',
+  '#8b5cf6',
+  '#f59e0b',
+  '#ec4899',
+  '#06b6d4',
+];
 
 interface BufferedNumberCellProps {
   value: number;
@@ -454,15 +500,22 @@ function createDefaultStep(
 
 export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
   flow,
+  projectSubstrates,
+  activeSubstrateId,
   thicknessUnit,
   onChangeThicknessUnit,
   activeStepIndex,
   allEtchRecipes,
   allTools,
   onUpdateFlow,
+  onUpdateSubstrateFlow,
+  onBatchUpdateSubstrateFlows,
   onUpdateStepAtIndex,
+  onUpdateSubstrateStepAtIndex,
   onCreateVariable,
   onSelectStepIndex,
+  onSelectSubstrate,
+  onSelectSubstrateStep,
   onOpenMaterialsModal,
   onOpenVariablesModal,
   onOpenMaskLevelsModal,
@@ -471,49 +524,176 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
   projectContext,
 }) => {
   const [activeTab, setActiveTab] = useState<PropertiesTab>('process');
+  const [flowFilter, setFlowFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [moduleFilter, setModuleFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-  const [deleteConfirmStepId, setDeleteConfirmStepId] = useState<string | null>(null);
+  const [collapsedFlowIds, setCollapsedFlowIds] = useState<Record<string, boolean>>({});
+  const [deleteConfirmKey, setDeleteConfirmKey] = useState<string | null>(null);
+  const [bulkEditOpen, setBulkEditOpen] = useState<boolean>(false);
+  const [selectedStepKeys, setSelectedStepKeys] = useState<Set<string>>(() => new Set());
+  const [lastSelectedStepKey, setLastSelectedStepKey] = useState<string | null>(null);
+  const [bulkDeleteConfirm, setBulkDeleteConfirm] = useState<boolean>(false);
+  const [addTargetSubId, setAddTargetSubId] = useState<string>(
+    () => activeSubstrateId || projectSubstrates?.[0]?.id || flow.id || 'default'
+  );
   const [addStepType, setAddStepType] = useState<ProcessStepType>('deposition');
   const [addPlacement, setAddPlacement] = useState<'end' | 'start' | number>('end');
-  const [inlineInsertAfterIdx, setInlineInsertAfterIdx] = useState<
-    number | 'start' | null
-  >(null);
+  const [inlineInsertKey, setInlineInsertKey] = useState<string | null>(null);
   const [openBindingKey, setOpenBindingKey] = useState<string | null>(null);
-  const [waferBindOpen, setWaferBindOpen] = useState<boolean>(false);
+  const [waferBindOpenBySubId, setWaferBindOpenBySubId] = useState<Record<string, boolean>>({});
 
-  const blocks = flow.blocks || [];
+  const flowEntries = useMemo<FlowEntry[]>(() => {
+    const subs =
+      projectSubstrates && projectSubstrates.length > 0 ? projectSubstrates : null;
+    const rawList: {
+      substrateId: string;
+      name: string;
+      roleLabel: string;
+      color: string;
+      isActive: boolean;
+      flow: ProcessFlow;
+    }[] = subs
+      ? subs.map((sub, idx) => {
+          const isAct =
+            activeSubstrateId !== undefined
+              ? sub.id === activeSubstrateId
+              : idx === 0;
+          return {
+            substrateId: sub.id,
+            name: sub.name,
+            roleLabel: getSubstrateRoleLabel(sub.role).toUpperCase(),
+            color:
+              sub.color || FLOW_FALLBACK_COLORS[idx % FLOW_FALLBACK_COLORS.length],
+            isActive: isAct,
+            flow: isAct ? flow : sub.flow,
+          };
+        })
+      : [
+          {
+            substrateId: activeSubstrateId || flow.id || 'default',
+            name: flow.title || 'Primary Flow',
+            roleLabel: 'DEVICE',
+            color: '#0284c7',
+            isActive: true,
+            flow,
+          },
+        ];
+
+    return rawList.map((item, idx) => {
+      const f = item.flow;
+      const subLayers: SubstrateLayer[] = f.substrateLayers || [
+        {
+          id: 'sub_default',
+          name: 'Bulk Silicon <100>',
+          materialId: f.substrateMaterialId || 'mat_si_sub',
+          thickness: f.substrateThickness || 3000,
+        },
+      ];
+      const totalSubThickness = subLayers.reduce(
+        (acc, l) => acc + (l.thickness || 0),
+        0
+      );
+      return {
+        substrateId: item.substrateId,
+        seqNum: idx + 1,
+        name: item.name,
+        roleLabel: item.roleLabel,
+        color: item.color,
+        isActive: item.isActive,
+        flow: f,
+        blocks: f.blocks || [],
+        variables: f.variables || [],
+        masks: f.masks || [],
+        subLayers,
+        totalSubThickness,
+        timelineItems: buildTimelineItems(f),
+      };
+    });
+  }, [projectSubstrates, activeSubstrateId, flow]);
+
+  const hasMultipleFlows = flowEntries.length > 1;
+
+  const effectiveFlowFilter =
+    flowFilter !== 'all' && flowEntries.some((e) => e.substrateId === flowFilter)
+      ? flowFilter
+      : 'all';
+
+  const visibleFlowEntries = useMemo(
+    () =>
+      effectiveFlowFilter === 'all'
+        ? flowEntries
+        : flowEntries.filter((e) => e.substrateId === effectiveFlowFilter),
+    [flowEntries, effectiveFlowFilter]
+  );
+
+  // Sync moduleFilter if user switches flowFilter to a flow without that block
+  useEffect(() => {
+    if (moduleFilter === 'all' || moduleFilter === '__ungrouped__') return;
+    if (effectiveFlowFilter === 'all') return;
+    const [modSubId] = moduleFilter.split('::');
+    if (modSubId && modSubId !== effectiveFlowFilter) {
+      setModuleFilter('all');
+    }
+  }, [effectiveFlowFilter, moduleFilter]);
+
+  const totalStepsCount = useMemo(
+    () => flowEntries.reduce((sum, e) => sum + e.flow.steps.length, 0),
+    [flowEntries]
+  );
+  const totalBlocksCount = useMemo(
+    () => flowEntries.reduce((sum, e) => sum + e.blocks.length, 0),
+    [flowEntries]
+  );
+  const totalSubLayersCount = useMemo(
+    () => flowEntries.reduce((sum, e) => sum + e.subLayers.length, 0),
+    [flowEntries]
+  );
+  const visibleStepsCount = useMemo(
+    () => visibleFlowEntries.reduce((sum, e) => sum + e.flow.steps.length, 0),
+    [visibleFlowEntries]
+  );
+  const visibleSubLayersCount = useMemo(
+    () => visibleFlowEntries.reduce((sum, e) => sum + e.subLayers.length, 0),
+    [visibleFlowEntries]
+  );
+  const visibleBlocks = useMemo(
+    () =>
+      visibleFlowEntries.flatMap((entry) =>
+        entry.blocks.map((block) => ({ entry, block }))
+      ),
+    [visibleFlowEntries]
+  );
+
   const variables = flow.variables || [];
-  const masks = flow.masks || [];
-  const subLayers: SubstrateLayer[] = flow.substrateLayers || [
-    {
-      id: 'sub_default',
-      name: 'Bulk Silicon <100>',
-      materialId: flow.substrateMaterialId || 'mat_si_sub',
-      thickness: flow.substrateThickness || 3000,
-    },
-  ];
-  const totalSubThickness = subLayers.reduce((acc, l) => acc + (l.thickness || 0), 0);
 
-  const timelineItems = useMemo(() => buildTimelineItems(flow), [flow]);
-
-  const hasFilters =
+  const hasStepFilters =
     searchQuery.trim().length > 0 ||
     typeFilter !== 'all' ||
     moduleFilter !== 'all' ||
     statusFilter !== 'all';
 
-  const stepMatchesFilters = (step: ProcessStep, idx: number): boolean => {
+  const hasFilters = hasStepFilters || effectiveFlowFilter !== 'all';
+
+  const stepMatchesFilters = (
+    entry: FlowEntry,
+    step: ProcessStep,
+    idx: number
+  ): boolean => {
     if (typeFilter !== 'all' && step.type !== typeFilter) return false;
     if (moduleFilter === '__ungrouped__' && step.blockId) return false;
-    if (
-      moduleFilter !== 'all' &&
-      moduleFilter !== '__ungrouped__' &&
-      step.blockId !== moduleFilter
-    ) {
-      return false;
+    if (moduleFilter !== 'all' && moduleFilter !== '__ungrouped__') {
+      const sepIdx = moduleFilter.indexOf('::');
+      if (sepIdx >= 0) {
+        const targetSubId = moduleFilter.slice(0, sepIdx);
+        const targetBlkId = moduleFilter.slice(sepIdx + 2);
+        if (entry.substrateId !== targetSubId || step.blockId !== targetBlkId) {
+          return false;
+        }
+      } else if (step.blockId !== moduleFilter) {
+        return false;
+      }
     }
     if (statusFilter === 'enabled' && !step.enabled) return false;
     if (statusFilter === 'disabled' && step.enabled) return false;
@@ -528,9 +708,9 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
     if (!q) return true;
 
     const blockName =
-      blocks.find((b) => b.id === step.blockId)?.name.toLowerCase() || '';
+      entry.blocks.find((b) => b.id === step.blockId)?.name.toLowerCase() || '';
     const matName = step.materialId
-      ? getMaterialById(flow.materials, step.materialId).name.toLowerCase()
+      ? getMaterialById(entry.flow.materials, step.materialId).name.toLowerCase()
       : '';
     const recipeName = step.etch?.etchRecipeId
       ? (
@@ -551,6 +731,8 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
 
     const haystack = [
       String(idx + 1),
+      entry.name,
+      `w${entry.seqNum}`,
       step.title,
       step.type,
       blockName,
@@ -571,20 +753,448 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
     return haystack.includes(q);
   };
 
-  const filteredSteps = useMemo(() => {
-    return flow.steps
-      .map((step, idx) => ({ step, idx }))
-      .filter(({ step, idx }) => stepMatchesFilters(step, idx));
-  }, [flow.steps, searchQuery, typeFilter, moduleFilter, statusFilter, blocks, flow.materials, allEtchRecipes]);
+  const filteredStepsBySubId = useMemo(() => {
+    const map = new Map<string, { step: ProcessStep; idx: number }[]>();
+    visibleFlowEntries.forEach((entry) => {
+      const list = entry.flow.steps
+        .map((step, idx) => ({ step, idx }))
+        .filter(({ step, idx }) => stepMatchesFilters(entry, step, idx));
+      map.set(entry.substrateId, list);
+    });
+    return map;
+  }, [
+    visibleFlowEntries,
+    searchQuery,
+    typeFilter,
+    moduleFilter,
+    statusFilter,
+    allEtchRecipes,
+  ]);
 
   const clearFilters = () => {
+    setFlowFilter('all');
     setSearchQuery('');
     setTypeFilter('all');
     setModuleFilter('all');
     setStatusFilter('all');
   };
 
+  const entryBySubId = useMemo(() => {
+    const map = new Map<string, FlowEntry>();
+    flowEntries.forEach((e) => map.set(e.substrateId, e));
+    return map;
+  }, [flowEntries]);
+
+  const allValidStepKeys = useMemo(() => {
+    const set = new Set<string>();
+    flowEntries.forEach((entry) => {
+      entry.flow.steps.forEach((step) => {
+        set.add(`${entry.substrateId}:${step.id}`);
+      });
+    });
+    return set;
+  }, [flowEntries]);
+
+  const effectiveSelectedStepKeys = useMemo(() => {
+    const next = new Set<string>();
+    selectedStepKeys.forEach((k) => {
+      if (allValidStepKeys.has(k)) next.add(k);
+    });
+    return next;
+  }, [selectedStepKeys, allValidStepKeys]);
+
+  const visibleStepItems = useMemo(() => {
+    const list: { rowKey: string; entry: FlowEntry; step: ProcessStep; idx: number }[] = [];
+    if (hasStepFilters) {
+      visibleFlowEntries.forEach((entry) => {
+        const matched = filteredStepsBySubId.get(entry.substrateId) || [];
+        matched.forEach(({ step, idx }) => {
+          list.push({
+            rowKey: `${entry.substrateId}:${step.id}`,
+            entry,
+            step,
+            idx,
+          });
+        });
+      });
+      return list;
+    }
+
+    visibleFlowEntries.forEach((entry) => {
+      const isFlowCollapsed =
+        hasMultipleFlows && Boolean(collapsedFlowIds[entry.substrateId]);
+      if (isFlowCollapsed) return;
+      entry.timelineItems.forEach((item) => {
+        if (item.kind === 'block') {
+          if (item.block.collapsed) return;
+          item.steps.forEach(({ step, idx }) => {
+            list.push({
+              rowKey: `${entry.substrateId}:${step.id}`,
+              entry,
+              step,
+              idx,
+            });
+          });
+        } else {
+          list.push({
+            rowKey: `${entry.substrateId}:${item.step.id}`,
+            entry,
+            step: item.step,
+            idx: item.idx,
+          });
+        }
+      });
+    });
+    return list;
+  }, [
+    hasStepFilters,
+    visibleFlowEntries,
+    filteredStepsBySubId,
+    hasMultipleFlows,
+    collapsedFlowIds,
+  ]);
+
+  const visibleStepsBySubId = useMemo(() => {
+    const map = new Map<string, string[]>();
+    visibleStepItems.forEach((item) => {
+      const arr = map.get(item.entry.substrateId);
+      if (arr) arr.push(item.rowKey);
+      else map.set(item.entry.substrateId, [item.rowKey]);
+    });
+    return map;
+  }, [visibleStepItems]);
+
+  const allVisibleStepsSelected =
+    visibleStepItems.length > 0 &&
+    visibleStepItems.every((item) => effectiveSelectedStepKeys.has(item.rowKey));
+
+  const someVisibleStepsSelected =
+    visibleStepItems.some((item) => effectiveSelectedStepKeys.has(item.rowKey)) &&
+    !allVisibleStepsSelected;
+
+  const selectedStepRecords = useMemo(() => {
+    if (effectiveSelectedStepKeys.size === 0) return [];
+    const list: { rowKey: string; entry: FlowEntry; step: ProcessStep; idx: number }[] = [];
+    flowEntries.forEach((entry) => {
+      entry.flow.steps.forEach((step, idx) => {
+        const rowKey = `${entry.substrateId}:${step.id}`;
+        if (effectiveSelectedStepKeys.has(rowKey)) {
+          list.push({ rowKey, entry, step, idx });
+        }
+      });
+    });
+    return list;
+  }, [flowEntries, effectiveSelectedStepKeys]);
+
+  const singleSelectedSubEntry = useMemo(() => {
+    if (selectedStepRecords.length === 0) return null;
+    const firstSubId = selectedStepRecords[0].entry.substrateId;
+    if (selectedStepRecords.every((r) => r.entry.substrateId === firstSubId)) {
+      return selectedStepRecords[0].entry;
+    }
+    return null;
+  }, [selectedStepRecords]);
+
+  const selectedSubstrateCount = useMemo(() => {
+    const ids = new Set<string>();
+    selectedStepRecords.forEach((r) => ids.add(r.entry.substrateId));
+    return ids.size;
+  }, [selectedStepRecords]);
+
+  const handleToggleStepSelection = (rowKey: string, shiftKey: boolean) => {
+    setBulkDeleteConfirm(false);
+    setSelectedStepKeys((prev) => {
+      const next = new Set(
+        Array.from(prev).filter((k) => allValidStepKeys.has(k))
+      );
+      if (shiftKey && lastSelectedStepKey && lastSelectedStepKey !== rowKey) {
+        const anchorIdx = visibleStepItems.findIndex(
+          (item) => item.rowKey === lastSelectedStepKey
+        );
+        const curIdx = visibleStepItems.findIndex(
+          (item) => item.rowKey === rowKey
+        );
+        if (anchorIdx >= 0 && curIdx >= 0) {
+          const start = Math.min(anchorIdx, curIdx);
+          const end = Math.max(anchorIdx, curIdx);
+          const targetChecked = !next.has(rowKey);
+          for (let i = start; i <= end; i++) {
+            const k = visibleStepItems[i].rowKey;
+            if (targetChecked) next.add(k);
+            else next.delete(k);
+          }
+          return next;
+        }
+      }
+      if (next.has(rowKey)) next.delete(rowKey);
+      else next.add(rowKey);
+      return next;
+    });
+    setLastSelectedStepKey(rowKey);
+  };
+
+  const handleToggleAllVisibleSteps = () => {
+    setBulkDeleteConfirm(false);
+    setSelectedStepKeys((prev) => {
+      const next = new Set(
+        Array.from(prev).filter((k) => allValidStepKeys.has(k))
+      );
+      if (allVisibleStepsSelected) {
+        visibleStepItems.forEach((item) => next.delete(item.rowKey));
+      } else {
+        visibleStepItems.forEach((item) => next.add(item.rowKey));
+      }
+      return next;
+    });
+  };
+
+  const handleToggleFlowStepsSelection = (substrateId: string) => {
+    setBulkDeleteConfirm(false);
+    const keys = visibleStepsBySubId.get(substrateId) || [];
+    const targetKeys =
+      keys.length > 0
+        ? keys
+        : (entryBySubId.get(substrateId)?.flow.steps || []).map(
+            (s) => `${substrateId}:${s.id}`
+          );
+    if (targetKeys.length === 0) return;
+    setSelectedStepKeys((prev) => {
+      const next = new Set(
+        Array.from(prev).filter((k) => allValidStepKeys.has(k))
+      );
+      const allSelected = targetKeys.every((k) => next.has(k));
+      targetKeys.forEach((k) => {
+        if (allSelected) next.delete(k);
+        else next.add(k);
+      });
+      return next;
+    });
+  };
+
+  const clearStepSelection = () => {
+    setSelectedStepKeys(new Set());
+    setLastSelectedStepKey(null);
+    setBulkDeleteConfirm(false);
+  };
+
+  const updateEntryFlow = (entry: FlowEntry, nextFlow: ProcessFlow) => {
+    if (entry.isActive || !onUpdateSubstrateFlow) {
+      onUpdateFlow(nextFlow);
+    } else {
+      onUpdateSubstrateFlow(entry.substrateId, nextFlow);
+    }
+  };
+
+  const commitBatchFlowUpdates = (
+    updates: { substrateId: string; flow: ProcessFlow }[]
+  ) => {
+    if (updates.length === 0) return;
+    if (onBatchUpdateSubstrateFlows) {
+      onBatchUpdateSubstrateFlows(updates);
+      return;
+    }
+    updates.forEach(({ substrateId, flow: nextFlow }) => {
+      const entry = entryBySubId.get(substrateId);
+      if (entry) {
+        updateEntryFlow(entry, nextFlow);
+      }
+    });
+  };
+
+  const handleBulkToggleStepsEnabled = (nextEnabled: boolean) => {
+    if (selectedStepRecords.length === 0) return;
+    const bySub = new Map<string, Set<string>>();
+    selectedStepRecords.forEach(({ entry, step }) => {
+      let s = bySub.get(entry.substrateId);
+      if (!s) {
+        s = new Set<string>();
+        bySub.set(entry.substrateId, s);
+      }
+      s.add(step.id);
+    });
+
+    const updates: { substrateId: string; flow: ProcessFlow }[] = [];
+    bySub.forEach((stepIds, substrateId) => {
+      const entry = entryBySubId.get(substrateId);
+      if (!entry) return;
+      const nextSteps = entry.flow.steps.map((st) =>
+        stepIds.has(st.id)
+          ? syncActiveVariantSnapshot({ ...st, enabled: nextEnabled })
+          : st
+      );
+      updates.push({
+        substrateId,
+        flow: resolveFlowParameters({ ...entry.flow, steps: nextSteps }),
+      });
+    });
+    commitBatchFlowUpdates(updates);
+  };
+
+  const handleBulkSetStepsSide = (nextSide: ProcessSide) => {
+    if (selectedStepRecords.length === 0) return;
+    const supportsBoth = (t: ProcessStepType) =>
+      t === 'deposition' ||
+      t === 'etch' ||
+      t === 'strip' ||
+      t === 'cmp' ||
+      t === 'anneal';
+    const bySub = new Map<string, Set<string>>();
+    selectedStepRecords.forEach(({ entry, step }) => {
+      if (nextSide === 'both' && !supportsBoth(step.type)) return;
+      let s = bySub.get(entry.substrateId);
+      if (!s) {
+        s = new Set<string>();
+        bySub.set(entry.substrateId, s);
+      }
+      s.add(step.id);
+    });
+
+    const updates: { substrateId: string; flow: ProcessFlow }[] = [];
+    bySub.forEach((stepIds, substrateId) => {
+      const entry = entryBySubId.get(substrateId);
+      if (!entry) return;
+      const nextSteps = entry.flow.steps.map((st) =>
+        stepIds.has(st.id)
+          ? syncActiveVariantSnapshot({ ...st, side: nextSide })
+          : st
+      );
+      updates.push({
+        substrateId,
+        flow: resolveFlowParameters({ ...entry.flow, steps: nextSteps }),
+      });
+    });
+    commitBatchFlowUpdates(updates);
+  };
+
+  const handleBulkAssignStepsModule = (targetBlockId: string) => {
+    if (!singleSelectedSubEntry || selectedStepRecords.length === 0) return;
+    let workingFlow = singleSelectedSubEntry.flow;
+    const blockIdOrNull = targetBlockId || null;
+    for (const { step } of selectedStepRecords) {
+      workingFlow = assignStepToBlock(workingFlow, step.id, blockIdOrNull);
+    }
+    updateEntryFlow(singleSelectedSubEntry, resolveFlowParameters(workingFlow));
+  };
+
+  const handleBulkDuplicateSteps = () => {
+    if (selectedStepRecords.length === 0) return;
+    const bySub = new Map<string, number[]>();
+    selectedStepRecords.forEach(({ entry, idx }) => {
+      const list = bySub.get(entry.substrateId);
+      if (list) list.push(idx);
+      else bySub.set(entry.substrateId, [idx]);
+    });
+
+    const baseSeed = Date.now();
+    let seq = 0;
+    const updates: { substrateId: string; flow: ProcessFlow }[] = [];
+
+    bySub.forEach((indices, substrateId) => {
+      const entry = entryBySubId.get(substrateId);
+      if (!entry) return;
+      const sortedDesc = [...indices].sort((a, b) => b - a);
+      let nextFlow: ProcessFlow = {
+        ...entry.flow,
+        steps: [...entry.flow.steps],
+      };
+
+      for (const idx of sortedDesc) {
+        const source = nextFlow.steps[idx];
+        if (!source) continue;
+        seq += 1;
+        const seed = baseSeed + seq * 17;
+        const clonedBase: ProcessStep = JSON.parse(JSON.stringify(source));
+        clonedBase.id = `step_${seed}_${seq}`;
+        clonedBase.title = `${source.title} (Copy)`;
+        if (clonedBase.lithography) {
+          clonedBase.lithography = {
+            ...clonedBase.lithography,
+            maskId: undefined,
+            maskName: undefined,
+            windows: (clonedBase.lithography.windows || []).map((w, wIdx) => ({
+              ...w,
+              id: `w_${seed}_${wIdx}`,
+            })),
+          };
+        }
+        const cloned = detachVariantsForDuplicatedStep(clonedBase, seed);
+        const updatedSteps = [...nextFlow.steps];
+        updatedSteps.splice(idx + 1, 0, cloned);
+        nextFlow = { ...nextFlow, steps: updatedSteps };
+        if (cloned.type === 'lithography') {
+          nextFlow = attachNewMaskToLithoStep(nextFlow, cloned.id);
+        }
+      }
+
+      updates.push({
+        substrateId,
+        flow: resolveFlowParameters(nextFlow),
+      });
+    });
+
+    commitBatchFlowUpdates(updates);
+  };
+
+  const handleBulkDeleteSteps = () => {
+    if (selectedStepRecords.length === 0) return;
+    const bySub = new Map<string, number[]>();
+    selectedStepRecords.forEach(({ entry, idx }) => {
+      const list = bySub.get(entry.substrateId);
+      if (list) list.push(idx);
+      else bySub.set(entry.substrateId, [idx]);
+    });
+
+    const updates: { substrateId: string; flow: ProcessFlow }[] = [];
+    bySub.forEach((indices, substrateId) => {
+      const entry = entryBySubId.get(substrateId);
+      if (!entry) return;
+      let workingFlow = entry.flow;
+      const sortedDesc = [...indices].sort((a, b) => b - a);
+      for (const idx of sortedDesc) {
+        workingFlow = deleteStepFromTimeline(workingFlow, idx);
+      }
+      updates.push({
+        substrateId,
+        flow: resolveFlowParameters(workingFlow),
+      });
+    });
+
+    commitBatchFlowUpdates(updates);
+    clearStepSelection();
+    setDeleteConfirmKey(null);
+  };
+
+  const updateEntryStepAtIndex = (
+    entry: FlowEntry,
+    stepIdx: number,
+    updatedStep: ProcessStep
+  ) => {
+    if (onUpdateSubstrateStepAtIndex) {
+      onUpdateSubstrateStepAtIndex(entry.substrateId, stepIdx, updatedStep);
+      return;
+    }
+    if (entry.isActive || !onUpdateSubstrateFlow) {
+      onUpdateStepAtIndex(stepIdx, updatedStep);
+      return;
+    }
+    const nextFlow = resolveFlowParameters({
+      ...entry.flow,
+      steps: entry.flow.steps.map((s, i) => (i === stepIdx ? updatedStep : s)),
+    });
+    onUpdateSubstrateFlow(entry.substrateId, nextFlow);
+  };
+
+  const jumpToEntryStep = (entry: FlowEntry, stepIdx: number) => {
+    if (onSelectSubstrateStep) {
+      onSelectSubstrateStep(entry.substrateId, stepIdx);
+    } else {
+      onSelectStepIndex(stepIdx);
+    }
+    onClose();
+  };
+
   const bindStepParam = (
+    entry: FlowEntry,
     stepIdx: number,
     step: ProcessStep,
     bindingKey: string,
@@ -596,13 +1206,14 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
     } else {
       delete nextBindings[bindingKey];
     }
-    onUpdateStepAtIndex(stepIdx, {
+    updateEntryStepAtIndex(entry, stepIdx, {
       ...step,
       paramBindings: Object.keys(nextBindings).length > 0 ? nextBindings : undefined,
     });
   };
 
   const createAndBindStepParam = (
+    entry: FlowEntry,
     stepIdx: number,
     step: ProcessStep,
     bindingKey: string,
@@ -622,20 +1233,21 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
       ...(step.paramBindings || {}),
       [bindingKey]: varName,
     };
-    const nextSteps = flow.steps.map((s, i) =>
+    const nextSteps = entry.flow.steps.map((s, i) =>
       i === stepIdx ? { ...step, paramBindings: nextBindings } : s
     );
-    onUpdateFlow(
+    updateEntryFlow(
+      entry,
       resolveFlowParameters({
-        ...flow,
-        variables: [...variables, newVar],
+        ...entry.flow,
+        variables: [...entry.variables, newVar],
         steps: nextSteps,
       })
     );
   };
 
-  const handleDuplicateStep = (idx: number) => {
-    const source = flow.steps[idx];
+  const handleDuplicateStep = (entry: FlowEntry, idx: number) => {
+    const source = entry.flow.steps[idx];
     if (!source) return;
     const seed = Date.now();
     const clonedBase: ProcessStep = JSON.parse(JSON.stringify(source));
@@ -653,34 +1265,48 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
       };
     }
     const cloned = detachVariantsForDuplicatedStep(clonedBase, seed);
-    const updatedSteps = [...flow.steps];
+    const updatedSteps = [...entry.flow.steps];
     updatedSteps.splice(idx + 1, 0, cloned);
-    let nextFlow: ProcessFlow = { ...flow, steps: updatedSteps };
+    let nextFlow: ProcessFlow = { ...entry.flow, steps: updatedSteps };
     if (cloned.type === 'lithography') {
       nextFlow = attachNewMaskToLithoStep(nextFlow, cloned.id);
     }
-    onUpdateFlow(resolveFlowParameters(nextFlow));
+    updateEntryFlow(entry, resolveFlowParameters(nextFlow));
   };
 
-  const handleDeleteStep = (idx: number) => {
-    const nextFlow = deleteStepFromTimeline(flow, idx);
-    onUpdateFlow(resolveFlowParameters(nextFlow));
-    setDeleteConfirmStepId(null);
+  const handleDeleteStep = (entry: FlowEntry, idx: number) => {
+    const deletedStepId = entry.flow.steps[idx]?.id;
+    const nextFlow = deleteStepFromTimeline(entry.flow, idx);
+    updateEntryFlow(entry, resolveFlowParameters(nextFlow));
+    setDeleteConfirmKey(null);
+    if (deletedStepId) {
+      const deletedKey = `${entry.substrateId}:${deletedStepId}`;
+      setSelectedStepKeys((prev) => {
+        if (!prev.has(deletedKey)) return prev;
+        const next = new Set(prev);
+        next.delete(deletedKey);
+        return next;
+      });
+    }
   };
 
   const insertNewStep = (
+    entry: FlowEntry,
     type: ProcessStepType,
     placement: 'end' | 'start' | number
   ) => {
-    const newStep = createDefaultStep(type, flow.substrateWidth);
+    const newStep = createDefaultStep(type, entry.flow.substrateWidth);
     let insertedFlow: ProcessFlow;
 
     if (placement === 'start') {
-      insertedFlow = insertStepAfterIndex(flow, newStep, -1).flow;
-    } else if (typeof placement === 'number' && flow.steps.length > 0) {
-      const clampedIdx = Math.max(0, Math.min(flow.steps.length - 1, placement));
-      const anchorBlockId = flow.steps[clampedIdx]?.blockId;
-      insertedFlow = insertStepAfterIndex(flow, newStep, clampedIdx).flow;
+      insertedFlow = insertStepAfterIndex(entry.flow, newStep, -1).flow;
+    } else if (typeof placement === 'number' && entry.flow.steps.length > 0) {
+      const clampedIdx = Math.max(
+        0,
+        Math.min(entry.flow.steps.length - 1, placement)
+      );
+      const anchorBlockId = entry.flow.steps[clampedIdx]?.blockId;
+      insertedFlow = insertStepAfterIndex(entry.flow, newStep, clampedIdx).flow;
       if (anchorBlockId && insertedFlow.blocks) {
         insertedFlow = {
           ...insertedFlow,
@@ -690,36 +1316,67 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         };
       }
     } else {
-      const targetBlockId =
-        moduleFilter !== 'all' && moduleFilter !== '__ungrouped__'
-          ? moduleFilter
-          : null;
-      insertedFlow = insertStepIntoTimeline(flow, newStep, targetBlockId).flow;
+      let targetBlockId: string | null = null;
+      if (moduleFilter !== 'all' && moduleFilter !== '__ungrouped__') {
+        const sepIdx = moduleFilter.indexOf('::');
+        if (sepIdx >= 0) {
+          const modSubId = moduleFilter.slice(0, sepIdx);
+          const modBlkId = moduleFilter.slice(sepIdx + 2);
+          if (modSubId === entry.substrateId) {
+            targetBlockId = modBlkId;
+          }
+        } else {
+          targetBlockId = moduleFilter;
+        }
+      }
+      insertedFlow = insertStepIntoTimeline(
+        entry.flow,
+        newStep,
+        targetBlockId
+      ).flow;
     }
 
     const withMask =
       type === 'lithography'
         ? attachNewMaskToLithoStep(insertedFlow, newStep.id)
         : insertedFlow;
-    onUpdateFlow(resolveFlowParameters(withMask));
-    setInlineInsertAfterIdx(null);
+    updateEntryFlow(entry, resolveFlowParameters(withMask));
+    setInlineInsertKey(null);
   };
 
+  const resolvedAddTargetEntry = useMemo(() => {
+    if (effectiveFlowFilter !== 'all') {
+      return (
+        flowEntries.find((e) => e.substrateId === effectiveFlowFilter) ??
+        flowEntries[0]
+      );
+    }
+    return (
+      flowEntries.find((e) => e.substrateId === addTargetSubId) ??
+      flowEntries.find((e) => e.isActive) ??
+      flowEntries[0]
+    );
+  }, [effectiveFlowFilter, flowEntries, addTargetSubId]);
+
   const handleQuickAddStep = () => {
+    const targetEntry = resolvedAddTargetEntry;
+    if (!targetEntry) return;
     const effectivePlacement =
-      typeof addPlacement === 'number' && addPlacement >= flow.steps.length
+      typeof addPlacement === 'number' &&
+      addPlacement >= targetEntry.flow.steps.length
         ? 'end'
         : addPlacement;
-    insertNewStep(addStepType, effectivePlacement);
+    insertNewStep(targetEntry, addStepType, effectivePlacement);
   };
 
   const handleChangeStepType = (
+    entry: FlowEntry,
     stepIdx: number,
     step: ProcessStep,
     nextType: ProcessStepType
   ) => {
     if (step.type === nextType) return;
-    const template = createDefaultStep(nextType, flow.substrateWidth);
+    const template = createDefaultStep(nextType, entry.flow.substrateWidth);
     const oldDefaultTitle = getDefaultStepTitle(step.type).trim().toLowerCase();
     const currentTitle = step.title.trim();
     const nextStripTypeForTitle =
@@ -805,10 +1462,11 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
     };
 
     setOpenBindingKey(null);
-    onUpdateStepAtIndex(stepIdx, converted);
+    updateEntryStepAtIndex(entry, stepIdx, converted);
   };
 
   const handleApplyEtchRecipeToRow = (
+    entry: FlowEntry,
     stepIdx: number,
     step: ProcessStep,
     recipeId: string
@@ -822,7 +1480,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
     };
 
     if (!recipeId) {
-      onUpdateStepAtIndex(stepIdx, {
+      updateEntryStepAtIndex(entry, stepIdx, {
         ...step,
         etch: { ...prevEtch, etchRecipeId: undefined },
       });
@@ -858,7 +1516,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
     const wasWet = isWetEtchType(prevEtch.etchType);
     const isNextWet = isWetEtchType(recipe.etchType);
 
-    onUpdateStepAtIndex(stepIdx, {
+    updateEntryStepAtIndex(entry, stepIdx, {
       ...step,
       ...(isNextWet && !wasWet ? { side: 'both' as const } : {}),
       thickness: derivedDepth,
@@ -906,11 +1564,15 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
     });
   };
 
-  // Substrate tab helpers
-  const handleUpdateLayers = (updatedLayers: SubstrateLayer[]) => {
-    onUpdateFlow(
+  // Substrate tab helpers (per flow entry)
+  const handleUpdateLayersForEntry = (
+    entry: FlowEntry,
+    updatedLayers: SubstrateLayer[]
+  ) => {
+    updateEntryFlow(
+      entry,
       resolveFlowParameters({
-        ...flow,
+        ...entry.flow,
         substrateLayers: updatedLayers,
         substrateThickness: updatedLayers.reduce(
           (acc, l) => acc + (l.thickness || 0),
@@ -921,46 +1583,62 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
     );
   };
 
-  const handleUpdateSubstrateLayer = (
+  const handleUpdateSubstrateLayerForEntry = (
+    entry: FlowEntry,
     idx: number,
     patch: Partial<SubstrateLayer>
   ) => {
-    const updated = subLayers.map((l, i) => (i === idx ? { ...l, ...patch } : l));
-    handleUpdateLayers(updated);
+    const updated = entry.subLayers.map((l, i) =>
+      i === idx ? { ...l, ...patch } : l
+    );
+    handleUpdateLayersForEntry(entry, updated);
   };
 
-  const handleMoveSubstrateLayer = (idx: number, dir: 'up' | 'down') => {
+  const handleMoveSubstrateLayerForEntry = (
+    entry: FlowEntry,
+    idx: number,
+    dir: 'up' | 'down'
+  ) => {
     const targetIdx = dir === 'up' ? idx + 1 : idx - 1;
-    if (targetIdx < 0 || targetIdx >= subLayers.length) return;
-    const updated = [...subLayers];
+    if (targetIdx < 0 || targetIdx >= entry.subLayers.length) return;
+    const updated = [...entry.subLayers];
     const tmp = updated[idx];
     updated[idx] = updated[targetIdx];
     updated[targetIdx] = tmp;
-    handleUpdateLayers(updated);
+    handleUpdateLayersForEntry(entry, updated);
   };
 
-  const handleDuplicateSubstrateLayer = (idx: number) => {
-    const orig = subLayers[idx];
+  const handleDuplicateSubstrateLayerForEntry = (
+    entry: FlowEntry,
+    idx: number
+  ) => {
+    const orig = entry.subLayers[idx];
     if (!orig) return;
     const cloned: SubstrateLayer = {
       ...orig,
       id: `sub_layer_${Date.now()}`,
       name: `${orig.name || 'Layer'} (Copy)`,
     };
-    const updated = [...subLayers];
+    const updated = [...entry.subLayers];
     updated.splice(idx + 1, 0, cloned);
-    handleUpdateLayers(updated);
+    handleUpdateLayersForEntry(entry, updated);
   };
 
   const renderMaterialSelect = (
+    materials: ProcessFlow['materials'],
     value: string,
     onChange: (matId: string) => void,
-    options?: { includeAllOption?: boolean; allLabel?: string; includeNoneOption?: boolean; noneLabel?: string }
+    options?: {
+      includeAllOption?: boolean;
+      allLabel?: string;
+      includeNoneOption?: boolean;
+      noneLabel?: string;
+    }
   ) => {
     const isSpecial =
       (options?.includeAllOption && value === 'all') ||
       (options?.includeNoneOption && !value);
-    const mat = !isSpecial ? getMaterialById(flow.materials, value) : null;
+    const mat = !isSpecial ? getMaterialById(materials, value) : null;
     return (
       <div className="flex items-center gap-1 min-w-0">
         <span
@@ -982,7 +1660,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
               {options.noneLabel || 'None (No Stop)'}
             </option>
           )}
-          {flow.materials.map((m) => (
+          {materials.map((m) => (
             <option key={m.id} value={m.id} className="bg-slate-900">
               {m.name} ({m.formula})
             </option>
@@ -993,11 +1671,14 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
   };
 
   const renderProcessRow = (
+    entry: FlowEntry,
     step: ProcessStep,
     idx: number,
     moduleAccentColor?: string
   ) => {
-    const isActive = idx === activeStepIndex;
+    const isActive = entry.isActive && idx === activeStepIndex;
+    const rowKey = `${entry.substrateId}:${step.id}`;
+    const insertKey = `${entry.substrateId}:${idx}`;
     const badge = STEP_TYPE_BADGES[step.type] || STEP_TYPE_BADGES.substrate;
     const isNested = Boolean(moduleAccentColor);
     const activeVar =
@@ -1021,7 +1702,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         thickness: step.thickness ?? 200,
       };
       const next = { ...base, ...patch };
-      onUpdateStepAtIndex(idx, {
+      updateEntryStepAtIndex(entry, idx, {
         ...step,
         thickness: next.thickness,
         deposition: next,
@@ -1037,7 +1718,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         sidewallAngle: 90,
         exposureMethod: 'UV Contact (365nm)',
       };
-      onUpdateStepAtIndex(idx, {
+      updateEntryStepAtIndex(entry, idx, {
         ...step,
         lithography: { ...base, ...patch },
       });
@@ -1052,7 +1733,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         sidewallAngle: 90,
       };
       const next = { ...base, ...patch };
-      onUpdateStepAtIndex(idx, {
+      updateEntryStepAtIndex(entry, idx, {
         ...step,
         thickness: next.depth,
         etch: next,
@@ -1064,7 +1745,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         stripType: step.type === 'liftoff' ? 'metal-liftoff' : 'resist-strip',
         solvent: 'O₂ Plasma Ashing',
       };
-      onUpdateStepAtIndex(idx, {
+      updateEntryStepAtIndex(entry, idx, {
         ...step,
         strip: { ...base, ...patch },
       });
@@ -1076,7 +1757,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         mode: 'polish-depth',
         depth: 250,
       };
-      onUpdateStepAtIndex(idx, {
+      updateEntryStepAtIndex(entry, idx, {
         ...step,
         cmp: { ...base, ...patch },
       });
@@ -1088,7 +1769,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         bondingMethod: 'fusion',
         incomingFace: 'front',
       };
-      onUpdateStepAtIndex(idx, {
+      updateEntryStepAtIndex(entry, idx, {
         ...step,
         bonding: { ...base, ...patch },
       });
@@ -1101,7 +1782,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         kerfWidth: 400,
         streets: [],
       };
-      onUpdateStepAtIndex(idx, {
+      updateEntryStepAtIndex(entry, idx, {
         ...step,
         dicing: { ...base, ...patch },
       });
@@ -1115,7 +1796,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         conformality: 'flat',
         showFrame: true,
       };
-      onUpdateStepAtIndex(idx, {
+      updateEntryStepAtIndex(entry, idx, {
         ...step,
         tapeFrame: { ...base, ...patch },
       });
@@ -1123,7 +1804,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
 
     const linkedMask =
       step.type === 'lithography'
-        ? masks.find(
+        ? entry.masks.find(
             (m) =>
               m.id === litho?.maskId ||
               (m.assignedStepId === step.id &&
@@ -1146,38 +1827,52 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
       ? getEtchRateNmMin(etchRecipe, etchRefMatId)
       : 0;
 
+    const isBulkSelected = effectiveSelectedStepKeys.has(rowKey);
+
     return (
       <tr
-        key={step.id}
+        key={rowKey}
         className={`border-b border-slate-800/80 transition-colors ${
-          isActive
+          isBulkSelected
+            ? 'bg-indigo-950/35 hover:bg-indigo-950/45'
+            : isActive
             ? 'bg-sky-950/35 hover:bg-sky-950/45'
             : isNested
             ? 'bg-slate-950/35 hover:bg-slate-900/60'
             : 'hover:bg-slate-900/50'
         } ${!step.enabled ? 'opacity-50' : ''}`}
       >
-        {/* 1. Step # */}
+        {/* 0. Bulk Select Checkbox */}
         <td
-          className="px-2 py-2 text-center align-top font-mono text-[11px] font-bold"
+          className="px-2 py-2 text-center align-top w-9"
           style={
             isNested
               ? { borderLeft: `3px solid ${moduleAccentColor}` }
               : undefined
           }
         >
+          <input
+            type="checkbox"
+            checked={isBulkSelected}
+            onChange={() => {}}
+            onClick={(e) => handleToggleStepSelection(rowKey, e.shiftKey)}
+            aria-label={`Select ${entry.name} Step ${idx + 1}: ${step.title}`}
+            title="Select step for bulk edit (Shift+Click for range)"
+            className="mt-1 rounded border-slate-600 bg-slate-950 text-indigo-500 focus:ring-0 cursor-pointer"
+          />
+        </td>
+
+        {/* 1. Step # */}
+        <td className="px-2 py-2 text-center align-top font-mono text-[11px] font-bold">
           <button
             type="button"
-            onClick={() => {
-              onSelectStepIndex(idx);
-              onClose();
-            }}
+            onClick={() => jumpToEntryStep(entry, idx)}
             className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded transition-colors ${
               isActive
                 ? 'bg-sky-600 text-white'
                 : 'text-sky-400 hover:bg-slate-800'
             }`}
-            title={`Jump to Step ${idx + 1} on Cross-Section Canvas`}
+            title={`Jump to ${entry.name} Step ${idx + 1} on Cross-Section Canvas`}
           >
             {isNested && <CornerDownRight className="w-2.5 h-2.5 opacity-70" />}
             <span>{idx + 1}</span>
@@ -1189,7 +1884,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
           <button
             type="button"
             onClick={() =>
-              onUpdateStepAtIndex(idx, { ...step, enabled: !step.enabled })
+              updateEntryStepAtIndex(entry, idx, { ...step, enabled: !step.enabled })
             }
             className={`p-1 rounded border transition-colors ${
               step.enabled
@@ -1212,7 +1907,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
             type="text"
             value={step.title}
             onChange={(e) =>
-              onUpdateStepAtIndex(idx, { ...step, title: e.target.value })
+              updateEntryStepAtIndex(entry, idx, { ...step, title: e.target.value })
             }
             className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700/80 focus:border-sky-500 text-[11.5px] font-medium text-slate-100 focus:outline-none"
           />
@@ -1223,7 +1918,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                 value={activeVar?.id || ''}
                 onChange={(e) => {
                   const switched = switchStepVariant(step, e.target.value);
-                  onUpdateStepAtIndex(idx, switched);
+                  updateEntryStepAtIndex(entry, idx, switched);
                 }}
                 className="flex-1 min-w-0 px-1.5 py-0.5 rounded bg-violet-950/40 border border-violet-500/40 text-[10px] font-mono text-violet-200 focus:outline-none cursor-pointer"
                 title="Switch active step variant"
@@ -1243,7 +1938,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
           <select
             value={step.blockId || ''}
             onChange={(e) =>
-              onUpdateStepAtIndex(idx, {
+              updateEntryStepAtIndex(entry, idx, {
                 ...step,
                 blockId: e.target.value || undefined,
               })
@@ -1253,7 +1948,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
             <option value="" className="bg-slate-900 text-slate-400">
               — Ungrouped —
             </option>
-            {blocks.map((b) => (
+            {entry.blocks.map((b) => (
               <option key={b.id} value={b.id} className="bg-slate-900">
                 {b.name}
               </option>
@@ -1267,7 +1962,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
             <select
               value={step.type}
               onChange={(e) =>
-                handleChangeStepType(idx, step, e.target.value as ProcessStepType)
+                handleChangeStepType(entry, idx, step, e.target.value as ProcessStepType)
               }
               aria-label={`Process type for step ${idx + 1}`}
               title="Switch process type (Deposition, Lithography, Etch, etc.)"
@@ -1314,7 +2009,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                     method === 'Electroless Plating';
                   const wasBothSides = isBothSidesDepositionMethod(dep.method);
                   const isNextBothSides = isBothSidesDepositionMethod(method);
-                  onUpdateStepAtIndex(idx, {
+                  updateEntryStepAtIndex(entry, idx, {
                     ...step,
                     ...(isNextBothSides && !wasBothSides
                       ? { side: 'both' as const }
@@ -1402,7 +2097,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   const nextEtchType = e.target.value as EtchConfig['etchType'];
                   const wasWet = isWetEtchType(etch.etchType);
                   const isNextWet = isWetEtchType(nextEtchType);
-                  onUpdateStepAtIndex(idx, {
+                  updateEntryStepAtIndex(entry, idx, {
                     ...step,
                     ...(isNextWet && !wasWet ? { side: 'both' as const } : {}),
                     thickness: etch.depth,
@@ -1425,7 +2120,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
               <select
                 value={etch.etchRecipeId || ''}
                 onChange={(e) =>
-                  handleApplyEtchRecipeToRow(idx, step, e.target.value)
+                  handleApplyEtchRecipeToRow(entry, idx, step, e.target.value)
                 }
                 className="w-full px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] text-amber-300/90 focus:outline-none cursor-pointer"
                 title="Linked Etch Rate Library Recipe"
@@ -1445,7 +2140,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
               value={strip.stripType}
               onChange={(e) => {
                 const nextStripType = e.target.value as StripConfig['stripType'];
-                onUpdateStepAtIndex(idx, {
+                updateEntryStepAtIndex(entry, idx, {
                   ...step,
                   title: getStripActionTitle(nextStripType),
                   strip: { ...strip, stripType: nextStripType },
@@ -1559,7 +2254,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
           <select
             value={step.side || 'front'}
             onChange={(e) =>
-              onUpdateStepAtIndex(idx, {
+              updateEntryStepAtIndex(entry, idx, {
                 ...step,
                 side: e.target.value as ProcessSide,
               })
@@ -1579,13 +2274,16 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         {/* 7. Material / Target / Mask */}
         <td className="px-2 py-2 align-top min-w-[175px] space-y-1">
           {step.type === 'deposition' &&
-            renderMaterialSelect(step.materialId || 'mat_sio2_thermal', (matId) =>
-              onUpdateStepAtIndex(idx, { ...step, materialId: matId })
+            renderMaterialSelect(
+              entry.flow.materials,
+              step.materialId || 'mat_sio2_thermal',
+              (matId) => updateEntryStepAtIndex(entry, idx, { ...step, materialId: matId })
             )}
 
           {step.type === 'lithography' && litho && (
             <div className="space-y-1">
               {renderMaterialSelect(
+                entry.flow.materials,
                 litho.resistMaterialId || 'mat_pr_pos',
                 (matId) => patchLitho({ resistMaterialId: matId })
               )}
@@ -1596,18 +2294,18 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                     const nextMaskId = e.target.value;
                     if (!nextMaskId) return;
                     const nextFlow = assignMaskToStep(
-                      flow,
+                      entry.flow,
                       nextMaskId,
                       step.id,
                       activeVar?.id || null
                     );
-                    onUpdateFlow(resolveFlowParameters(nextFlow));
+                    updateEntryFlow(entry, resolveFlowParameters(nextFlow));
                   }}
                   className="flex-1 min-w-0 px-1.5 py-0.5 rounded bg-slate-950 border border-sky-500/35 text-[10px] text-sky-300 focus:outline-none cursor-pointer truncate"
                   title="Assigned Photomask Level"
                 >
                   {!linkedMask && <option value="">— No Mask —</option>}
-                  {masks.map((m) => (
+                  {entry.masks.map((m) => (
                     <option key={m.id} value={m.id} className="bg-slate-900">
                       {m.layerCode ||
                         (m.levelNumber ? `LVL-${formatMaskLevelTag(m.levelNumber)}` : 'MASK')}
@@ -1618,7 +2316,12 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                 {linkedMask && (
                   <button
                     type="button"
-                    onClick={() => onOpenMaskLevelsModal(linkedMask.id)}
+                    onClick={() => {
+                      if (!entry.isActive && onSelectSubstrate) {
+                        onSelectSubstrate(entry.substrateId);
+                      }
+                      onOpenMaskLevelsModal(linkedMask.id);
+                    }}
                     className="p-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-400"
                     title="Open in Mask Manager"
                   >
@@ -1632,6 +2335,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
           {step.type === 'etch' &&
             etch &&
             renderMaterialSelect(
+              entry.flow.materials,
               etch.targetMaterialId || 'all',
               (matId) => patchEtch({ targetMaterialId: matId }),
               { includeAllOption: true, allLabel: 'All Exposed Materials' }
@@ -1641,6 +2345,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
             <div className="space-y-1">
               {strip.stripType === 'sacrificial-release' ? (
                 renderMaterialSelect(
+                  entry.flow.materials,
                   strip.targetMaterialId || 'mat_sio2_thermal',
                   (matId) => patchStrip({ targetMaterialId: matId })
                 )
@@ -1658,6 +2363,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
             <div>
               {cmp.mode === 'stop-on-layer' ? (
                 renderMaterialSelect(
+                  entry.flow.materials,
                   cmp.stopMaterialId || 'mat_si3n4',
                   (matId) => patchCmp({ stopMaterialId: matId })
                 )
@@ -1671,8 +2377,10 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
 
           {step.type === 'tape-frame' &&
             tape &&
-            renderMaterialSelect(tape.tapeMaterialId || 'mat_dicing_tape', (matId) =>
-              patchTape({ tapeMaterialId: matId })
+            renderMaterialSelect(
+              entry.flow.materials,
+              tape.tapeMaterialId || 'mat_dicing_tape',
+              (matId) => patchTape({ tapeMaterialId: matId })
             )}
 
           {step.type === 'bonding' && bonding && (
@@ -1728,15 +2436,16 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
               minNm={1}
               stepNm={25}
               expression={step.paramBindings?.['deposition.thickness']}
-              variables={variables}
-              waferWidth={flow.substrateWidth}
+              variables={entry.variables}
+              waferWidth={entry.flow.substrateWidth}
               suggestedVarName="dep_thick"
               targetLabel="Deposition Thickness"
               onChangeExpression={(expr) =>
-                bindStepParam(idx, step, 'deposition.thickness', expr)
+                bindStepParam(entry, idx, step, 'deposition.thickness', expr)
               }
               onCreateAndBind={(name, val, u, desc) =>
                 createAndBindStepParam(
+                  entry,
                   idx,
                   step,
                   'deposition.thickness',
@@ -1746,7 +2455,12 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   desc
                 )
               }
-              onOpenVariablesModal={onOpenVariablesModal}
+              onOpenVariablesModal={() => {
+                if (!entry.isActive && onSelectSubstrate) {
+                  onSelectSubstrate(entry.substrateId);
+                }
+                onOpenVariablesModal();
+              }}
             />
           )}
 
@@ -1758,15 +2472,16 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
               minNm={10}
               stepNm={50}
               expression={step.paramBindings?.['lithography.resistThickness']}
-              variables={variables}
-              waferWidth={flow.substrateWidth}
+              variables={entry.variables}
+              waferWidth={entry.flow.substrateWidth}
               suggestedVarName="resist_thick"
               targetLabel="Resist Thickness"
               onChangeExpression={(expr) =>
-                bindStepParam(idx, step, 'lithography.resistThickness', expr)
+                bindStepParam(entry, idx, step, 'lithography.resistThickness', expr)
               }
               onCreateAndBind={(name, val, u, desc) =>
                 createAndBindStepParam(
+                  entry,
                   idx,
                   step,
                   'lithography.resistThickness',
@@ -1776,7 +2491,12 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   desc
                 )
               }
-              onOpenVariablesModal={onOpenVariablesModal}
+              onOpenVariablesModal={() => {
+                if (!entry.isActive && onSelectSubstrate) {
+                  onSelectSubstrate(entry.substrateId);
+                }
+                onOpenVariablesModal();
+              }}
             />
           )}
 
@@ -1790,9 +2510,9 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                         type="button"
                         onClick={() =>
                           setOpenBindingKey(
-                            openBindingKey === `${step.id}:etch.etchTimeSec`
+                            openBindingKey === `${rowKey}:etch.etchTimeSec`
                               ? null
-                              : `${step.id}:etch.etchTimeSec`
+                              : `${rowKey}:etch.etchTimeSec`
                           )
                         }
                         className="flex-1 px-1.5 py-0.5 rounded bg-violet-950/40 border border-violet-500/50 text-[10.5px] font-mono text-violet-200 text-left truncate"
@@ -1818,31 +2538,32 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                     )}
                     <ParamBindingBadge
                       expression={step.paramBindings?.['etch.etchTimeSec']}
-                      isOpen={openBindingKey === `${step.id}:etch.etchTimeSec`}
+                      isOpen={openBindingKey === `${rowKey}:etch.etchTimeSec`}
                       onToggle={() =>
                         setOpenBindingKey(
-                          openBindingKey === `${step.id}:etch.etchTimeSec`
+                          openBindingKey === `${rowKey}:etch.etchTimeSec`
                             ? null
-                            : `${step.id}:etch.etchTimeSec`
+                            : `${rowKey}:etch.etchTimeSec`
                         )
                       }
                       compact
                     />
                   </div>
-                  {openBindingKey === `${step.id}:etch.etchTimeSec` && (
+                  {openBindingKey === `${rowKey}:etch.etchTimeSec` && (
                     <ParamBindingPanel
                       expression={step.paramBindings?.['etch.etchTimeSec']}
-                      variables={variables}
-                      waferWidth={flow.substrateWidth}
+                      variables={entry.variables}
+                      waferWidth={entry.flow.substrateWidth}
                       currentValue={etch.etchTimeSec ?? 60}
                       unit="sec"
                       suggestedVarName="etch_time"
                       targetLabel="Etch Duration (s)"
                       onChangeExpression={(expr) =>
-                        bindStepParam(idx, step, 'etch.etchTimeSec', expr)
+                        bindStepParam(entry, idx, step, 'etch.etchTimeSec', expr)
                       }
                       onCreateAndBind={(name, val, u, desc) =>
                         createAndBindStepParam(
+                          entry,
                           idx,
                           step,
                           'etch.etchTimeSec',
@@ -1852,7 +2573,12 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                           desc
                         )
                       }
-                      onOpenVariablesModal={onOpenVariablesModal}
+                      onOpenVariablesModal={() => {
+                        if (!entry.isActive && onSelectSubstrate) {
+                          onSelectSubstrate(entry.substrateId);
+                        }
+                        onOpenVariablesModal();
+                      }}
                       onClose={() => setOpenBindingKey(null)}
                     />
                   )}
@@ -1868,15 +2594,16 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   minNm={1}
                   stepNm={25}
                   expression={step.paramBindings?.['etch.depth']}
-                  variables={variables}
-                  waferWidth={flow.substrateWidth}
+                  variables={entry.variables}
+                  waferWidth={entry.flow.substrateWidth}
                   suggestedVarName="etch_depth"
                   targetLabel="Etch Depth"
                   onChangeExpression={(expr) =>
-                    bindStepParam(idx, step, 'etch.depth', expr)
+                    bindStepParam(entry, idx, step, 'etch.depth', expr)
                   }
                   onCreateAndBind={(name, val, u, desc) =>
                     createAndBindStepParam(
+                      entry,
                       idx,
                       step,
                       'etch.depth',
@@ -1886,7 +2613,12 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                       desc
                     )
                   }
-                  onOpenVariablesModal={onOpenVariablesModal}
+                  onOpenVariablesModal={() => {
+                    if (!entry.isActive && onSelectSubstrate) {
+                      onSelectSubstrate(entry.substrateId);
+                    }
+                    onOpenVariablesModal();
+                  }}
                 />
               )}
             </div>
@@ -1902,17 +2634,22 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   minNm={1}
                   stepNm={25}
                   expression={step.paramBindings?.['cmp.depth']}
-                  variables={variables}
-                  waferWidth={flow.substrateWidth}
+                  variables={entry.variables}
+                  waferWidth={entry.flow.substrateWidth}
                   suggestedVarName="cmp_depth"
                   targetLabel="CMP Removal Depth"
                   onChangeExpression={(expr) =>
-                    bindStepParam(idx, step, 'cmp.depth', expr)
+                    bindStepParam(entry, idx, step, 'cmp.depth', expr)
                   }
                   onCreateAndBind={(name, val, u, desc) =>
-                    createAndBindStepParam(idx, step, 'cmp.depth', name, val, u, desc)
+                    createAndBindStepParam(entry, idx, step, 'cmp.depth', name, val, u, desc)
                   }
-                  onOpenVariablesModal={onOpenVariablesModal}
+                  onOpenVariablesModal={() => {
+                    if (!entry.isActive && onSelectSubstrate) {
+                      onSelectSubstrate(entry.substrateId);
+                    }
+                    onOpenVariablesModal();
+                  }}
                 />
               )}
               {cmp.mode === 'target-height' && (
@@ -1923,15 +2660,16 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   minNm={0}
                   stepNm={50}
                   expression={step.paramBindings?.['cmp.targetHeight']}
-                  variables={variables}
-                  waferWidth={flow.substrateWidth}
+                  variables={entry.variables}
+                  waferWidth={entry.flow.substrateWidth}
                   suggestedVarName="cmp_target_z"
                   targetLabel="CMP Target Height"
                   onChangeExpression={(expr) =>
-                    bindStepParam(idx, step, 'cmp.targetHeight', expr)
+                    bindStepParam(entry, idx, step, 'cmp.targetHeight', expr)
                   }
                   onCreateAndBind={(name, val, u, desc) =>
                     createAndBindStepParam(
+                      entry,
                       idx,
                       step,
                       'cmp.targetHeight',
@@ -1941,7 +2679,12 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                       desc
                     )
                   }
-                  onOpenVariablesModal={onOpenVariablesModal}
+                  onOpenVariablesModal={() => {
+                    if (!entry.isActive && onSelectSubstrate) {
+                      onSelectSubstrate(entry.substrateId);
+                    }
+                    onOpenVariablesModal();
+                  }}
                 />
               )}
               {cmp.mode === 'stop-on-layer' && (
@@ -1962,15 +2705,16 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                 minNm={10}
                 stepNm={25}
                 expression={step.paramBindings?.['dicing.kerfWidth']}
-                variables={variables}
-                waferWidth={flow.substrateWidth}
+                variables={entry.variables}
+                waferWidth={entry.flow.substrateWidth}
                 suggestedVarName="kerf_width"
                 targetLabel="Dicing Kerf Width"
                 onChangeExpression={(expr) =>
-                  bindStepParam(idx, step, 'dicing.kerfWidth', expr)
+                  bindStepParam(entry, idx, step, 'dicing.kerfWidth', expr)
                 }
                 onCreateAndBind={(name, val, u, desc) =>
                   createAndBindStepParam(
+                    entry,
                     idx,
                     step,
                     'dicing.kerfWidth',
@@ -1980,7 +2724,12 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                     desc
                   )
                 }
-                onOpenVariablesModal={onOpenVariablesModal}
+                onOpenVariablesModal={() => {
+                  if (!entry.isActive && onSelectSubstrate) {
+                    onSelectSubstrate(entry.substrateId);
+                  }
+                  onOpenVariablesModal();
+                }}
               />
             </div>
           )}
@@ -1995,15 +2744,16 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   minNm={20}
                   stepNm={50}
                   expression={step.paramBindings?.['tapeFrame.thickness']}
-                  variables={variables}
-                  waferWidth={flow.substrateWidth}
+                  variables={entry.variables}
+                  waferWidth={entry.flow.substrateWidth}
                   suggestedVarName="tape_thick"
                   targetLabel="Tape Thickness"
                   onChangeExpression={(expr) =>
-                    bindStepParam(idx, step, 'tapeFrame.thickness', expr)
+                    bindStepParam(entry, idx, step, 'tapeFrame.thickness', expr)
                   }
                   onCreateAndBind={(name, val, u, desc) =>
                     createAndBindStepParam(
+                      entry,
                       idx,
                       step,
                       'tapeFrame.thickness',
@@ -2013,7 +2763,12 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                       desc
                     )
                   }
-                  onOpenVariablesModal={onOpenVariablesModal}
+                  onOpenVariablesModal={() => {
+                    if (!entry.isActive && onSelectSubstrate) {
+                      onSelectSubstrate(entry.substrateId);
+                    }
+                    onOpenVariablesModal();
+                  }}
                 />
               ) : (
                 <span className="text-[10.5px] text-slate-500">UV Demount</span>
@@ -2241,6 +2996,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
               </div>
               <div className="pt-0.5">
                 {renderMaterialSelect(
+                  entry.flow.materials,
                   etch.stopLayerMaterialId || '',
                   (matId) =>
                     patchEtch({ stopLayerMaterialId: matId || undefined }),
@@ -2406,7 +3162,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
               type="text"
               value={step.notes || ''}
               onChange={(e) =>
-                onUpdateStepAtIndex(idx, { ...step, notes: e.target.value })
+                updateEntryStepAtIndex(entry, idx, { ...step, notes: e.target.value })
               }
               placeholder="Step notes..."
               className="w-full px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700/80 text-[10.5px] text-slate-300 focus:outline-none"
@@ -2416,18 +3172,18 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
 
         {/* 10. Row Quick Actions */}
         <td className="px-2 py-2 align-top text-right whitespace-nowrap">
-          {deleteConfirmStepId === step.id ? (
+          {deleteConfirmKey === rowKey ? (
             <div className="inline-flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => handleDeleteStep(idx)}
+                onClick={() => handleDeleteStep(entry, idx)}
                 className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-semibold"
               >
                 Delete
               </button>
               <button
                 type="button"
-                onClick={() => setDeleteConfirmStepId(null)}
+                onClick={() => setDeleteConfirmKey(null)}
                 className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px]"
               >
                 No
@@ -2438,10 +3194,10 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  setInlineInsertAfterIdx((prev) => (prev === idx ? null : idx))
+                  setInlineInsertKey((prev) => (prev === insertKey ? null : insertKey))
                 }
                 className={`p-1 rounded border transition-colors ${
-                  inlineInsertAfterIdx === idx
+                  inlineInsertKey === insertKey
                     ? 'bg-emerald-600 border-emerald-400 text-white'
                     : 'bg-slate-800 hover:bg-emerald-600/25 border-slate-700 hover:border-emerald-500/50 text-emerald-400'
                 }`}
@@ -2451,10 +3207,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  onSelectStepIndex(idx);
-                  onClose();
-                }}
+                onClick={() => jumpToEntryStep(entry, idx)}
                 className="p-1 rounded bg-slate-800 hover:bg-sky-600/30 border border-slate-700 hover:border-sky-500/50 text-sky-400 transition-colors"
                 title="Inspect step cross-section"
               >
@@ -2462,7 +3215,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => handleDuplicateStep(idx)}
+                onClick={() => handleDuplicateStep(entry, idx)}
                 className="p-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-slate-50 transition-colors"
                 title="Duplicate step"
               >
@@ -2470,7 +3223,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setDeleteConfirmStepId(step.id)}
+                onClick={() => setDeleteConfirmKey(rowKey)}
                 className="p-1 rounded bg-slate-800 hover:bg-rose-500/20 border border-slate-700 hover:border-rose-500/40 text-slate-400 hover:text-rose-300 transition-colors"
                 title="Delete step"
               >
@@ -2484,11 +3237,14 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
   };
 
   const renderToolSopRow = (
+    entry: FlowEntry,
     step: ProcessStep,
     idx: number,
     moduleAccentColor?: string
   ) => {
-    const isActive = idx === activeStepIndex;
+    const isActive = entry.isActive && idx === activeStepIndex;
+    const rowKey = `${entry.substrateId}:${step.id}`;
+    const insertKey = `${entry.substrateId}:${idx}`;
     const isNested = Boolean(moduleAccentColor);
     const badge = STEP_TYPE_BADGES[step.type] || STEP_TYPE_BADGES.substrate;
     const r: ToolRecipe = step.toolRecipe || {
@@ -2503,7 +3259,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
     };
 
     const patchToolRecipe = (patch: Partial<ToolRecipe>) => {
-      onUpdateStepAtIndex(idx, {
+      updateEntryStepAtIndex(entry, idx, {
         ...step,
         toolRecipe: { ...r, ...patch },
       });
@@ -2514,11 +3270,15 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
       step
     );
 
+    const isBulkSelected = effectiveSelectedStepKeys.has(rowKey);
+
     return (
       <tr
-        key={step.id}
+        key={rowKey}
         className={`border-b border-slate-800/80 transition-colors ${
-          isActive
+          isBulkSelected
+            ? 'bg-indigo-950/35 hover:bg-indigo-950/45'
+            : isActive
             ? 'bg-sky-950/35 hover:bg-sky-950/45'
             : isNested
             ? 'bg-slate-950/35 hover:bg-slate-900/60'
@@ -2526,25 +3286,34 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         } ${!step.enabled ? 'opacity-50' : ''}`}
       >
         <td
-          className="px-2 py-2 text-center align-top font-mono text-[11px] font-bold"
+          className="px-2 py-2 text-center align-top w-9"
           style={
             isNested
               ? { borderLeft: `3px solid ${moduleAccentColor}` }
               : undefined
           }
         >
+          <input
+            type="checkbox"
+            checked={isBulkSelected}
+            onChange={() => {}}
+            onClick={(e) => handleToggleStepSelection(rowKey, e.shiftKey)}
+            aria-label={`Select ${entry.name} Step ${idx + 1}: ${step.title}`}
+            title="Select step for bulk edit (Shift+Click for range)"
+            className="mt-1 rounded border-slate-600 bg-slate-950 text-indigo-500 focus:ring-0 cursor-pointer"
+          />
+        </td>
+
+        <td className="px-2 py-2 text-center align-top font-mono text-[11px] font-bold">
           <button
             type="button"
-            onClick={() => {
-              onSelectStepIndex(idx);
-              onClose();
-            }}
+            onClick={() => jumpToEntryStep(entry, idx)}
             className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded transition-colors ${
               isActive
                 ? 'bg-sky-600 text-white'
                 : 'text-sky-400 hover:bg-slate-800'
             }`}
-            title={`Jump to Step ${idx + 1}`}
+            title={`Jump to ${entry.name} Step ${idx + 1}`}
           >
             {isNested && <CornerDownRight className="w-2.5 h-2.5 opacity-70" />}
             <span>{idx + 1}</span>
@@ -2555,7 +3324,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
           <button
             type="button"
             onClick={() =>
-              onUpdateStepAtIndex(idx, { ...step, enabled: !step.enabled })
+              updateEntryStepAtIndex(entry, idx, { ...step, enabled: !step.enabled })
             }
             className={`p-1 rounded border transition-colors ${
               step.enabled
@@ -2576,14 +3345,14 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
             type="text"
             value={step.title}
             onChange={(e) =>
-              onUpdateStepAtIndex(idx, { ...step, title: e.target.value })
+              updateEntryStepAtIndex(entry, idx, { ...step, title: e.target.value })
             }
             className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700/80 focus:border-sky-500 text-[11.5px] font-medium text-slate-100 focus:outline-none"
           />
           <select
             value={step.type}
             onChange={(e) =>
-              handleChangeStepType(idx, step, e.target.value as ProcessStepType)
+              handleChangeStepType(entry, idx, step, e.target.value as ProcessStepType)
             }
             aria-label={`Process type for step ${idx + 1}`}
             title="Switch process type (Deposition, Lithography, Etch, etc.)"
@@ -2612,7 +3381,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                 return;
               }
               const nextRecipe = buildToolRecipeFromTool(tool, step.toolRecipe);
-              onUpdateStepAtIndex(idx, {
+              updateEntryStepAtIndex(entry, idx, {
                 ...step,
                 toolRecipe: nextRecipe,
               });
@@ -2731,7 +3500,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
             type="text"
             value={step.notes || ''}
             onChange={(e) =>
-              onUpdateStepAtIndex(idx, { ...step, notes: e.target.value })
+              updateEntryStepAtIndex(entry, idx, { ...step, notes: e.target.value })
             }
             placeholder="General step notes..."
             className="w-full px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 focus:border-sky-500 text-[10px] text-slate-400 focus:outline-none"
@@ -2743,10 +3512,10 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
             <button
               type="button"
               onClick={() =>
-                setInlineInsertAfterIdx((prev) => (prev === idx ? null : idx))
+                setInlineInsertKey((prev) => (prev === insertKey ? null : insertKey))
               }
               className={`p-1 rounded border transition-colors ${
-                inlineInsertAfterIdx === idx
+                inlineInsertKey === insertKey
                   ? 'bg-emerald-600 border-emerald-400 text-white'
                   : 'bg-slate-800 hover:bg-emerald-600/25 border-slate-700 hover:border-emerald-500/50 text-emerald-400'
               }`}
@@ -2756,10 +3525,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => {
-                onSelectStepIndex(idx);
-                onClose();
-              }}
+              onClick={() => jumpToEntryStep(entry, idx)}
               className="p-1 rounded bg-slate-800 hover:bg-sky-600/30 border border-slate-700 hover:border-sky-500/50 text-sky-400 transition-colors"
               title="Inspect step cross-section"
             >
@@ -2772,12 +3538,14 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
   };
 
   const renderModuleHeaderRow = (
+    entry: FlowEntry,
     item: Extract<TimelineItem, { kind: 'block' }>,
     modSeq: number,
     colSpan: number
   ) => {
     const isCollapsed = Boolean(item.block.collapsed);
-    const hasActiveStep = item.steps.some(({ idx }) => idx === activeStepIndex);
+    const hasActiveStep =
+      entry.isActive && item.steps.some(({ idx }) => idx === activeStepIndex);
     const firstIdx = item.steps[0]?.idx;
     const lastIdx = item.steps[item.steps.length - 1]?.idx;
     const stepRangeLabel =
@@ -2789,8 +3557,10 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
 
     return (
       <tr
-        key={`mod_hdr_${item.block.id}`}
-        onClick={() => onUpdateFlow(toggleBlockCollapsed(flow, item.block.id))}
+        key={`mod_hdr_${entry.substrateId}_${item.block.id}`}
+        onClick={() =>
+          updateEntryFlow(entry, toggleBlockCollapsed(entry.flow, item.block.id))
+        }
         className="bg-slate-900/95 hover:bg-slate-800/80 border-b border-slate-800 cursor-pointer transition-colors select-none"
         title={isCollapsed ? 'Click to expand module' : 'Click to collapse module'}
       >
@@ -2805,7 +3575,10 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onUpdateFlow(toggleBlockCollapsed(flow, item.block.id));
+                  updateEntryFlow(
+                    entry,
+                    toggleBlockCollapsed(entry.flow, item.block.id)
+                  );
                 }}
                 aria-expanded={!isCollapsed}
                 aria-label={`${isCollapsed ? 'Expand' : 'Collapse'} ${item.block.name}`}
@@ -2851,32 +3624,37 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
     );
   };
 
-  const allBlocksCollapsed =
-    blocks.length > 0 && blocks.every((b) => Boolean(b.collapsed));
+  const allVisibleBlocksCollapsed =
+    visibleBlocks.length > 0 &&
+    visibleBlocks.every(({ block }) => Boolean(block.collapsed));
 
   const handleToggleAllModulesCollapsed = () => {
-    if (blocks.length === 0) return;
-    const nextCollapsed = !allBlocksCollapsed;
-    onUpdateFlow({
-      ...flow,
-      blocks: blocks.map((b) => ({ ...b, collapsed: nextCollapsed })),
+    if (visibleBlocks.length === 0) return;
+    const nextCollapsed = !allVisibleBlocksCollapsed;
+    visibleFlowEntries.forEach((entry) => {
+      if (entry.blocks.length === 0) return;
+      updateEntryFlow(entry, {
+        ...entry.flow,
+        blocks: entry.blocks.map((b) => ({ ...b, collapsed: nextCollapsed })),
+      });
     });
   };
 
   const renderInlineInsertRow = (
+    entry: FlowEntry,
     placement: 'start' | number,
     colSpan: number
   ) => {
     const isStart = placement === 'start';
     const anchorStep =
-      typeof placement === 'number' ? flow.steps[placement] : undefined;
+      typeof placement === 'number' ? entry.flow.steps[placement] : undefined;
     const anchorBlock = anchorStep?.blockId
-      ? blocks.find((b) => b.id === anchorStep.blockId)
+      ? entry.blocks.find((b) => b.id === anchorStep.blockId)
       : undefined;
 
     return (
       <tr
-        key={`inline_insert_${placement}`}
+        key={`inline_insert_${entry.substrateId}_${placement}`}
         className="bg-emerald-950/25 border-b border-emerald-500/40"
       >
         <td colSpan={colSpan} className="px-3 py-2">
@@ -2884,6 +3662,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-300 mr-1">
                 <Plus className="w-3.5 h-3.5" />
+                {hasMultipleFlows ? `[W${entry.seqNum}] ` : ''}
                 {isStart
                   ? 'Insert new Step 1 (before all steps):'
                   : `Insert after Step ${(placement as number) + 1}${
@@ -2896,7 +3675,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   <button
                     key={t}
                     type="button"
-                    onClick={() => insertNewStep(t, placement)}
+                    onClick={() => insertNewStep(entry, t, placement)}
                     className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold hover:brightness-125 transition-all ${
                       badge?.cls || 'bg-slate-800 text-slate-200 border-slate-700'
                     }`}
@@ -2910,7 +3689,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
               {placement === 0 && (
                 <button
                   type="button"
-                  onClick={() => setInlineInsertAfterIdx('start')}
+                  onClick={() => setInlineInsertKey(`${entry.substrateId}:start`)}
                   className="text-[10.5px] text-sky-300 hover:text-sky-200 underline underline-offset-2"
                 >
                   Insert before Step 1 instead
@@ -2918,7 +3697,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
               )}
               <button
                 type="button"
-                onClick={() => setInlineInsertAfterIdx(null)}
+                onClick={() => setInlineInsertKey(null)}
                 className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[10.5px]"
               >
                 Cancel
@@ -2931,22 +3710,163 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
   };
 
   const renderStepWithInlineInsert = (
+    entry: FlowEntry,
     step: ProcessStep,
     idx: number,
     mode: 'process' | 'tools',
     colSpan: number,
     blockColor?: string
   ) => (
-    <React.Fragment key={step.id}>
+    <React.Fragment key={`${entry.substrateId}:${step.id}`}>
       {mode === 'process'
-        ? renderProcessRow(step, idx, blockColor)
-        : renderToolSopRow(step, idx, blockColor)}
-      {inlineInsertAfterIdx === idx && renderInlineInsertRow(idx, colSpan)}
+        ? renderProcessRow(entry, step, idx, blockColor)
+        : renderToolSopRow(entry, step, idx, blockColor)}
+      {inlineInsertKey === `${entry.substrateId}:${idx}` &&
+        renderInlineInsertRow(entry, idx, colSpan)}
     </React.Fragment>
   );
 
+  const renderFlowSectionRow = (
+    entry: FlowEntry,
+    matchedCount: number,
+    colSpan: number
+  ) => {
+    const isCollapsed = !hasStepFilters && Boolean(collapsedFlowIds[entry.substrateId]);
+    const isFocusedFlow = effectiveFlowFilter === entry.substrateId;
+    const totalCount = entry.flow.steps.length;
+    const flowSelectableKeys =
+      visibleStepsBySubId.get(entry.substrateId) ||
+      entry.flow.steps.map((s) => `${entry.substrateId}:${s.id}`);
+    const flowAllSelected =
+      flowSelectableKeys.length > 0 &&
+      flowSelectableKeys.every((k) => effectiveSelectedStepKeys.has(k));
+    const flowSomeSelected =
+      flowSelectableKeys.some((k) => effectiveSelectedStepKeys.has(k)) &&
+      !flowAllSelected;
+
+    return (
+      <tr
+        key={`flow_hdr_${entry.substrateId}`}
+        onClick={() => {
+          if (hasStepFilters) return;
+          setCollapsedFlowIds((prev) => ({
+            ...prev,
+            [entry.substrateId]: !prev[entry.substrateId],
+          }));
+        }}
+        className={`bg-slate-900 border-y border-slate-700/80 select-none ${
+          hasStepFilters ? '' : 'hover:bg-slate-800/90 cursor-pointer'
+        } transition-colors`}
+      >
+        <td
+          colSpan={colSpan}
+          className="px-3 py-2"
+          style={{ borderLeft: `4px solid ${entry.color}` }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              {flowSelectableKeys.length > 0 && (
+                <input
+                  type="checkbox"
+                  checked={flowAllSelected}
+                  ref={(el) => {
+                    if (el) el.indeterminate = flowSomeSelected;
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={() => handleToggleFlowStepsSelection(entry.substrateId)}
+                  aria-label={`Select all steps in ${entry.name}`}
+                  title={`Select / deselect all visible steps in ${entry.name}`}
+                  className="rounded border-slate-600 bg-slate-950 text-indigo-500 focus:ring-0 cursor-pointer shrink-0"
+                />
+              )}
+              {!hasStepFilters && (
+                <span className="p-0.5 rounded text-slate-400 shrink-0">
+                  {isCollapsed ? (
+                    <ChevronRight className="w-4 h-4" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4" />
+                  )}
+                </span>
+              )}
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0"
+                style={{ backgroundColor: entry.color }}
+              />
+              <span
+                className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold text-[#020617] shrink-0"
+                style={{ backgroundColor: entry.color }}
+              >
+                W{entry.seqNum}
+              </span>
+              <span className="text-xs font-bold text-slate-50 truncate">
+                {entry.name}
+              </span>
+              {entry.flow.title &&
+                entry.flow.title.trim().toLowerCase() !==
+                  entry.name.trim().toLowerCase() && (
+                  <span className="text-[11px] text-slate-400 truncate hidden md:inline">
+                    — {entry.flow.title}
+                  </span>
+                )}
+              <span
+                className={`px-1.5 py-0.5 rounded border text-[9.5px] font-mono font-semibold shrink-0 ${
+                  entry.isActive
+                    ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                    : 'bg-slate-800 border-slate-700 text-slate-400'
+                }`}
+              >
+                {entry.isActive ? `${entry.roleLabel} · ACTIVE` : entry.roleLabel}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0 text-[10.5px] font-mono">
+              <span className="text-slate-400">
+                {hasStepFilters
+                  ? `${matchedCount} / ${totalCount} matching`
+                  : `${totalCount} ${totalCount === 1 ? 'step' : 'steps'}`}{' '}
+                · {formatCleanDecimal(entry.flow.substrateWidth / 1000, 2)} µm
+              </span>
+              {!entry.isActive && onSelectSubstrate && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectSubstrate(entry.substrateId);
+                  }}
+                  className="px-2 py-0.5 rounded bg-slate-800 hover:bg-sky-600/25 border border-slate-700 hover:border-sky-500/50 text-sky-300 text-[10px] font-sans font-medium transition-colors"
+                  title={`Set ${entry.name} as the active canvas substrate`}
+                >
+                  Set Active
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFlowFilter(isFocusedFlow ? 'all' : entry.substrateId);
+                }}
+                className={`px-2 py-0.5 rounded border text-[10px] font-sans font-medium transition-colors ${
+                  isFocusedFlow
+                    ? 'bg-indigo-600/30 border-indigo-400/50 text-indigo-100 hover:bg-indigo-600/45'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
+                }`}
+                title={
+                  isFocusedFlow
+                    ? 'Show all substrate flows'
+                    : `Filter table to ${entry.name} only`
+                }
+              >
+                {isFocusedFlow ? 'Show All Flows' : 'Filter This Flow'}
+              </button>
+            </div>
+          </div>
+        </td>
+      </tr>
+    );
+  };
+
   const renderStepTableBody = (mode: 'process' | 'tools', colSpan: number) => {
-    if (flow.steps.length === 0) {
+    if (visibleStepsCount === 0 && !hasStepFilters && !hasMultipleFlows) {
       return (
         <tr>
           <td colSpan={colSpan} className="py-12 text-center text-sm text-slate-500">
@@ -2956,8 +3876,12 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
       );
     }
 
-    if (hasFilters) {
-      if (filteredSteps.length === 0) {
+    if (hasStepFilters) {
+      const totalMatched = visibleFlowEntries.reduce(
+        (sum, e) => sum + (filteredStepsBySubId.get(e.substrateId)?.length || 0),
+        0
+      );
+      if (totalMatched === 0) {
         return (
           <tr>
             <td colSpan={colSpan} className="py-10 text-center text-xs text-slate-400">
@@ -2966,58 +3890,117 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
           </tr>
         );
       }
+
       return (
         <>
-          {inlineInsertAfterIdx === 'start' &&
-            renderInlineInsertRow('start', colSpan)}
-          {filteredSteps.map(({ step, idx }) => {
-            const blk = step.blockId
-              ? blocks.find((b) => b.id === step.blockId)
-              : undefined;
-            return renderStepWithInlineInsert(step, idx, mode, colSpan, blk?.color);
+          {visibleFlowEntries.map((entry) => {
+            const matched = filteredStepsBySubId.get(entry.substrateId) || [];
+            if (matched.length === 0) return null;
+            return (
+              <React.Fragment key={`filtered_flow_${entry.substrateId}`}>
+                {hasMultipleFlows &&
+                  renderFlowSectionRow(entry, matched.length, colSpan)}
+                {inlineInsertKey === `${entry.substrateId}:start` &&
+                  renderInlineInsertRow(entry, 'start', colSpan)}
+                {matched.map(({ step, idx }) => {
+                  const blk = step.blockId
+                    ? entry.blocks.find((b) => b.id === step.blockId)
+                    : undefined;
+                  return renderStepWithInlineInsert(
+                    entry,
+                    step,
+                    idx,
+                    mode,
+                    colSpan,
+                    blk?.color
+                  );
+                })}
+              </React.Fragment>
+            );
           })}
         </>
       );
     }
 
-    let modSeq = 0;
     return (
       <>
-        {inlineInsertAfterIdx === 'start' &&
-          renderInlineInsertRow('start', colSpan)}
-        {timelineItems.map((item) => {
-          if (item.kind === 'block') {
-            modSeq += 1;
-            const isCollapsed = Boolean(item.block.collapsed);
-            return (
-              <React.Fragment key={item.block.id}>
-                {renderModuleHeaderRow(item, modSeq, colSpan)}
-                {!isCollapsed &&
-                  (item.steps.length === 0 ? (
+        {visibleFlowEntries.map((entry) => {
+          const isFlowCollapsed =
+            hasMultipleFlows && Boolean(collapsedFlowIds[entry.substrateId]);
+          let modSeq = 0;
+          return (
+            <React.Fragment key={`flow_sec_${entry.substrateId}`}>
+              {hasMultipleFlows &&
+                renderFlowSectionRow(entry, entry.flow.steps.length, colSpan)}
+              {!isFlowCollapsed && (
+                <>
+                  {inlineInsertKey === `${entry.substrateId}:start` &&
+                    renderInlineInsertRow(entry, 'start', colSpan)}
+                  {entry.flow.steps.length === 0 ? (
                     <tr className="bg-slate-950/30 border-b border-slate-800/80">
                       <td
                         colSpan={colSpan}
-                        className="px-6 py-2 text-[11px] italic text-slate-500"
-                        style={{ borderLeft: `3px solid ${item.block.color}` }}
+                        className="px-6 py-4 text-center text-xs italic text-slate-500"
+                        style={
+                          hasMultipleFlows
+                            ? { borderLeft: `3px solid ${entry.color}` }
+                            : undefined
+                        }
                       >
-                        Empty module — assign any step&apos;s Module dropdown to move it here.
+                        No fabrication steps in {entry.name} yet. Use the quick-add bar below to add a step.
                       </td>
                     </tr>
                   ) : (
-                    item.steps.map(({ step, idx }) =>
-                      renderStepWithInlineInsert(
-                        step,
-                        idx,
+                    entry.timelineItems.map((item) => {
+                      if (item.kind === 'block') {
+                        modSeq += 1;
+                        const isCollapsed = Boolean(item.block.collapsed);
+                        return (
+                          <React.Fragment
+                            key={`${entry.substrateId}_${item.block.id}`}
+                          >
+                            {renderModuleHeaderRow(entry, item, modSeq, colSpan)}
+                            {!isCollapsed &&
+                              (item.steps.length === 0 ? (
+                                <tr className="bg-slate-950/30 border-b border-slate-800/80">
+                                  <td
+                                    colSpan={colSpan}
+                                    className="px-6 py-2 text-[11px] italic text-slate-500"
+                                    style={{
+                                      borderLeft: `3px solid ${item.block.color}`,
+                                    }}
+                                  >
+                                    Empty module — assign any step&apos;s Module dropdown to move it here.
+                                  </td>
+                                </tr>
+                              ) : (
+                                item.steps.map(({ step, idx }) =>
+                                  renderStepWithInlineInsert(
+                                    entry,
+                                    step,
+                                    idx,
+                                    mode,
+                                    colSpan,
+                                    item.block.color
+                                  )
+                                )
+                              ))}
+                          </React.Fragment>
+                        );
+                      }
+                      return renderStepWithInlineInsert(
+                        entry,
+                        item.step,
+                        item.idx,
                         mode,
-                        colSpan,
-                        item.block.color
-                      )
-                    )
-                  ))}
-              </React.Fragment>
-            );
-          }
-          return renderStepWithInlineInsert(item.step, item.idx, mode, colSpan);
+                        colSpan
+                      );
+                    })
+                  )}
+                </>
+              )}
+            </React.Fragment>
+          );
         })}
       </>
     );
@@ -3043,10 +4026,33 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                 Process Properties Manager
               </h3>
               <p className="text-[11px] text-slate-400 truncate">
-                {subLayers.length} substrate {subLayers.length === 1 ? 'layer' : 'layers'} ·{' '}
-                {flow.steps.length} fabrication {flow.steps.length === 1 ? 'step' : 'steps'} ·{' '}
-                {blocks.length} {blocks.length === 1 ? 'module' : 'modules'} · Wafer{' '}
-                {formatCleanDecimal(flow.substrateWidth / 1000, 2)} µm
+                {hasMultipleFlows ? (
+                  effectiveFlowFilter === 'all' ? (
+                    <>
+                      {flowEntries.length} substrate flows · {totalStepsCount} total{' '}
+                      {totalStepsCount === 1 ? 'step' : 'steps'} · {totalBlocksCount}{' '}
+                      {totalBlocksCount === 1 ? 'module' : 'modules'}
+                    </>
+                  ) : (
+                    <>
+                      Filtered: W{visibleFlowEntries[0]?.seqNum} ({visibleFlowEntries[0]?.name}) ·{' '}
+                      {visibleSubLayersCount} substrate{' '}
+                      {visibleSubLayersCount === 1 ? 'layer' : 'layers'} ·{' '}
+                      {visibleStepsCount} fabrication{' '}
+                      {visibleStepsCount === 1 ? 'step' : 'steps'} ·{' '}
+                      {formatCleanDecimal((visibleFlowEntries[0]?.flow.substrateWidth || 10000) / 1000, 2)} µm
+                    </>
+                  )
+                ) : (
+                  <>
+                    {totalSubLayersCount} substrate{' '}
+                    {totalSubLayersCount === 1 ? 'layer' : 'layers'} ·{' '}
+                    {totalStepsCount} fabrication{' '}
+                    {totalStepsCount === 1 ? 'step' : 'steps'} ·{' '}
+                    {totalBlocksCount} {totalBlocksCount === 1 ? 'module' : 'modules'} · Wafer{' '}
+                    {formatCleanDecimal(flow.substrateWidth / 1000, 2)} µm
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -3128,158 +4134,457 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         </div>
 
         {/* View Tabs + Filter Toolbar */}
-        <div className="px-4 sm:px-5 py-2.5 border-b border-slate-800 bg-slate-900/90 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
-          <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
-            <button
-              type="button"
-              onClick={() => setActiveTab('process')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                activeTab === 'process'
-                  ? 'bg-cyan-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
-              }`}
-            >
-              <Sliders className="w-3.5 h-3.5" />
-              <span>Process Specs</span>
-              <span className="px-1.5 py-0.2 rounded bg-black/25 font-mono text-[10px]">
-                {flow.steps.length}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('tools')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                activeTab === 'tools'
-                  ? 'bg-sky-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
-              }`}
-            >
-              <Wrench className="w-3.5 h-3.5" />
-              <span>Tool &amp; SOP</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('substrate')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                activeTab === 'substrate'
-                  ? 'bg-emerald-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>Substrate &amp; Flow</span>
-              <span className="px-1.5 py-0.2 rounded bg-black/25 font-mono text-[10px]">
-                {subLayers.length}
-              </span>
-            </button>
-          </div>
+        <div className="px-4 sm:px-5 py-2.5 border-b border-slate-800 bg-slate-900/90 flex flex-col gap-2 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setActiveTab('process')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  activeTab === 'process'
+                    ? 'bg-cyan-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
+                }`}
+              >
+                <Sliders className="w-3.5 h-3.5" />
+                <span>Process Specs</span>
+                <span className="px-1.5 py-0.2 rounded bg-black/25 font-mono text-[10px]">
+                  {visibleStepsCount}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('tools')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  activeTab === 'tools'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
+                }`}
+              >
+                <Wrench className="w-3.5 h-3.5" />
+                <span>Tool &amp; SOP</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('substrate')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  activeTab === 'substrate'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Substrate &amp; Flow</span>
+                <span className="px-1.5 py-0.2 rounded bg-black/25 font-mono text-[10px]">
+                  {visibleSubLayersCount}
+                </span>
+              </button>
+            </div>
 
-          {activeTab !== 'substrate' && (
-            <div className="flex flex-wrap items-center gap-1.5 flex-1 justify-end min-w-[260px]">
-              <div className="relative flex-1 min-w-[170px] max-w-[260px]">
-                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search steps, materials, tools..."
-                  className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 focus:border-sky-500 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none"
-                />
-                {searchQuery && (
+            {activeTab !== 'substrate' && (
+              <div className="flex flex-wrap items-center gap-1.5 flex-1 justify-end min-w-[260px]">
+                <div className="relative flex-1 min-w-[170px] max-w-[260px]">
+                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search steps, materials, tools..."
+                    className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 focus:border-sky-500 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+
+                <select
+                  value={typeFilter}
+                  onChange={(e) => setTypeFilter(e.target.value)}
+                  className="px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 text-xs text-slate-200 focus:outline-none cursor-pointer"
+                  title="Filter by Operation Type"
+                >
+                  <option value="all">All Operations</option>
+                  <option value="deposition">Deposition</option>
+                  <option value="lithography">Lithography</option>
+                  <option value="etch">Etch</option>
+                  <option value="strip">Strip</option>
+                  <option value="liftoff">Lift-off</option>
+                  <option value="cmp">CMP / Grind</option>
+                  <option value="bonding">Bonding</option>
+                  <option value="dicing">Dicing</option>
+                  <option value="tape-frame">Tape &amp; Frame</option>
+                  <option value="anneal">Anneal</option>
+                </select>
+
+                {visibleBlocks.length > 0 && (
+                  <select
+                    value={moduleFilter}
+                    onChange={(e) => setModuleFilter(e.target.value)}
+                    className="px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 text-xs text-slate-200 focus:outline-none cursor-pointer max-w-[180px]"
+                    title="Filter by Module"
+                  >
+                    <option value="all">All Modules</option>
+                    <option value="__ungrouped__">Ungrouped</option>
+                    {hasMultipleFlows && effectiveFlowFilter === 'all'
+                      ? visibleFlowEntries.map((entry) =>
+                          entry.blocks.length > 0 ? (
+                            <optgroup
+                              key={entry.substrateId}
+                              label={`W${entry.seqNum}: ${entry.name}`}
+                            >
+                              {entry.blocks.map((b) => (
+                                <option
+                                  key={`${entry.substrateId}::${b.id}`}
+                                  value={`${entry.substrateId}::${b.id}`}
+                                >
+                                  {b.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ) : null
+                        )
+                      : visibleBlocks.map(({ entry, block }) => (
+                          <option
+                            key={`${entry.substrateId}::${block.id}`}
+                            value={`${entry.substrateId}::${block.id}`}
+                          >
+                            {block.name}
+                          </option>
+                        ))}
+                  </select>
+                )}
+
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+                  className="px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 text-xs text-slate-200 focus:outline-none cursor-pointer"
+                  title="Filter by Step Status"
+                >
+                  <option value="all">All Status</option>
+                  <option value="enabled">Enabled Only</option>
+                  <option value="disabled">Skipped Only</option>
+                  <option value="bound">Bound (fx) Only</option>
+                </select>
+
+                {visibleBlocks.length > 0 && !hasStepFilters && (
                   <button
                     type="button"
-                    onClick={() => setSearchQuery('')}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
+                    onClick={handleToggleAllModulesCollapsed}
+                    className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-200 transition-colors"
+                    title={
+                      allVisibleBlocksCollapsed
+                        ? 'Expand all process modules'
+                        : 'Collapse all process modules'
+                    }
                   >
-                    <X className="w-3 h-3" />
+                    {allVisibleBlocksCollapsed ? (
+                      <ChevronsUpDown className="w-3.5 h-3.5 text-sky-400" />
+                    ) : (
+                      <ChevronsDownUp className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                    <span className="hidden sm:inline">
+                      {allVisibleBlocksCollapsed ? 'Expand All' : 'Collapse All'}
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (effectiveSelectedStepKeys.size > 0) {
+                      clearStepSelection();
+                      setBulkEditOpen(false);
+                    } else {
+                      setBulkEditOpen((v) => !v);
+                    }
+                  }}
+                  className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+                    bulkEditOpen || effectiveSelectedStepKeys.size > 0
+                      ? 'bg-indigo-600/25 border-indigo-400/60 text-indigo-100'
+                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                  }`}
+                  title="Select multiple steps to bulk enable, skip, move, duplicate, or delete"
+                >
+                  <CheckSquare className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>Bulk Edit</span>
+                  {effectiveSelectedStepKeys.size > 0 && (
+                    <span className="px-1.5 rounded bg-indigo-500 text-white font-mono text-[10px]">
+                      {effectiveSelectedStepKeys.size}
+                    </span>
+                  )}
+                </button>
+
+                {hasFilters && (
+                  <button
+                    type="button"
+                    onClick={clearFilters}
+                    className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300"
+                    title="Reset all filters"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Reset</span>
                   </button>
                 )}
               </div>
+            )}
+          </div>
 
-              <select
-                value={typeFilter}
-                onChange={(e) => setTypeFilter(e.target.value)}
-                className="px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 text-xs text-slate-200 focus:outline-none cursor-pointer"
-                title="Filter by Operation Type"
+          {/* Quick Flow Filter Strip (shown whenever project has multiple substrate flows) */}
+          {hasMultipleFlows && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-800/70">
+              <div
+                className="flex flex-wrap items-center gap-1.5"
+                role="group"
+                aria-label="Filter by substrate flow"
               >
-                <option value="all">All Operations</option>
-                <option value="deposition">Deposition</option>
-                <option value="lithography">Lithography</option>
-                <option value="etch">Etch</option>
-                <option value="strip">Strip</option>
-                <option value="liftoff">Lift-off</option>
-                <option value="cmp">CMP / Grind</option>
-                <option value="bonding">Bonding</option>
-                <option value="dicing">Dicing</option>
-                <option value="tape-frame">Tape &amp; Frame</option>
-                <option value="anneal">Anneal</option>
-              </select>
-
-              {blocks.length > 0 && (
-                <select
-                  value={moduleFilter}
-                  onChange={(e) => setModuleFilter(e.target.value)}
-                  className="px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 text-xs text-slate-200 focus:outline-none cursor-pointer max-w-[165px]"
-                  title="Filter by Module"
+                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 mr-0.5">
+                  Flow Filter:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setFlowFilter('all')}
+                  aria-pressed={effectiveFlowFilter === 'all'}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${
+                    effectiveFlowFilter === 'all'
+                      ? 'bg-indigo-600/30 border-indigo-400/60 text-indigo-100'
+                      : 'bg-slate-950 border-slate-700/80 text-slate-300 hover:text-slate-100 hover:border-slate-600'
+                  }`}
                 >
-                  <option value="all">All Modules</option>
-                  <option value="__ungrouped__">Ungrouped</option>
-                  {blocks.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name}
+                  <span>All Flows</span>
+                  <span className="px-1 rounded bg-black/25 font-mono text-[10px]">
+                    {flowEntries.length}
+                  </span>
+                </button>
+                {flowEntries.map((entry) => {
+                  const selected = effectiveFlowFilter === entry.substrateId;
+                  const countBadge =
+                    activeTab === 'substrate'
+                      ? entry.subLayers.length
+                      : entry.flow.steps.length;
+                  return (
+                    <button
+                      key={entry.substrateId}
+                      type="button"
+                      onClick={() =>
+                        setFlowFilter(selected ? 'all' : entry.substrateId)
+                      }
+                      aria-pressed={selected}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                        selected
+                          ? 'bg-sky-600/25 border-sky-400/60 text-sky-100'
+                          : 'bg-slate-950 border-slate-700/80 text-slate-300 hover:text-slate-100 hover:border-slate-600'
+                      }`}
+                      title={
+                        selected
+                          ? `Showing ${entry.name} only (click to show all flows)`
+                          : `Filter to ${entry.name} only`
+                      }
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: entry.color }}
+                      />
+                      <span className="font-mono text-[10px] text-slate-400">
+                        W{entry.seqNum}
+                      </span>
+                      <span className="truncate max-w-[150px]">{entry.name}</span>
+                      {entry.isActive && (
+                        <span className="px-1 py-0.2 rounded bg-sky-500/20 text-sky-300 text-[9px] font-mono font-semibold">
+                          Active
+                        </span>
+                      )}
+                      <span className="px-1 rounded bg-black/25 font-mono text-[10px] text-slate-400">
+                        {countBadge}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {flowEntries.length > 4 && (
+                <select
+                  value={effectiveFlowFilter}
+                  onChange={(e) => setFlowFilter(e.target.value)}
+                  aria-label="Filter by substrate flow dropdown"
+                  className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700/80 text-[11px] text-slate-200 focus:outline-none cursor-pointer"
+                >
+                  <option value="all">All Flows ({flowEntries.length})</option>
+                  {flowEntries.map((entry) => (
+                    <option key={entry.substrateId} value={entry.substrateId}>
+                      W{entry.seqNum}: {entry.name} ({entry.flow.steps.length})
                     </option>
                   ))}
                 </select>
               )}
-
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-                className="px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 text-xs text-slate-200 focus:outline-none cursor-pointer"
-                title="Filter by Step Status"
-              >
-                <option value="all">All Status</option>
-                <option value="enabled">Enabled Only</option>
-                <option value="disabled">Skipped Only</option>
-                <option value="bound">Bound (fx) Only</option>
-              </select>
-
-              {blocks.length > 0 && !hasFilters && (
-                <button
-                  type="button"
-                  onClick={handleToggleAllModulesCollapsed}
-                  className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-200 transition-colors"
-                  title={
-                    allBlocksCollapsed
-                      ? 'Expand all process modules'
-                      : 'Collapse all process modules'
-                  }
-                >
-                  {allBlocksCollapsed ? (
-                    <ChevronsUpDown className="w-3.5 h-3.5 text-sky-400" />
-                  ) : (
-                    <ChevronsDownUp className="w-3.5 h-3.5 text-slate-400" />
-                  )}
-                  <span className="hidden sm:inline">
-                    {allBlocksCollapsed ? 'Expand All' : 'Collapse All'}
-                  </span>
-                </button>
-              )}
-
-              {hasFilters && (
-                <button
-                  type="button"
-                  onClick={clearFilters}
-                  className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300"
-                  title="Reset all filters"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>Reset</span>
-                </button>
-              )}
             </div>
           )}
         </div>
+
+        {/* Bulk Edit Action Bar (Step Tables) */}
+        {activeTab !== 'substrate' &&
+          (bulkEditOpen || effectiveSelectedStepKeys.size > 0) && (
+            <div className="px-4 sm:px-5 py-2 border-b border-indigo-500/35 bg-indigo-950/35 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-indigo-600/25 border border-indigo-400/50 text-indigo-100 font-semibold">
+                  <CheckSquare className="w-3.5 h-3.5 text-indigo-300" />
+                  <span>
+                    {effectiveSelectedStepKeys.size > 0
+                      ? `${effectiveSelectedStepKeys.size} step${
+                          effectiveSelectedStepKeys.size === 1 ? '' : 's'
+                        } selected${
+                          selectedSubstrateCount > 1
+                            ? ` (${selectedSubstrateCount} flows)`
+                            : ''
+                        }`
+                      : 'Bulk Edit Mode'}
+                  </span>
+                </span>
+                {effectiveSelectedStepKeys.size === 0 && (
+                  <span className="text-[11px] text-slate-300">
+                    Check steps below (Shift+Click for range) or select all visible.
+                  </span>
+                )}
+                {visibleStepItems.length > 0 && !allVisibleStepsSelected && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulkDeleteConfirm(false);
+                      setSelectedStepKeys((prev) => {
+                        const next = new Set(
+                          Array.from(prev).filter((k) => allValidStepKeys.has(k))
+                        );
+                        visibleStepItems.forEach((item) => next.add(item.rowKey));
+                        return next;
+                      });
+                    }}
+                    className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-sky-300 font-medium transition-colors"
+                  >
+                    Select All Visible ({visibleStepItems.length})
+                  </button>
+                )}
+                {effectiveSelectedStepKeys.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearStepSelection}
+                    className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300 transition-colors"
+                  >
+                    Clear Selection
+                  </button>
+                )}
+              </div>
+
+              {effectiveSelectedStepKeys.size > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleBulkToggleStepsEnabled(true)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 text-[11px] font-medium transition-colors"
+                    title="Enable all selected steps"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Enable</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleBulkToggleStepsEnabled(false)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px] font-medium transition-colors"
+                    title="Skip (disable) all selected steps"
+                  >
+                    <EyeOff className="w-3.5 h-3.5" />
+                    <span>Skip</span>
+                  </button>
+
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      if (!e.target.value) return;
+                      handleBulkSetStepsSide(e.target.value as ProcessSide);
+                    }}
+                    className="px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-[11px] text-slate-200 focus:outline-none cursor-pointer"
+                    title="Set wafer side for all selected steps"
+                  >
+                    <option value="">Set Side...</option>
+                    <option value="front">Side: Front</option>
+                    <option value="back">Side: Back</option>
+                    <option value="both">Side: Both (where supported)</option>
+                  </select>
+
+                  {singleSelectedSubEntry &&
+                    singleSelectedSubEntry.blocks.length > 0 && (
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          if (e.target.value === '') return;
+                          handleBulkAssignStepsModule(
+                            e.target.value === '__ungrouped__'
+                              ? ''
+                              : e.target.value
+                          );
+                        }}
+                        className="px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-[11px] text-slate-200 focus:outline-none cursor-pointer max-w-[175px]"
+                        title="Assign all selected steps to a fabrication module"
+                      >
+                        <option value="">Move to Module...</option>
+                        <option value="__ungrouped__">— Ungrouped —</option>
+                        {singleSelectedSubEntry.blocks.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                  <button
+                    type="button"
+                    onClick={handleBulkDuplicateSteps}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-[11px] font-medium transition-colors"
+                    title="Duplicate all selected steps"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Duplicate</span>
+                  </button>
+
+                  {bulkDeleteConfirm ? (
+                    <div className="inline-flex items-center gap-1 pl-1">
+                      <button
+                        type="button"
+                        onClick={handleBulkDeleteSteps}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold shadow-sm transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>
+                          Confirm Delete ({effectiveSelectedStepKeys.size})
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBulkDeleteConfirm(false)}
+                        className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px]"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setBulkDeleteConfirm(true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/45 text-rose-200 text-[11px] font-semibold transition-colors"
+                      title="Delete all selected steps"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete ({effectiveSelectedStepKeys.size})</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
         {/* Main Scrollable Table / Editor Content */}
         <div className="flex-1 overflow-auto bg-slate-950/50">
@@ -3287,6 +4592,19 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
             <table className="w-full text-left border-collapse">
               <thead className="sticky top-0 z-10 bg-slate-900 border-b border-slate-800 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                 <tr>
+                  <th className="px-2 py-2.5 text-center w-9">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleStepsSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = someVisibleStepsSelected;
+                      }}
+                      onChange={handleToggleAllVisibleSteps}
+                      aria-label="Select all visible steps"
+                      title="Select / deselect all visible steps"
+                      className="rounded border-slate-600 bg-slate-950 text-indigo-500 focus:ring-0 cursor-pointer"
+                    />
+                  </th>
                   <th className="px-2 py-2.5 text-center w-12">#</th>
                   <th className="px-1.5 py-2.5 text-center w-10">On</th>
                   <th className="px-2 py-2.5">Step Title &amp; Variant</th>
@@ -3301,7 +4619,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   <th className="px-2 py-2.5 text-right w-24">Actions</th>
                 </tr>
               </thead>
-              <tbody>{renderStepTableBody('process', 10)}</tbody>
+              <tbody>{renderStepTableBody('process', 11)}</tbody>
             </table>
           )}
 
@@ -3309,6 +4627,19 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
             <table className="w-full text-left border-collapse">
               <thead className="sticky top-0 z-10 bg-slate-900 border-b border-slate-800 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                 <tr>
+                  <th className="px-2 py-2.5 text-center w-9">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleStepsSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = someVisibleStepsSelected;
+                      }}
+                      onChange={handleToggleAllVisibleSteps}
+                      aria-label="Select all visible steps"
+                      title="Select / deselect all visible steps"
+                      className="rounded border-slate-600 bg-slate-950 text-indigo-500 focus:ring-0 cursor-pointer"
+                    />
+                  </th>
                   <th className="px-2 py-2.5 text-center w-12">#</th>
                   <th className="px-1.5 py-2.5 text-center w-10">On</th>
                   <th className="px-2 py-2.5">Step Title</th>
@@ -3323,327 +4654,456 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   <th className="px-2 py-2.5 text-right w-14">View</th>
                 </tr>
               </thead>
-              <tbody>{renderStepTableBody('tools', 12)}</tbody>
+              <tbody>{renderStepTableBody('tools', 13)}</tbody>
             </table>
           )}
 
           {activeTab === 'substrate' && (
-            <div className="p-4 sm:p-5 space-y-5">
-              {/* Flow Metadata Card */}
-              <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                  Flow &amp; Wafer Slice Properties
-                </h4>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  <label className="space-y-1">
-                    <span className="block text-[11px] font-medium text-slate-400">
-                      Process Flow Title
-                    </span>
-                    <input
-                      type="text"
-                      value={flow.title}
-                      onChange={(e) =>
-                        onUpdateFlow({ ...flow, title: e.target.value })
-                      }
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 focus:border-sky-500 text-xs text-slate-100 focus:outline-none"
-                    />
-                  </label>
-                  <label className="space-y-1 md:col-span-2">
-                    <span className="block text-[11px] font-medium text-slate-400">
-                      Process Description
-                    </span>
-                    <input
-                      type="text"
-                      value={flow.description || ''}
-                      onChange={(e) =>
-                        onUpdateFlow({ ...flow, description: e.target.value })
-                      }
-                      placeholder="Brief summary of device architecture or process goal..."
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 focus:border-sky-500 text-xs text-slate-200 focus:outline-none"
-                    />
-                  </label>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
-                  <div className="space-y-1">
-                    <span className="block text-[11px] font-medium text-slate-400">
-                      Wafer Cross-Section Width (µm)
-                    </span>
-                    <div className="flex items-center gap-1">
-                      {flow.paramBindings?.substrateWidth ? (
-                        <button
-                          type="button"
-                          onClick={() => setWaferBindOpen((v) => !v)}
-                          className="flex-1 px-2.5 py-1.5 rounded-lg bg-violet-950/40 border border-violet-500/50 text-xs font-mono text-violet-200 text-left truncate"
-                        >
-                          {formatCleanDecimal(flow.substrateWidth / 1000, 3)} µm (={flow.paramBindings.substrateWidth})
-                        </button>
-                      ) : (
-                        <BufferedNumberCell
-                          value={flow.substrateWidth / 1000}
-                          onChange={(um) => {
-                            const clamped = Math.max(1, Math.min(1000, um));
-                            onUpdateFlow(
-                              resolveFlowParameters({
-                                ...flow,
-                                substrateWidth: Math.round(clamped * 1000),
-                              })
-                            );
-                          }}
-                          min={1}
-                          max={1000}
-                          step={0.5}
-                          decimals={3}
-                          suffix="µm"
-                          className="flex-1"
-                        />
-                      )}
-                      <ParamBindingBadge
-                        expression={flow.paramBindings?.substrateWidth}
-                        isOpen={waferBindOpen}
-                        onToggle={() => setWaferBindOpen((v) => !v)}
-                        compact
-                      />
-                    </div>
-                    {waferBindOpen && (
-                      <ParamBindingPanel
-                        expression={flow.paramBindings?.substrateWidth}
-                        variables={variables}
-                        waferWidth={flow.substrateWidth}
-                        currentValue={flow.substrateWidth}
-                        unit="um"
-                        suggestedVarName="wafer_w"
-                        targetLabel="Wafer Slice Width"
-                        onChangeExpression={(expr) => {
-                          const nextBindings = { ...(flow.paramBindings || {}) };
-                          if (expr && expr.trim()) {
-                            nextBindings.substrateWidth = expr.trim();
-                          } else {
-                            delete nextBindings.substrateWidth;
-                          }
-                          onUpdateFlow(
-                            resolveFlowParameters({
-                              ...flow,
-                              paramBindings:
-                                Object.keys(nextBindings).length > 0
-                                  ? nextBindings
-                                  : undefined,
-                            })
-                          );
-                        }}
-                        onCreateVariable={onCreateVariable}
-                        onOpenVariablesModal={onOpenVariablesModal}
-                        onClose={() => setWaferBindOpen(false)}
-                      />
-                    )}
-                  </div>
-
-                  <label className="space-y-1">
-                    <span className="block text-[11px] font-medium text-slate-400">
-                      Load Starting Substrate Preset
-                    </span>
-                    <select
-                      value=""
-                      onChange={(e) => {
-                        const preset = SUBSTRATE_PRESETS.find(
-                          (p) => p.name === e.target.value
-                        );
-                        if (!preset) return;
-                        const newLayers: SubstrateLayer[] = preset.layers.map(
-                          (l, i) => ({
-                            ...l,
-                            id: `sub_layer_${Date.now()}_${i}`,
-                          })
-                        );
-                        handleUpdateLayers(newLayers);
-                      }}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 text-xs text-slate-200 focus:outline-none cursor-pointer"
-                    >
-                      <option value="">Choose a substrate preset...</option>
-                      {SUBSTRATE_PRESETS.map((p) => (
-                        <option key={p.name} value={p.name} className="bg-slate-900">
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <div className="flex items-end">
-                    <div className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between text-xs">
-                      <span className="text-slate-400">Total Substrate Thickness</span>
-                      <span className="font-mono font-bold text-emerald-300">
-                        {formatThickness(totalSubThickness, thicknessUnit)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Substrate Stack Table */}
-              <div className="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden">
-                <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
-                  <div>
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-                      Starting Substrate Stack (Bottom → Top Surface)
-                    </h4>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const newLayer: SubstrateLayer = {
-                        id: `sub_layer_${Date.now()}`,
-                        name: `Substrate Film #${subLayers.length + 1}`,
-                        materialId: 'mat_sio2_thermal',
-                        thickness: 300,
-                      };
-                      handleUpdateLayers([...subLayers, newLayer]);
-                    }}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+            <div className="p-4 sm:p-5 space-y-6">
+              {visibleFlowEntries.map((entry) => {
+                const entryFlow = entry.flow;
+                const waferBindOpen = Boolean(waferBindOpenBySubId[entry.substrateId]);
+                return (
+                  <div
+                    key={`sub_tab_${entry.substrateId}`}
+                    className={`space-y-4 ${
+                      hasMultipleFlows
+                        ? 'p-4 rounded-2xl border border-slate-800 bg-slate-900/40'
+                        : ''
+                    }`}
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add Layer</span>
-                  </button>
-                </div>
+                    {hasMultipleFlows && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: entry.color }}
+                          />
+                          <span
+                            className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold text-[#020617] shrink-0"
+                            style={{ backgroundColor: entry.color }}
+                          >
+                            W{entry.seqNum}
+                          </span>
+                          <span className="text-sm font-bold text-slate-50 truncate">
+                            {entry.name}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[9.5px] font-mono font-semibold shrink-0 ${
+                              entry.isActive
+                                ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                                : 'bg-slate-800 border-slate-700 text-slate-400'
+                            }`}
+                          >
+                            {entry.isActive
+                              ? `${entry.roleLabel} · ACTIVE`
+                              : entry.roleLabel}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {!entry.isActive && onSelectSubstrate && (
+                            <button
+                              type="button"
+                              onClick={() => onSelectSubstrate(entry.substrateId)}
+                              className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-sky-600/25 border border-slate-700 hover:border-sky-500/50 text-sky-300 text-[11px] font-medium transition-colors"
+                            >
+                              Set Active
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFlowFilter(
+                                effectiveFlowFilter === entry.substrateId
+                                  ? 'all'
+                                  : entry.substrateId
+                              )
+                            }
+                            className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px] font-medium transition-colors"
+                          >
+                            {effectiveFlowFilter === entry.substrateId
+                              ? 'Show All Flows'
+                              : 'Filter This Flow'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead className="bg-slate-950/70 border-b border-slate-800 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      <tr>
-                        <th className="px-3 py-2 text-center w-14">Stack</th>
-                        <th className="px-3 py-2">Layer Name</th>
-                        <th className="px-3 py-2">Material</th>
-                        <th className="px-3 py-2 w-56">
-                          Thickness ({thicknessUnit === 'um' ? 'µm' : 'nm'})
-                        </th>
-                        <th className="px-3 py-2 text-right w-32">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {subLayers.map((layer, lIdx) => (
-                        <tr
-                          key={layer.id}
-                          className="border-b border-slate-800/80 hover:bg-slate-900/60"
-                        >
-                          <td className="px-3 py-2 text-center font-mono text-[11px] text-slate-400">
-                            L{lIdx + 1}
-                            {lIdx === subLayers.length - 1 && (
-                              <span className="block text-[9px] text-emerald-400">
-                                Top
-                              </span>
-                            )}
-                            {lIdx === 0 && subLayers.length > 1 && (
-                              <span className="block text-[9px] text-slate-500">
-                                Base
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2 min-w-[200px]">
-                            <input
-                              type="text"
-                              value={layer.name || ''}
-                              onChange={(e) =>
-                                handleUpdateSubstrateLayer(lIdx, {
-                                  name: e.target.value,
-                                })
-                              }
-                              className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700/80 focus:border-emerald-500 text-xs text-slate-100 focus:outline-none"
-                            />
-                          </td>
-                          <td className="px-3 py-2 min-w-[220px]">
-                            {renderMaterialSelect(layer.materialId, (matId) =>
-                              handleUpdateSubstrateLayer(lIdx, {
-                                materialId: matId,
+                    {/* Flow Metadata Card */}
+                    <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                        Flow &amp; Wafer Slice Properties
+                      </h4>
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        <label className="space-y-1">
+                          <span className="block text-[11px] font-medium text-slate-400">
+                            Process Flow Title
+                          </span>
+                          <input
+                            type="text"
+                            value={entryFlow.title}
+                            onChange={(e) =>
+                              updateEntryFlow(entry, {
+                                ...entryFlow,
+                                title: e.target.value,
                               })
-                            )}
-                          </td>
-                          <td className="px-3 py-2">
-                            <ParametricThicknessInput
-                              valueNm={layer.thickness}
-                              onChangeNm={(nm) =>
-                                handleUpdateSubstrateLayer(lIdx, {
-                                  thickness: Math.max(1, nm),
-                                })
-                              }
-                              unit={thicknessUnit}
-                              minNm={1}
-                              stepNm={50}
-                              expression={layer.paramBindings?.thickness}
-                              variables={variables}
-                              waferWidth={flow.substrateWidth}
-                              suggestedVarName={`sub_l${lIdx + 1}_t`}
-                              targetLabel={`${layer.name || `Layer ${lIdx + 1}`} Thickness`}
-                              onChangeExpression={(expr) => {
-                                const nextBindings = {
-                                  ...(layer.paramBindings || {}),
-                                };
-                                if (expr && expr.trim()) {
-                                  nextBindings.thickness = expr.trim();
-                                } else {
-                                  delete nextBindings.thickness;
-                                }
-                                handleUpdateSubstrateLayer(lIdx, {
-                                  paramBindings:
-                                    Object.keys(nextBindings).length > 0
-                                      ? nextBindings
-                                      : undefined,
-                                });
-                              }}
-                              onCreateVariable={onCreateVariable}
-                              onOpenVariablesModal={onOpenVariablesModal}
-                            />
-                          </td>
-                          <td className="px-3 py-2 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1">
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 focus:border-sky-500 text-xs text-slate-100 focus:outline-none"
+                          />
+                        </label>
+                        <label className="space-y-1 md:col-span-2">
+                          <span className="block text-[11px] font-medium text-slate-400">
+                            Process Description
+                          </span>
+                          <input
+                            type="text"
+                            value={entryFlow.description || ''}
+                            onChange={(e) =>
+                              updateEntryFlow(entry, {
+                                ...entryFlow,
+                                description: e.target.value,
+                              })
+                            }
+                            placeholder="Brief summary of device architecture or process goal..."
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 focus:border-sky-500 text-xs text-slate-200 focus:outline-none"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
+                        <div className="space-y-1">
+                          <span className="block text-[11px] font-medium text-slate-400">
+                            Wafer Cross-Section Width (µm)
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {entryFlow.paramBindings?.substrateWidth ? (
                               <button
                                 type="button"
-                                disabled={lIdx === subLayers.length - 1}
-                                onClick={() => handleMoveSubstrateLayer(lIdx, 'up')}
-                                className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-35 border border-slate-700 text-slate-300"
-                                title="Move layer up (toward top surface)"
-                              >
-                                <ArrowUp className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={lIdx === 0}
                                 onClick={() =>
-                                  handleMoveSubstrateLayer(lIdx, 'down')
+                                  setWaferBindOpenBySubId((prev) => ({
+                                    ...prev,
+                                    [entry.substrateId]: !prev[entry.substrateId],
+                                  }))
                                 }
-                                className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-35 border border-slate-700 text-slate-300"
-                                title="Move layer down (toward base)"
+                                className="flex-1 px-2.5 py-1.5 rounded-lg bg-violet-950/40 border border-violet-500/50 text-xs font-mono text-violet-200 text-left truncate"
                               >
-                                <ArrowDown className="w-3.5 h-3.5" />
+                                {formatCleanDecimal(entryFlow.substrateWidth / 1000, 3)} µm (=
+                                {entryFlow.paramBindings.substrateWidth})
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDuplicateSubstrateLayer(lIdx)}
-                                className="p-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
-                                title="Duplicate layer"
-                              >
-                                <Copy className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={subLayers.length <= 1}
-                                onClick={() => {
-                                  if (subLayers.length <= 1) return;
-                                  handleUpdateLayers(
-                                    subLayers.filter((_, i) => i !== lIdx)
+                            ) : (
+                              <BufferedNumberCell
+                                value={entryFlow.substrateWidth / 1000}
+                                onChange={(um) => {
+                                  const clamped = Math.max(1, Math.min(1000, um));
+                                  updateEntryFlow(
+                                    entry,
+                                    resolveFlowParameters({
+                                      ...entryFlow,
+                                      substrateWidth: Math.round(clamped * 1000),
+                                    })
                                   );
                                 }}
-                                className="p-1 rounded bg-slate-800 hover:bg-rose-500/20 disabled:opacity-35 border border-slate-700 text-slate-400 hover:text-rose-300"
-                                title="Delete layer"
+                                min={1}
+                                max={1000}
+                                step={0.5}
+                                decimals={3}
+                                suffix="µm"
+                                className="flex-1"
+                              />
+                            )}
+                            <ParamBindingBadge
+                              expression={entryFlow.paramBindings?.substrateWidth}
+                              isOpen={waferBindOpen}
+                              onToggle={() =>
+                                setWaferBindOpenBySubId((prev) => ({
+                                  ...prev,
+                                  [entry.substrateId]: !prev[entry.substrateId],
+                                }))
+                              }
+                              compact
+                            />
+                          </div>
+                          {waferBindOpen && (
+                            <ParamBindingPanel
+                              expression={entryFlow.paramBindings?.substrateWidth}
+                              variables={entry.variables}
+                              waferWidth={entryFlow.substrateWidth}
+                              currentValue={entryFlow.substrateWidth}
+                              unit="um"
+                              suggestedVarName="wafer_w"
+                              targetLabel="Wafer Slice Width"
+                              onChangeExpression={(expr) => {
+                                const nextBindings = {
+                                  ...(entryFlow.paramBindings || {}),
+                                };
+                                if (expr && expr.trim()) {
+                                  nextBindings.substrateWidth = expr.trim();
+                                } else {
+                                  delete nextBindings.substrateWidth;
+                                }
+                                updateEntryFlow(
+                                  entry,
+                                  resolveFlowParameters({
+                                    ...entryFlow,
+                                    paramBindings:
+                                      Object.keys(nextBindings).length > 0
+                                        ? nextBindings
+                                        : undefined,
+                                  })
+                                );
+                              }}
+                              onCreateVariable={
+                                entry.isActive ? onCreateVariable : undefined
+                              }
+                              onOpenVariablesModal={() => {
+                                if (!entry.isActive && onSelectSubstrate) {
+                                  onSelectSubstrate(entry.substrateId);
+                                }
+                                onOpenVariablesModal();
+                              }}
+                              onClose={() =>
+                                setWaferBindOpenBySubId((prev) => ({
+                                  ...prev,
+                                  [entry.substrateId]: false,
+                                }))
+                              }
+                            />
+                          )}
+                        </div>
+
+                        <label className="space-y-1">
+                          <span className="block text-[11px] font-medium text-slate-400">
+                            Load Starting Substrate Preset
+                          </span>
+                          <select
+                            value=""
+                            onChange={(e) => {
+                              const preset = SUBSTRATE_PRESETS.find(
+                                (p) => p.name === e.target.value
+                              );
+                              if (!preset) return;
+                              const newLayers: SubstrateLayer[] = preset.layers.map(
+                                (l, i) => ({
+                                  ...l,
+                                  id: `sub_layer_${Date.now()}_${i}`,
+                                })
+                              );
+                              handleUpdateLayersForEntry(entry, newLayers);
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 text-xs text-slate-200 focus:outline-none cursor-pointer"
+                          >
+                            <option value="">Choose a substrate preset...</option>
+                            {SUBSTRATE_PRESETS.map((p) => (
+                              <option key={p.name} value={p.name} className="bg-slate-900">
+                                {p.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <div className="flex items-end">
+                          <div className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between text-xs">
+                            <span className="text-slate-400">Total Substrate Thickness</span>
+                            <span className="font-mono font-bold text-emerald-300">
+                              {formatThickness(entry.totalSubThickness, thicknessUnit)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Substrate Stack Table */}
+                    <div className="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden">
+                      <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
+                        <div>
+                          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-200">
+                            Starting Substrate Stack (Bottom → Top Surface)
+                          </h4>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const newLayer: SubstrateLayer = {
+                              id: `sub_layer_${Date.now()}`,
+                              name: `Substrate Film #${entry.subLayers.length + 1}`,
+                              materialId: 'mat_sio2_thermal',
+                              thickness: 300,
+                            };
+                            handleUpdateLayersForEntry(entry, [
+                              ...entry.subLayers,
+                              newLayer,
+                            ]);
+                          }}
+                          className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Add Layer</span>
+                        </button>
+                      </div>
+
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead className="bg-slate-950/70 border-b border-slate-800 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                            <tr>
+                              <th className="px-3 py-2 text-center w-14">Stack</th>
+                              <th className="px-3 py-2">Layer Name</th>
+                              <th className="px-3 py-2">Material</th>
+                              <th className="px-3 py-2 w-56">
+                                Thickness ({thicknessUnit === 'um' ? 'µm' : 'nm'})
+                              </th>
+                              <th className="px-3 py-2 text-right w-32">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {entry.subLayers.map((layer, lIdx) => (
+                              <tr
+                                key={layer.id}
+                                className="border-b border-slate-800/80 hover:bg-slate-900/60"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+                                <td className="px-3 py-2 text-center font-mono text-[11px] text-slate-400">
+                                  L{lIdx + 1}
+                                  {lIdx === entry.subLayers.length - 1 && (
+                                    <span className="block text-[9px] text-emerald-400">
+                                      Top
+                                    </span>
+                                  )}
+                                  {lIdx === 0 && entry.subLayers.length > 1 && (
+                                    <span className="block text-[9px] text-slate-500">
+                                      Base
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 min-w-[200px]">
+                                  <input
+                                    type="text"
+                                    value={layer.name || ''}
+                                    onChange={(e) =>
+                                      handleUpdateSubstrateLayerForEntry(entry, lIdx, {
+                                        name: e.target.value,
+                                      })
+                                    }
+                                    className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700/80 focus:border-emerald-500 text-xs text-slate-100 focus:outline-none"
+                                  />
+                                </td>
+                                <td className="px-3 py-2 min-w-[220px]">
+                                  {renderMaterialSelect(
+                                    entryFlow.materials,
+                                    layer.materialId,
+                                    (matId) =>
+                                      handleUpdateSubstrateLayerForEntry(entry, lIdx, {
+                                        materialId: matId,
+                                      })
+                                  )}
+                                </td>
+                                <td className="px-3 py-2">
+                                  <ParametricThicknessInput
+                                    valueNm={layer.thickness}
+                                    onChangeNm={(nm) =>
+                                      handleUpdateSubstrateLayerForEntry(entry, lIdx, {
+                                        thickness: Math.max(1, nm),
+                                      })
+                                    }
+                                    unit={thicknessUnit}
+                                    minNm={1}
+                                    stepNm={50}
+                                    expression={layer.paramBindings?.thickness}
+                                    variables={entry.variables}
+                                    waferWidth={entryFlow.substrateWidth}
+                                    suggestedVarName={`sub_l${lIdx + 1}_t`}
+                                    targetLabel={`${
+                                      layer.name || `Layer ${lIdx + 1}`
+                                    } Thickness`}
+                                    onChangeExpression={(expr) => {
+                                      const nextBindings = {
+                                        ...(layer.paramBindings || {}),
+                                      };
+                                      if (expr && expr.trim()) {
+                                        nextBindings.thickness = expr.trim();
+                                      } else {
+                                        delete nextBindings.thickness;
+                                      }
+                                      handleUpdateSubstrateLayerForEntry(entry, lIdx, {
+                                        paramBindings:
+                                          Object.keys(nextBindings).length > 0
+                                            ? nextBindings
+                                            : undefined,
+                                      });
+                                    }}
+                                    onCreateVariable={
+                                      entry.isActive ? onCreateVariable : undefined
+                                    }
+                                    onOpenVariablesModal={() => {
+                                      if (!entry.isActive && onSelectSubstrate) {
+                                        onSelectSubstrate(entry.substrateId);
+                                      }
+                                      onOpenVariablesModal();
+                                    }}
+                                  />
+                                </td>
+                                <td className="px-3 py-2 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={lIdx === entry.subLayers.length - 1}
+                                      onClick={() =>
+                                        handleMoveSubstrateLayerForEntry(entry, lIdx, 'up')
+                                      }
+                                      className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-35 border border-slate-700 text-slate-300"
+                                      title="Move layer up (toward top surface)"
+                                    >
+                                      <ArrowUp className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={lIdx === 0}
+                                      onClick={() =>
+                                        handleMoveSubstrateLayerForEntry(
+                                          entry,
+                                          lIdx,
+                                          'down'
+                                        )
+                                      }
+                                      className="p-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-35 border border-slate-700 text-slate-300"
+                                      title="Move layer down (toward base)"
+                                    >
+                                      <ArrowDown className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleDuplicateSubstrateLayerForEntry(entry, lIdx)
+                                      }
+                                      className="p-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
+                                      title="Duplicate layer"
+                                    >
+                                      <Copy className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={entry.subLayers.length <= 1}
+                                      onClick={() => {
+                                        if (entry.subLayers.length <= 1) return;
+                                        handleUpdateLayersForEntry(
+                                          entry,
+                                          entry.subLayers.filter((_, i) => i !== lIdx)
+                                        );
+                                      }}
+                                      className="p-1 rounded bg-slate-800 hover:bg-rose-500/20 disabled:opacity-35 border border-slate-700 text-slate-400 hover:text-rose-300"
+                                      title="Delete layer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -3652,6 +5112,24 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         <div className="px-4 sm:px-5 py-2.5 border-t border-slate-800 bg-slate-950/80 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
           {activeTab !== 'substrate' ? (
             <div className="flex flex-wrap items-center gap-2">
+              {hasMultipleFlows && effectiveFlowFilter === 'all' && (
+                <select
+                  value={resolvedAddTargetEntry?.substrateId || ''}
+                  onChange={(e) => setAddTargetSubId(e.target.value)}
+                  className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100 focus:outline-none cursor-pointer max-w-[175px]"
+                  title="Choose which substrate flow receives the new step"
+                >
+                  {flowEntries.map((entry) => (
+                    <option
+                      key={entry.substrateId}
+                      value={entry.substrateId}
+                      className="bg-slate-900"
+                    >
+                      W{entry.seqNum}: {entry.name}
+                    </option>
+                  ))}
+                </select>
+              )}
               <select
                 value={addStepType}
                 onChange={(e) =>
@@ -3665,11 +5143,11 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   </option>
                 ))}
               </select>
-              {flow.steps.length > 0 && (
+              {(resolvedAddTargetEntry?.flow.steps.length || 0) > 0 && (
                 <select
                   value={
                     typeof addPlacement === 'number' &&
-                    addPlacement >= flow.steps.length
+                    addPlacement >= (resolvedAddTargetEntry?.flow.steps.length || 0)
                       ? 'end'
                       : String(addPlacement)
                   }
@@ -3691,7 +5169,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   <option value="start" className="bg-slate-900">
                     Before Step 1 (Start)
                   </option>
-                  {flow.steps.map((s, sIdx) => (
+                  {(resolvedAddTargetEntry?.flow.steps || []).map((s, sIdx) => (
                     <option key={s.id} value={String(sIdx)} className="bg-slate-900">
                       After Step {sIdx + 1}: {s.title}
                     </option>
@@ -3705,7 +5183,8 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>
-                  {addPlacement === 'end' || flow.steps.length === 0
+                  {addPlacement === 'end' ||
+                  (resolvedAddTargetEntry?.flow.steps.length || 0) === 0
                     ? 'Add Step'
                     : 'Insert Step'}
                 </span>

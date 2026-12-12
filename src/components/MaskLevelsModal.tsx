@@ -21,6 +21,7 @@ import {
   swapMaskAssignments,
   createNewMaskInFlow,
   deleteMaskFromFlow,
+  deleteAllUnassignedMasksFromFlow,
   duplicateMaskWindow,
   createMaskWindowArray,
   getMaskVariantLinks,
@@ -38,7 +39,7 @@ import {
 } from '../lib/variantUtils';
 import { resolveFlowParameters } from '../lib/variableUtils';
 import { ParamBindingBadge, ParamBindingPanel } from './ParamBindingControl';
-import { MaskWindowArrayPanel } from './MaskWindowArrayPanel';
+import { MaskWindowArrayPanel, getDefaultArrayPitchNm } from './MaskWindowArrayPanel';
 import {
   X,
   Plus,
@@ -75,7 +76,11 @@ import {
   Crosshair,
 } from 'lucide-react';
 import { GdsLayoutEditor } from './GdsLayoutEditor';
-import { MaskStackView } from './MaskStackView';
+import {
+  MaskStackView,
+  CrossLayerWindowRef,
+  CrossLayerMaskUpdate,
+} from './MaskStackView';
 import { simulateCrossSection, buildRenderPolygons } from '../lib/simulationEngine';
 import { getMaterialById } from '../lib/materials';
 import { SvgPatterns } from './SvgPatterns';
@@ -482,7 +487,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
   }
   const [conflictPrompt, setConflictPrompt] = useState<ConflictPromptData | null>(null);
   const [feedbackNotice, setFeedbackNotice] = useState<{ message: string; type: 'success' | 'warn' } | null>(null);
-  const [editorTab, setEditorTab] = useState<'apertures' | 'stack' | 'gds'>(initialTab || 'apertures');
+  const [editorTab, setEditorTab] = useState<'apertures' | 'stack' | 'gds'>(initialTab || 'stack');
   useEffect(() => {
     if (isOpen && initialTab) {
       setEditorTab(initialTab);
@@ -535,6 +540,42 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     field: 'xStart' | 'xEnd' | 'width';
   } | null>(null);
   const [arraySourceWinId, setArraySourceWinId] = useState<string | null>(null);
+  const [arrayDraftOptions, setArrayDraftOptions] = useState<MaskWindowArrayOptions | null>(null);
+
+  const toggleArraySourceWindow = (win: MaskWindow) => {
+    setArraySourceWinId((prev) => {
+      if (prev === win.id) {
+        setArrayDraftOptions(null);
+        return null;
+      }
+      setArrayDraftOptions({
+        count: 4,
+        pitchNm: getDefaultArrayPitchNm(win),
+        direction: 'right',
+      });
+      return win.id;
+    });
+  };
+
+  useEffect(() => {
+    if (!arraySourceWinId) {
+      setArrayDraftOptions(null);
+    }
+  }, [arraySourceWinId]);
+
+  const [stackMultiLayerMode, setStackMultiLayerMode] = useState<boolean>(false);
+  const [crossLayerSelection, setCrossLayerSelection] = useState<CrossLayerWindowRef[]>([]);
+  const [crossLayerDragPreview, setCrossLayerDragPreview] = useState<Record<
+    string,
+    MaskWindow[]
+  > | null>(null);
+
+  interface TrackHistorySubstrateData {
+    masks: ProcessFlow['masks'];
+    steps: ProcessFlow['steps'];
+    variables: ProcessFlow['variables'];
+    alignmentMarks?: ProcessFlow['alignmentMarks'];
+  }
 
   interface TrackHistorySnapshot {
     substrateId: string;
@@ -543,6 +584,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     variables: ProcessFlow['variables'];
     alignmentMarks?: ProcessFlow['alignmentMarks'];
     selectedMaskId: string;
+    extraSubstrates?: Record<string, TrackHistorySubstrateData>;
   }
 
   const MAX_HISTORY = 60;
@@ -550,6 +592,10 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
   const redoStackRef = useRef<TrackHistorySnapshot[]>([]);
   const dragStartSnapRef = useRef<TrackHistorySnapshot | null>(null);
   const keyNudgeStartSnapRef = useRef<TrackHistorySnapshot | null>(null);
+  const crossLayerDragStartSnapRef = useRef<TrackHistorySnapshot | null>(null);
+  const crossLayerKeyNudgeStartSnapRef = useRef<TrackHistorySnapshot | null>(null);
+  const crossLayerLivePreviewRef = useRef<Record<string, MaskWindow[]> | null>(null);
+  const crossLayerPendingUpdatesRef = useRef<CrossLayerMaskUpdate[] | null>(null);
   const keyNudgeIdleTimerRef = useRef<number | null>(null);
   const liveWindowsRef = useRef<MaskWindow[] | null>(null);
   const pendingDragWindowsRef = useRef<MaskWindow[] | null>(null);
@@ -576,6 +622,12 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
   latestSelectedMaskIdRef.current = selectedMaskId;
   const selectedWindowIdsRef = useRef(selectedWindowIds);
   selectedWindowIdsRef.current = selectedWindowIds;
+  const crossLayerSelectionRef = useRef(crossLayerSelection);
+  crossLayerSelectionRef.current = crossLayerSelection;
+  const stackMultiLayerModeRef = useRef(stackMultiLayerMode);
+  stackMultiLayerModeRef.current = stackMultiLayerMode;
+  const editorTabRef = useRef(editorTab);
+  editorTabRef.current = editorTab;
   const waferWidthRef = useRef(waferWidth);
   waferWidthRef.current = waferWidth;
   const dragStateRef = useRef(dragState);
@@ -626,21 +678,55 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
   }, []);
 
   const makeTrackSnapshot = useCallback(
-    (substrateId: string, targetFlow: ProcessFlow, selId: string): TrackHistorySnapshot => ({
-      substrateId,
-      masks: targetFlow.masks,
-      steps: targetFlow.steps,
-      variables: targetFlow.variables,
-      alignmentMarks: targetFlow.alignmentMarks,
-      selectedMaskId: selId,
-    }),
+    (
+      substrateId: string,
+      targetFlow: ProcessFlow,
+      selId: string,
+      extraSubIds?: string[]
+    ): TrackHistorySnapshot => {
+      const extraSubstrates: Record<string, TrackHistorySubstrateData> = {};
+      if (extraSubIds && extraSubIds.length > 0) {
+        for (const extraId of extraSubIds) {
+          if (extraId === substrateId) continue;
+          const extraFlow = latestFlowsBySubIdRef.current[extraId];
+          if (!extraFlow) continue;
+          extraSubstrates[extraId] = {
+            masks: extraFlow.masks,
+            steps: extraFlow.steps,
+            variables: extraFlow.variables,
+            alignmentMarks: extraFlow.alignmentMarks,
+          };
+        }
+      }
+      return {
+        substrateId,
+        masks: targetFlow.masks,
+        steps: targetFlow.steps,
+        variables: targetFlow.variables,
+        alignmentMarks: targetFlow.alignmentMarks,
+        selectedMaskId: selId,
+        ...(Object.keys(extraSubstrates).length > 0 ? { extraSubstrates } : {}),
+      };
+    },
     []
   );
 
   const trackSnapshotsEqual = (a: TrackHistorySnapshot, b: TrackHistorySnapshot): boolean =>
     a.substrateId === b.substrateId &&
-    JSON.stringify({ m: a.masks, s: a.steps, v: a.variables, a: a.alignmentMarks }) ===
-      JSON.stringify({ m: b.masks, s: b.steps, v: b.variables, a: b.alignmentMarks });
+    JSON.stringify({
+      m: a.masks,
+      s: a.steps,
+      v: a.variables,
+      a: a.alignmentMarks,
+      e: a.extraSubstrates || null,
+    }) ===
+      JSON.stringify({
+        m: b.masks,
+        s: b.steps,
+        v: b.variables,
+        a: b.alignmentMarks,
+        e: b.extraSubstrates || null,
+      });
 
   const commitTrackFlow = useCallback(
     (
@@ -678,6 +764,32 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     [makeTrackSnapshot, updateFlowForSubstrate, syncHistoryState]
   );
 
+  const applyCrossLayerUpdates = useCallback(
+    (updates: CrossLayerMaskUpdate[]) => {
+      if (!updates || updates.length === 0) return;
+      const bySub = new Map<string, CrossLayerMaskUpdate[]>();
+      for (const u of updates) {
+        const list = bySub.get(u.substrateId);
+        if (list) list.push(u);
+        else bySub.set(u.substrateId, [u]);
+      }
+      bySub.forEach((subUpdates, subId) => {
+        let nextFlow = latestFlowsBySubIdRef.current[subId];
+        if (!nextFlow) return;
+        for (const u of subUpdates) {
+          const targetMask = (nextFlow.masks || []).find((m) => m.id === u.maskId);
+          if (!targetMask) continue;
+          nextFlow = updateMaskAndSyncSteps(nextFlow, {
+            ...targetMask,
+            windows: u.windows,
+          });
+        }
+        updateFlowForSubstrate(subId, nextFlow);
+      });
+    },
+    [updateFlowForSubstrate]
+  );
+
   const scheduleWindowsSync = useCallback(() => {
     if (dragSyncRafRef.current !== null || dragSyncTimeoutRef.current !== null) {
       return;
@@ -685,6 +797,15 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     const flushSync = () => {
       dragSyncRafRef.current = null;
       dragSyncTimeoutRef.current = null;
+
+      const crossUpdates = crossLayerPendingUpdatesRef.current;
+      if (crossUpdates) {
+        crossLayerPendingUpdatesRef.current = null;
+        lastSimSyncTsRef.current = performance.now();
+        applyCrossLayerUpdates(crossUpdates);
+        return;
+      }
+
       const nextWins = pendingDragWindowsRef.current;
       const targetSubId = latestOwnerSubIdRef.current;
       const baseFlow = latestFlowsBySubIdRef.current[targetSubId] || latestFlowRef.current;
@@ -710,11 +831,60 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
         dragSyncRafRef.current = window.requestAnimationFrame(flushSync);
       }, Math.max(8, DRAG_SIM_INTERVAL_MS - elapsed));
     }
-  }, [commitTrackFlow]);
+  }, [commitTrackFlow, applyCrossLayerUpdates]);
 
   const flushKeyboardNudge = useCallback(() => {
     clearKeyNudgeTimer();
     if (dragStateRef.current) return;
+
+    const crossSnap = crossLayerKeyNudgeStartSnapRef.current;
+    const crossPending = crossLayerPendingUpdatesRef.current;
+    const crossLive = crossLayerLivePreviewRef.current;
+    if (crossSnap || crossPending || crossLive) {
+      cancelPendingDragSync();
+      crossLayerKeyNudgeStartSnapRef.current = null;
+      crossLayerPendingUpdatesRef.current = null;
+      crossLayerLivePreviewRef.current = null;
+      if (crossPending) {
+        applyCrossLayerUpdates(crossPending);
+      } else if (crossLive) {
+        const liveUpdates: CrossLayerMaskUpdate[] = Object.entries(crossLive).map(
+          ([mKey, windows]) => {
+            const sep = mKey.indexOf('::');
+            return {
+              substrateId: mKey.slice(0, sep),
+              maskId: mKey.slice(sep + 2),
+              windows,
+            };
+          }
+        );
+        applyCrossLayerUpdates(liveUpdates);
+      }
+      if (crossSnap) {
+        const extraIds = crossSnap.extraSubstrates
+          ? Object.keys(crossSnap.extraSubstrates)
+          : undefined;
+        const primaryFlow =
+          latestFlowsBySubIdRef.current[crossSnap.substrateId] || latestFlowRef.current;
+        const currSnap = makeTrackSnapshot(
+          crossSnap.substrateId,
+          primaryFlow,
+          crossSnap.selectedMaskId,
+          extraIds
+        );
+        if (!trackSnapshotsEqual(crossSnap, currSnap)) {
+          undoStackRef.current = [
+            ...undoStackRef.current.slice(-(MAX_HISTORY - 1)),
+            crossSnap,
+          ];
+          redoStackRef.current = [];
+          syncHistoryState();
+        }
+      }
+      setCrossLayerDragPreview(null);
+      return;
+    }
+
     const startSnap = keyNudgeStartSnapRef.current;
     const pendingWins = pendingDragWindowsRef.current;
     const liveWins = liveWindowsRef.current;
@@ -755,13 +925,78 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     }
 
     setDragPreviewWindows(null);
-  }, [cancelPendingDragSync, clearKeyNudgeTimer, commitTrackFlow, makeTrackSnapshot, syncHistoryState]);
+  }, [
+    cancelPendingDragSync,
+    clearKeyNudgeTimer,
+    commitTrackFlow,
+    applyCrossLayerUpdates,
+    makeTrackSnapshot,
+    syncHistoryState,
+  ]);
+
+  const handleDeleteCrossLayerSelection = useCallback(() => {
+    flushKeyboardNudge();
+    const curSelection = crossLayerSelectionRef.current;
+    if (curSelection.length === 0) return;
+
+    const delByMask = new Map<string, Set<string>>();
+    const touchedSubSet = new Set<string>();
+    for (const item of curSelection) {
+      const mKey = `${item.substrateId}::${item.maskId}`;
+      let set = delByMask.get(mKey);
+      if (!set) {
+        set = new Set();
+        delByMask.set(mKey, set);
+      }
+      set.add(item.winId);
+      touchedSubSet.add(item.substrateId);
+    }
+
+    const updates: CrossLayerMaskUpdate[] = [];
+    delByMask.forEach((delWinSet, mKey) => {
+      const sep = mKey.indexOf('::');
+      const subId = mKey.slice(0, sep);
+      const maskId = mKey.slice(sep + 2);
+      const targetFlow = latestFlowsBySubIdRef.current[subId];
+      if (!targetFlow) return;
+      const maskObj = (targetFlow.masks || []).find((m) => m.id === maskId);
+      if (!maskObj) return;
+      const nextWins = maskObj.windows.filter((w) => !delWinSet.has(w.id));
+      if (nextWins.length !== maskObj.windows.length) {
+        updates.push({
+          substrateId: subId,
+          maskId,
+          windows: nextWins,
+        });
+      }
+    });
+
+    if (updates.length === 0) return;
+
+    const touchedSubIds = Array.from(touchedSubSet);
+    const primarySubId = touchedSubIds[0] || latestOwnerSubIdRef.current;
+    const primaryFlow =
+      latestFlowsBySubIdRef.current[primarySubId] || latestFlowRef.current;
+    const prevSnap = makeTrackSnapshot(
+      primarySubId,
+      primaryFlow,
+      latestSelectedMaskIdRef.current,
+      touchedSubIds
+    );
+    undoStackRef.current = [...undoStackRef.current.slice(-(MAX_HISTORY - 1)), prevSnap];
+    redoStackRef.current = [];
+    syncHistoryState();
+
+    applyCrossLayerUpdates(updates);
+    setCrossLayerSelection([]);
+  }, [flushKeyboardNudge, makeTrackSnapshot, syncHistoryState, applyCrossLayerUpdates]);
 
   const handleUndoTrack = useCallback(() => {
     flushKeyboardNudge();
     if (undoStackRef.current.length === 0) return;
     const prevSnap = undoStackRef.current[undoStackRef.current.length - 1];
     undoStackRef.current = undoStackRef.current.slice(0, -1);
+    const extraIds = prevSnap.extraSubstrates ? Object.keys(prevSnap.extraSubstrates) : undefined;
     const snapTargetFlow =
       latestFlowsBySubIdRef.current[prevSnap.substrateId] || latestFlowRef.current;
     redoStackRef.current = [
@@ -771,7 +1006,8 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
         snapTargetFlow,
         latestOwnerSubIdRef.current === prevSnap.substrateId
           ? latestSelectedMaskIdRef.current
-          : prevSnap.selectedMaskId
+          : prevSnap.selectedMaskId,
+        extraIds
       ),
     ];
     cancelPendingDragSync();
@@ -780,7 +1016,12 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     liveWindowsRef.current = null;
     dragStartSnapRef.current = null;
     keyNudgeStartSnapRef.current = null;
+    crossLayerDragStartSnapRef.current = null;
+    crossLayerKeyNudgeStartSnapRef.current = null;
+    crossLayerLivePreviewRef.current = null;
+    crossLayerPendingUpdatesRef.current = null;
     setDragPreviewWindows(null);
+    setCrossLayerDragPreview(null);
     setDragState(null);
     setTrackMarquee(null);
     syncHistoryState();
@@ -791,6 +1032,19 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
       variables: prevSnap.variables,
       alignmentMarks: prevSnap.alignmentMarks,
     });
+    if (prevSnap.extraSubstrates) {
+      for (const [extraId, extraData] of Object.entries(prevSnap.extraSubstrates)) {
+        const extraBase = latestFlowsBySubIdRef.current[extraId];
+        if (!extraBase) continue;
+        updateFlowForSubstrate(extraId, {
+          ...extraBase,
+          masks: extraData.masks,
+          steps: extraData.steps,
+          variables: extraData.variables,
+          alignmentMarks: extraData.alignmentMarks,
+        });
+      }
+    }
     setSelectedSubstrateId(prevSnap.substrateId);
     if (
       prevSnap.selectedMaskId &&
@@ -806,6 +1060,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     if (redoStackRef.current.length === 0) return;
     const nextSnap = redoStackRef.current[redoStackRef.current.length - 1];
     redoStackRef.current = redoStackRef.current.slice(0, -1);
+    const extraIds = nextSnap.extraSubstrates ? Object.keys(nextSnap.extraSubstrates) : undefined;
     const snapTargetFlow =
       latestFlowsBySubIdRef.current[nextSnap.substrateId] || latestFlowRef.current;
     undoStackRef.current = [
@@ -815,7 +1070,8 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
         snapTargetFlow,
         latestOwnerSubIdRef.current === nextSnap.substrateId
           ? latestSelectedMaskIdRef.current
-          : nextSnap.selectedMaskId
+          : nextSnap.selectedMaskId,
+        extraIds
       ),
     ];
     cancelPendingDragSync();
@@ -824,7 +1080,12 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     liveWindowsRef.current = null;
     dragStartSnapRef.current = null;
     keyNudgeStartSnapRef.current = null;
+    crossLayerDragStartSnapRef.current = null;
+    crossLayerKeyNudgeStartSnapRef.current = null;
+    crossLayerLivePreviewRef.current = null;
+    crossLayerPendingUpdatesRef.current = null;
     setDragPreviewWindows(null);
+    setCrossLayerDragPreview(null);
     setDragState(null);
     setTrackMarquee(null);
     syncHistoryState();
@@ -835,6 +1096,19 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
       variables: nextSnap.variables,
       alignmentMarks: nextSnap.alignmentMarks,
     });
+    if (nextSnap.extraSubstrates) {
+      for (const [extraId, extraData] of Object.entries(nextSnap.extraSubstrates)) {
+        const extraBase = latestFlowsBySubIdRef.current[extraId];
+        if (!extraBase) continue;
+        updateFlowForSubstrate(extraId, {
+          ...extraBase,
+          masks: extraData.masks,
+          steps: extraData.steps,
+          variables: extraData.variables,
+          alignmentMarks: extraData.alignmentMarks,
+        });
+      }
+    }
     setSelectedSubstrateId(nextSnap.substrateId);
     if (
       nextSnap.selectedMaskId &&
@@ -855,7 +1129,12 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
       redoStackRef.current = [];
       dragStartSnapRef.current = null;
       keyNudgeStartSnapRef.current = null;
+      crossLayerDragStartSnapRef.current = null;
+      crossLayerKeyNudgeStartSnapRef.current = null;
+      crossLayerLivePreviewRef.current = null;
+      crossLayerPendingUpdatesRef.current = null;
       setDragPreviewWindows(null);
+      setCrossLayerDragPreview(null);
       setDragState(null);
       setHistoryState({ canUndo: false, canRedo: false });
     }
@@ -900,7 +1179,12 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
         (e.key.toLowerCase() === 'z' || (e.key.toLowerCase() === 'y' && !e.shiftKey));
       const isEscape = e.key === 'Escape';
       const isArrow = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
-      if (!isUndoRedo && !isEscape && !isArrow) return;
+      const isDelete =
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey;
+      if (!isUndoRedo && !isEscape && !isArrow && !isDelete) return;
 
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
@@ -931,6 +1215,123 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
         }
       }
 
+      if (editorTabRef.current === 'stack' && stackMultiLayerModeRef.current) {
+        const curCross = crossLayerSelectionRef.current;
+        if (isEscape) {
+          if (curCross.length > 0) {
+            setCrossLayerSelection([]);
+          }
+          return;
+        }
+        if (curCross.length === 0) return;
+
+        if (isDelete) {
+          e.preventDefault();
+          handleDeleteCrossLayerSelection();
+          return;
+        }
+
+        const targets: Array<{
+          substrateId: string;
+          maskId: string;
+          winId: string;
+          xStart: number;
+          xEnd: number;
+          substrateWidth: number;
+        }> = [];
+        const baseMaskMap = new Map<string, MaskWindow[]>();
+
+        for (const item of curCross) {
+          const itemFlow = latestFlowsBySubIdRef.current[item.substrateId];
+          if (!itemFlow) continue;
+          const subW = itemFlow.substrateWidth || 10000;
+          const mKey = `${item.substrateId}::${item.maskId}`;
+          let winsForMask =
+            crossLayerLivePreviewRef.current?.[mKey] ?? baseMaskMap.get(mKey);
+          if (!winsForMask) {
+            const mObj = (itemFlow.masks || []).find((m) => m.id === item.maskId);
+            if (!mObj) continue;
+            winsForMask = mObj.windows;
+          }
+          baseMaskMap.set(mKey, winsForMask);
+          const winObj = winsForMask.find((w) => w.id === item.winId);
+          if (!winObj) continue;
+          targets.push({
+            substrateId: item.substrateId,
+            maskId: item.maskId,
+            winId: item.winId,
+            xStart: winObj.xStart,
+            xEnd: winObj.xEnd,
+            substrateWidth: subW,
+          });
+        }
+        if (targets.length === 0) return;
+
+        e.preventDefault();
+        const curWaferWidth = waferWidthRef.current;
+        const { fineNm, coarseNm } = getMaskArrowStepSizes(curWaferWidth);
+        const nudge = e.shiftKey ? coarseNm : fineNm;
+        const deltaNm = e.key === 'ArrowLeft' ? -nudge : nudge;
+        const minDelta = -Math.min(...targets.map((t) => t.xStart));
+        const maxDelta = Math.min(...targets.map((t) => t.substrateWidth - t.xEnd));
+        const clampedDelta = Math.round(Math.max(minDelta, Math.min(maxDelta, deltaNm)));
+        if (clampedDelta === 0) return;
+
+        if (crossLayerKeyNudgeStartSnapRef.current === null) {
+          const touchedSubIds = Array.from(new Set(targets.map((t) => t.substrateId)));
+          const primarySubId = touchedSubIds[0] || latestOwnerSubIdRef.current;
+          const primaryFlow =
+            latestFlowsBySubIdRef.current[primarySubId] || latestFlowRef.current;
+          crossLayerKeyNudgeStartSnapRef.current = makeTrackSnapshot(
+            primarySubId,
+            primaryFlow,
+            latestSelectedMaskIdRef.current,
+            touchedSubIds
+          );
+        }
+
+        const movedByMask = new Map<string, Set<string>>();
+        for (const t of targets) {
+          const mKey = `${t.substrateId}::${t.maskId}`;
+          let set = movedByMask.get(mKey);
+          if (!set) {
+            set = new Set();
+            movedByMask.set(mKey, set);
+          }
+          set.add(t.winId);
+        }
+
+        const nextPreview: Record<string, MaskWindow[]> = {};
+        const nextUpdates: CrossLayerMaskUpdate[] = [];
+        baseMaskMap.forEach((winsForMask, mKey) => {
+          const winSet = movedByMask.get(mKey);
+          const nextWins = winsForMask.map((w) =>
+            winSet?.has(w.id)
+              ? { ...w, xStart: w.xStart + clampedDelta, xEnd: w.xEnd + clampedDelta }
+              : w
+          );
+          nextPreview[mKey] = nextWins;
+          const sep = mKey.indexOf('::');
+          nextUpdates.push({
+            substrateId: mKey.slice(0, sep),
+            maskId: mKey.slice(sep + 2),
+            windows: nextWins,
+          });
+        });
+
+        crossLayerLivePreviewRef.current = nextPreview;
+        crossLayerPendingUpdatesRef.current = nextUpdates;
+        setCrossLayerDragPreview(nextPreview);
+        scheduleWindowsSync();
+
+        clearKeyNudgeTimer();
+        keyNudgeIdleTimerRef.current = window.setTimeout(() => {
+          keyNudgeIdleTimerRef.current = null;
+          flushKeyboardNudge();
+        }, 180);
+        return;
+      }
+
       const currentFlow = latestFlowRef.current;
       const currentMask = (currentFlow.masks || []).find(
         (m) => m.id === latestSelectedMaskIdRef.current
@@ -945,6 +1346,30 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
       }
 
       if (dragStateRef.current) return;
+
+      if (isDelete) {
+        const curSelectedIds = selectedWindowIdsRef.current;
+        if (curSelectedIds.length === 0) return;
+        e.preventDefault();
+        flushKeyboardNudge();
+        const delSet = new Set(curSelectedIds);
+        const latestSubFlow = latestFlowRef.current;
+        const latestMaskObj = (latestSubFlow.masks || []).find(
+          (m) => m.id === latestSelectedMaskIdRef.current
+        );
+        if (!latestMaskObj) return;
+        const nextWins = latestMaskObj.windows.filter((w) => !delSet.has(w.id));
+        if (nextWins.length !== latestMaskObj.windows.length) {
+          const nextFlow = updateMaskAndSyncSteps(latestSubFlow, {
+            ...latestMaskObj,
+            windows: nextWins,
+          });
+          commitTrackFlow(nextFlow);
+        }
+        setSelectedWindowIds([]);
+        setArraySourceWinId((prev) => (prev && delSet.has(prev) ? null : prev));
+        return;
+      }
 
       const wins = liveWindowsRef.current ?? currentMask.windows ?? [];
       const curSelectedIds = selectedWindowIdsRef.current;
@@ -1024,6 +1449,8 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     scheduleWindowsSync,
     clearKeyNudgeTimer,
     flushKeyboardNudge,
+    handleDeleteCrossLayerSelection,
+    commitTrackFlow,
   ]);
 
   // List of all lithography steps in the selected mask's owning process flow
@@ -1313,7 +1740,83 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     if (isCur) {
       setSelectedMaskId(nextSelId);
     }
+    setCrossLayerSelection((prev) =>
+      prev.filter((item) => !(item.substrateId === targetSubId && item.maskId === maskId))
+    );
     handleEditorNotify(`Deleted unassigned mask "${targetMask.name}".`, 'success');
+  };
+
+  // Handler: Delete all unassigned mask levels across target substrate(s)
+  const handleDeleteAllUnassignedMasks = (targetSubIds?: string[]) => {
+    flushKeyboardNudge();
+    const subIds =
+      targetSubIds && targetSubIds.length > 0 ? targetSubIds : [ownerSub.id];
+    const results: Array<{
+      subId: string;
+      nextFlow: ProcessFlow;
+      removedIds: string[];
+    }> = [];
+    let totalRemoved = 0;
+
+    for (const subId of subIds) {
+      const targetFlow = latestFlowsBySubIdRef.current[subId];
+      if (!targetFlow) continue;
+      const res = deleteAllUnassignedMasksFromFlow(targetFlow);
+      if (res.removedCount > 0) {
+        totalRemoved += res.removedCount;
+        results.push({
+          subId,
+          nextFlow: res.flow,
+          removedIds: res.removedIds,
+        });
+      }
+    }
+
+    if (totalRemoved === 0 || results.length === 0) {
+      handleEditorNotify('No unassigned masks to remove.', 'warn');
+      return;
+    }
+
+    const touchedSubIds = results.map((r) => r.subId);
+    const primarySubId = touchedSubIds.includes(ownerSub.id)
+      ? ownerSub.id
+      : touchedSubIds[0];
+    const primaryBaseFlow =
+      latestFlowsBySubIdRef.current[primarySubId] || latestFlowRef.current;
+    const undoSnap = makeTrackSnapshot(
+      primarySubId,
+      primaryBaseFlow,
+      selectedMaskId,
+      touchedSubIds
+    );
+    undoStackRef.current = [...undoStackRef.current.slice(-(MAX_HISTORY - 1)), undoSnap];
+    redoStackRef.current = [];
+    syncHistoryState();
+
+    const removedKeySet = new Set<string>();
+    for (const r of results) {
+      for (const mId of r.removedIds) {
+        removedKeySet.add(`${r.subId}::${mId}`);
+      }
+      updateFlowForSubstrate(r.subId, r.nextFlow);
+    }
+
+    setCrossLayerSelection((prev) =>
+      prev.filter((item) => !removedKeySet.has(`${item.substrateId}::${item.maskId}`))
+    );
+
+    if (removedKeySet.has(`${ownerSub.id}::${selectedMaskId}`)) {
+      const ownerResult = results.find((r) => r.subId === ownerSub.id);
+      const remainingOwnerMasks = ownerResult
+        ? ownerResult.nextFlow.masks || []
+        : ownerFlow.masks || [];
+      setSelectedMaskId(remainingOwnerMasks[0]?.id || '');
+    }
+
+    handleEditorNotify(
+      `Removed ${totalRemoved} unassigned mask${totalRemoved === 1 ? '' : 's'}.`,
+      'success'
+    );
   };
 
   // Handler: Clear all apertures on a mask level track
@@ -1783,6 +2286,202 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
     });
   };
 
+  const handleToggleStackMultiLayerMode = () => {
+    flushKeyboardNudge();
+    setStackMultiLayerMode((prev) => {
+      const next = !prev;
+      if (next) {
+        if (selectedMask && selectedWindowIds.length > 0) {
+          setCrossLayerSelection(
+            selectedWindowIds.map((winId) => ({
+              substrateId: ownerSub.id,
+              maskId: selectedMask.id,
+              winId,
+            }))
+          );
+        } else {
+          setCrossLayerSelection([]);
+        }
+      } else {
+        if (selectedMask) {
+          const carried = crossLayerSelection
+            .filter(
+              (item) => item.substrateId === ownerSub.id && item.maskId === selectedMask.id
+            )
+            .map((item) => item.winId);
+          setSelectedWindowIds(carried);
+        }
+        setCrossLayerSelection([]);
+        setCrossLayerDragPreview(null);
+      }
+      return next;
+    });
+  };
+
+  const handleBeginCrossLayerDrag = () => {
+    flushKeyboardNudge();
+    const touchedSubIds = Array.from(
+      new Set(crossLayerSelectionRef.current.map((item) => item.substrateId))
+    );
+    const primarySubId = touchedSubIds[0] || latestOwnerSubIdRef.current;
+    const primaryFlow =
+      latestFlowsBySubIdRef.current[primarySubId] || latestFlowRef.current;
+    crossLayerDragStartSnapRef.current = makeTrackSnapshot(
+      primarySubId,
+      primaryFlow,
+      latestSelectedMaskIdRef.current,
+      touchedSubIds
+    );
+    crossLayerPendingUpdatesRef.current = null;
+    crossLayerLivePreviewRef.current = null;
+  };
+
+  const handleSyncCrossLayerDrag = (updates: CrossLayerMaskUpdate[]) => {
+    crossLayerPendingUpdatesRef.current = updates;
+    scheduleWindowsSync();
+  };
+
+  const handleEndCrossLayerDrag = (updates: CrossLayerMaskUpdate[]) => {
+    cancelPendingDragSync();
+    crossLayerPendingUpdatesRef.current = null;
+    crossLayerLivePreviewRef.current = null;
+    setCrossLayerDragPreview(null);
+    if (updates.length > 0) {
+      applyCrossLayerUpdates(updates);
+    }
+    const startSnap = crossLayerDragStartSnapRef.current;
+    crossLayerDragStartSnapRef.current = null;
+    if (startSnap) {
+      const extraIds = startSnap.extraSubstrates
+        ? Object.keys(startSnap.extraSubstrates)
+        : undefined;
+      const primaryFlow =
+        latestFlowsBySubIdRef.current[startSnap.substrateId] || latestFlowRef.current;
+      const currSnap = makeTrackSnapshot(
+        startSnap.substrateId,
+        primaryFlow,
+        startSnap.selectedMaskId,
+        extraIds
+      );
+      if (!trackSnapshotsEqual(startSnap, currSnap)) {
+        undoStackRef.current = [
+          ...undoStackRef.current.slice(-(MAX_HISTORY - 1)),
+          startSnap,
+        ];
+        redoStackRef.current = [];
+        syncHistoryState();
+      }
+    }
+  };
+
+  const handleShiftCrossLayerWindows = (deltaNm: number) => {
+    flushKeyboardNudge();
+    const curSelection = crossLayerSelectionRef.current;
+    if (curSelection.length === 0 || deltaNm === 0) return;
+
+    const targets: Array<{
+      substrateId: string;
+      maskId: string;
+      winId: string;
+      xStart: number;
+      xEnd: number;
+      substrateWidth: number;
+    }> = [];
+    const baseMaskMap = new Map<string, MaskWindow[]>();
+
+    for (const item of curSelection) {
+      const itemFlow = latestFlowsBySubIdRef.current[item.substrateId];
+      if (!itemFlow) continue;
+      const subW = itemFlow.substrateWidth || 10000;
+      const mKey = `${item.substrateId}::${item.maskId}`;
+      let winsForMask = baseMaskMap.get(mKey);
+      if (!winsForMask) {
+        const mObj = (itemFlow.masks || []).find((m) => m.id === item.maskId);
+        if (!mObj) continue;
+        winsForMask = mObj.windows;
+        baseMaskMap.set(mKey, winsForMask);
+      }
+      const winObj = winsForMask.find((w) => w.id === item.winId);
+      if (!winObj) continue;
+      targets.push({
+        substrateId: item.substrateId,
+        maskId: item.maskId,
+        winId: item.winId,
+        xStart: winObj.xStart,
+        xEnd: winObj.xEnd,
+        substrateWidth: subW,
+      });
+    }
+    if (targets.length === 0) return;
+
+    const minDelta = -Math.min(...targets.map((t) => t.xStart));
+    const maxDelta = Math.min(...targets.map((t) => t.substrateWidth - t.xEnd));
+    const clampedDelta = Math.round(Math.max(minDelta, Math.min(maxDelta, deltaNm)));
+    if (clampedDelta === 0) return;
+
+    const touchedSubIds = Array.from(new Set(targets.map((t) => t.substrateId)));
+    const primarySubId = touchedSubIds[0] || latestOwnerSubIdRef.current;
+    const primaryFlow =
+      latestFlowsBySubIdRef.current[primarySubId] || latestFlowRef.current;
+    const prevSnap = makeTrackSnapshot(
+      primarySubId,
+      primaryFlow,
+      latestSelectedMaskIdRef.current,
+      touchedSubIds
+    );
+
+    const movedByMask = new Map<string, Set<string>>();
+    for (const t of targets) {
+      const mKey = `${t.substrateId}::${t.maskId}`;
+      let set = movedByMask.get(mKey);
+      if (!set) {
+        set = new Set();
+        movedByMask.set(mKey, set);
+      }
+      set.add(t.winId);
+    }
+
+    const updates: CrossLayerMaskUpdate[] = [];
+    baseMaskMap.forEach((winsForMask, mKey) => {
+      const winSet = movedByMask.get(mKey);
+      const nextWins = winsForMask.map((w) =>
+        winSet?.has(w.id)
+          ? { ...w, xStart: w.xStart + clampedDelta, xEnd: w.xEnd + clampedDelta }
+          : w
+      );
+      const sep = mKey.indexOf('::');
+      updates.push({
+        substrateId: mKey.slice(0, sep),
+        maskId: mKey.slice(sep + 2),
+        windows: nextWins,
+      });
+    });
+
+    undoStackRef.current = [...undoStackRef.current.slice(-(MAX_HISTORY - 1)), prevSnap];
+    redoStackRef.current = [];
+    syncHistoryState();
+    applyCrossLayerUpdates(updates);
+  };
+
+  const arrayGhostPreview = useMemo(() => {
+    if (!selectedMask || !arraySourceWinId || !arrayDraftOptions) return null;
+    const liveWins = dragPreviewWindows ?? selectedMask.windows;
+    const sourceWin = liveWins.find((w) => w.id === arraySourceWinId);
+    if (!sourceWin) return null;
+    const res = createMaskWindowArray([sourceWin], sourceWin.id, arrayDraftOptions, waferWidth);
+    const ghosts =
+      arrayDraftOptions.direction === 'center'
+        ? res.windows
+        : res.windows.filter((w) => w.id !== sourceWin.id);
+    return {
+      sourceWinId: sourceWin.id,
+      direction: arrayDraftOptions.direction,
+      totalPlaced: res.totalPlaced,
+      addedCount: res.addedIds.length,
+      ghosts,
+    };
+  }, [selectedMask, dragPreviewWindows, arraySourceWinId, arrayDraftOptions, waferWidth]);
+
   const handleCreateWindowArray = (sourceId: string, options: MaskWindowArrayOptions) => {
     if (!selectedMask) return;
     const res = createMaskWindowArray(selectedMask.windows, sourceId, options, waferWidth);
@@ -1794,6 +2493,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
       res.addedIds.length > 0 ? [res.addedIds[res.addedIds.length - 1]] : [sourceId]
     );
     setArraySourceWinId(null);
+    setArrayDraftOptions(null);
   };
 
   const handleUpdateWindowCoord = (winId: string, field: 'xStart' | 'xEnd', val: number) => {
@@ -2508,109 +3208,157 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
         {/* Mask Level Cards List */}
         <div className="flex-1 overflow-y-auto p-2 space-y-2.5">
           {isMultiSubstrate && waferScope === 'all' ? (
-            anyVisibleProjectMasks || !q ? (
-              visibleSubs.map((sub, subIdx) => {
+            (() => {
+              const totalProjectUnassignedCount = visibleSubs.reduce((sum, sub) => {
                 const subFlow = sub.id === effectiveActiveSubstrateId ? flow : sub.flow;
-                const subAllMasks = subFlow.masks || [];
-                const subFiltered = filterMasksForSub(sub, subFlow);
-                if (q && subFiltered.length === 0) return null;
-
-                const subAssigned = subFiltered
-                  .filter((mask) => isMaskAssignedInFlow(subFlow, mask))
-                  .sort((a, b) => {
-                    const sa =
-                      getMaskAssignedStepForFlow(a, subFlow)?.index ?? Number.MAX_SAFE_INTEGER;
-                    const sb =
-                      getMaskAssignedStepForFlow(b, subFlow)?.index ?? Number.MAX_SAFE_INTEGER;
-                    return sa - sb;
-                  });
-                const subUnassigned = subFiltered.filter(
-                  (mask) => !isMaskAssignedInFlow(subFlow, mask)
-                );
-                const isSubActive = sub.id === effectiveActiveSubstrateId;
-                const isSubSelected = sub.id === ownerSub.id;
-
                 return (
-                  <div
-                    key={sub.id}
-                    className={subIdx > 0 ? 'pt-2 border-t border-slate-800/80 space-y-1.5' : 'space-y-1.5'}
-                  >
-                    <div className="flex items-center justify-between gap-1.5 px-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const firstMask = subAssigned[0] || subUnassigned[0] || subAllMasks[0];
-                          if (firstMask) {
-                            selectMaskAndActivateWafer(sub.id, firstMask.id);
-                          } else {
-                            activateWaferForMask(sub.id);
-                          }
-                        }}
-                        className="flex items-center gap-1.5 min-w-0 text-left hover:text-sky-300 transition-colors"
-                        title={`Activate ${sub.name} (${getSubstrateRoleLabel(sub.role)})`}
-                      >
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: sub.color || '#38bdf8' }}
-                        />
-                        <span
-                          className={`text-[10.5px] font-bold truncate ${
-                            isSubSelected ? 'text-slate-100' : 'text-slate-300'
-                          }`}
-                        >
-                          {sub.name}
-                        </span>
-                        <span className="text-[9.5px] text-slate-500 shrink-0">
-                          {getSubstrateRoleLabel(sub.role)}
-                        </span>
-                        {isSubActive && (
-                          <span className="px-1 py-0 rounded bg-sky-500/15 border border-sky-500/35 text-[9px] font-semibold text-sky-300 shrink-0">
-                            Active
-                          </span>
-                        )}
-                      </button>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <span className="font-mono text-[10px] text-slate-400 tabular-nums">
-                          {subAllMasks.length}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleCreateNewMask(sub.id)}
-                          className="p-0.5 rounded text-slate-400 hover:text-sky-300 hover:bg-slate-800 transition-colors"
-                          title={`Add mask level to ${sub.name}`}
-                        >
-                          <Plus className="w-3 h-3" />
-                        </button>
-                      </div>
-                    </div>
+                  sum +
+                  (subFlow.masks || []).filter((m) => !isMaskAssignedInFlow(subFlow, m)).length
+                );
+              }, 0);
 
-                    {subFiltered.length > 0 ? (
-                      <div className="space-y-1.5">
-                        {subAssigned.map((mask, i) => renderMaskCard(mask, i, sub, subFlow))}
-                        {subUnassigned.map((mask, i) =>
-                          renderMaskCard(mask, subAssigned.length + i, sub, subFlow)
-                        )}
-                      </div>
-                    ) : (
-                      <div className="px-2.5 py-1.5 rounded-lg border border-dashed border-slate-800 text-[10.5px] text-slate-500 italic flex items-center justify-between gap-2">
-                        <span>No reticles on this wafer.</span>
-                        <button
-                          type="button"
-                          onClick={() => handleCreateNewMask(sub.id)}
-                          className="text-sky-400 hover:text-sky-300 not-italic font-medium"
-                        >
-                          + Add
-                        </button>
-                      </div>
-                    )}
+              if (!anyVisibleProjectMasks && q) {
+                return (
+                  <div className="p-4 text-center text-slate-500 text-xs">
+                    No mask levels match your search.
                   </div>
                 );
-              })
-            ) : (
-              <div className="p-4 text-center text-slate-500 text-xs">
-                No mask levels match your search.
-              </div>
-            )
+              }
+
+              return (
+                <>
+                  {totalProjectUnassignedCount > 0 && (
+                    <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-amber-950/25 border border-amber-500/25">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                        Unassigned ({totalProjectUnassignedCount})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleDeleteAllUnassignedMasks(visibleSubs.map((s) => s.id))
+                        }
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-950/60 hover:bg-rose-900/70 border border-rose-500/40 text-[10px] font-medium text-rose-300 hover:text-rose-200 transition-colors"
+                        title={`Remove all ${totalProjectUnassignedCount} unassigned masks across wafers`}
+                      >
+                        <Trash2 className="w-2.5 h-2.5" />
+                        <span>Remove All</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {visibleSubs.map((sub, subIdx) => {
+                    const subFlow = sub.id === effectiveActiveSubstrateId ? flow : sub.flow;
+                    const subAllMasks = subFlow.masks || [];
+                    const subFiltered = filterMasksForSub(sub, subFlow);
+                    if (q && subFiltered.length === 0) return null;
+
+                    const subAssigned = subFiltered
+                      .filter((mask) => isMaskAssignedInFlow(subFlow, mask))
+                      .sort((a, b) => {
+                        const sa =
+                          getMaskAssignedStepForFlow(a, subFlow)?.index ?? Number.MAX_SAFE_INTEGER;
+                        const sb =
+                          getMaskAssignedStepForFlow(b, subFlow)?.index ?? Number.MAX_SAFE_INTEGER;
+                        return sa - sb;
+                      });
+                    const subUnassigned = subFiltered.filter(
+                      (mask) => !isMaskAssignedInFlow(subFlow, mask)
+                    );
+                    const subAllUnassignedCount = subAllMasks.filter(
+                      (mask) => !isMaskAssignedInFlow(subFlow, mask)
+                    ).length;
+                    const isSubActive = sub.id === effectiveActiveSubstrateId;
+                    const isSubSelected = sub.id === ownerSub.id;
+
+                    return (
+                      <div
+                        key={sub.id}
+                        className={subIdx > 0 ? 'pt-2 border-t border-slate-800/80 space-y-1.5' : 'space-y-1.5'}
+                      >
+                        <div className="flex items-center justify-between gap-1.5 px-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const firstMask = subAssigned[0] || subUnassigned[0] || subAllMasks[0];
+                              if (firstMask) {
+                                selectMaskAndActivateWafer(sub.id, firstMask.id);
+                              } else {
+                                activateWaferForMask(sub.id);
+                              }
+                            }}
+                            className="flex items-center gap-1.5 min-w-0 text-left hover:text-sky-300 transition-colors"
+                            title={`Activate ${sub.name} (${getSubstrateRoleLabel(sub.role)})`}
+                          >
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: sub.color || '#38bdf8' }}
+                            />
+                            <span
+                              className={`text-[10.5px] font-bold truncate ${
+                                isSubSelected ? 'text-slate-100' : 'text-slate-300'
+                              }`}
+                            >
+                              {sub.name}
+                            </span>
+                            <span className="text-[9.5px] text-slate-500 shrink-0">
+                              {getSubstrateRoleLabel(sub.role)}
+                            </span>
+                            {isSubActive && (
+                              <span className="px-1 py-0 rounded bg-sky-500/15 border border-sky-500/35 text-[9px] font-semibold text-sky-300 shrink-0">
+                                Active
+                              </span>
+                            )}
+                          </button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                              {subAllMasks.length}
+                            </span>
+                            {subAllUnassignedCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteAllUnassignedMasks([sub.id])}
+                                className="p-0.5 rounded text-rose-400 hover:text-rose-300 hover:bg-rose-950/40 transition-colors"
+                                title={`Remove ${subAllUnassignedCount} unassigned mask${subAllUnassignedCount === 1 ? '' : 's'} on ${sub.name}`}
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleCreateNewMask(sub.id)}
+                              className="p-0.5 rounded text-slate-400 hover:text-sky-300 hover:bg-slate-800 transition-colors"
+                              title={`Add mask level to ${sub.name}`}
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {subFiltered.length > 0 ? (
+                          <div className="space-y-1.5">
+                            {subAssigned.map((mask, i) => renderMaskCard(mask, i, sub, subFlow))}
+                            {subUnassigned.map((mask, i) =>
+                              renderMaskCard(mask, subAssigned.length + i, sub, subFlow)
+                            )}
+                          </div>
+                        ) : (
+                          <div className="px-2.5 py-1.5 rounded-lg border border-dashed border-slate-800 text-[10.5px] text-slate-500 italic flex items-center justify-between gap-2">
+                            <span>No reticles on this wafer.</span>
+                            <button
+                              type="button"
+                              onClick={() => handleCreateNewMask(sub.id)}
+                              className="text-sky-400 hover:text-sky-300 not-italic font-medium"
+                            >
+                              + Add
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </>
+              );
+            })()
           ) : (() => {
             const targetSub = waferScope === 'active' ? activeSubObj : ownerSub;
             const targetFlow = targetSub.id === effectiveActiveSubstrateId ? flow : targetSub.flow;
@@ -2629,6 +3377,9 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
             );
             const useAssigned = isMultiSubstrate ? targetAssigned : assignedFilteredMasks;
             const useUnassigned = isMultiSubstrate ? targetUnassigned : unassignedFilteredMasks;
+            const allTargetUnassignedCount = (targetFlow.masks || []).filter(
+              (mask) => !isMaskAssignedInFlow(targetFlow, mask)
+            ).length;
             const anyTarget = targetMasks.length > 0;
 
             return anyTarget ? (
@@ -2654,10 +3405,21 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                 </div>
 
                 <div className="pt-2 border-t border-slate-800/80 space-y-1">
-                  <div className="flex items-center justify-between px-1">
+                  <div className="flex items-center justify-between gap-2 px-1">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
                       Unassigned ({useUnassigned.length})
                     </span>
+                    {allTargetUnassignedCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteAllUnassignedMasks([targetSub.id])}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-950/60 hover:bg-rose-900/70 border border-rose-500/35 text-[10px] font-medium text-rose-300 hover:text-rose-200 transition-colors shrink-0"
+                        title={`Remove all ${allTargetUnassignedCount} unassigned mask${allTargetUnassignedCount === 1 ? '' : 's'}`}
+                      >
+                        <Trash2 className="w-2.5 h-2.5" />
+                        <span>Remove All</span>
+                      </button>
+                    )}
                   </div>
                   {useUnassigned.length > 0 ? (
                     <div className="space-y-1.5">
@@ -2814,18 +3576,6 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
             <div className="flex items-center bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[11px] shrink-0">
               <button
                 type="button"
-                onClick={() => setEditorTab('apertures')}
-                className={`flex items-center gap-1 px-2 py-1 rounded-md font-medium transition-colors ${
-                  editorTab === 'apertures'
-                    ? 'bg-sky-600 text-white shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Sliders className="w-3 h-3" />
-                <span>1D Track</span>
-              </button>
-              <button
-                type="button"
                 onClick={() => setEditorTab('stack')}
                 className={`flex items-center gap-1 px-2 py-1 rounded-md font-medium transition-colors ${
                   editorTab === 'stack'
@@ -2836,6 +3586,18 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
               >
                 <Layers className="w-3 h-3" />
                 <span>Aligned Stack</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditorTab('apertures')}
+                className={`flex items-center gap-1 px-2 py-1 rounded-md font-medium transition-colors ${
+                  editorTab === 'apertures'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Sliders className="w-3 h-3" />
+                <span>1D Track</span>
               </button>
               <button
                 type="button"
@@ -3041,6 +3803,16 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                 onRedo={handleRedoTrack}
                 canUndo={historyState.canUndo}
                 canRedo={historyState.canRedo}
+                multiLayerMode={stackMultiLayerMode}
+                onToggleMultiLayerMode={handleToggleStackMultiLayerMode}
+                crossLayerSelection={crossLayerSelection}
+                onChangeCrossLayerSelection={setCrossLayerSelection}
+                crossLayerDragPreview={crossLayerDragPreview}
+                onBeginCrossLayerDrag={handleBeginCrossLayerDrag}
+                onSyncCrossLayerDrag={handleSyncCrossLayerDrag}
+                onEndCrossLayerDrag={handleEndCrossLayerDrag}
+                onShiftCrossLayerWindows={handleShiftCrossLayerWindows}
+                onDeleteCrossLayerWindows={handleDeleteCrossLayerSelection}
               />
             ) : selectedMask ? (
               <div className="flex-1 flex flex-col min-w-0 overflow-y-auto bg-slate-950 p-2 sm:p-3 space-y-2">
@@ -3645,7 +4417,14 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                           {isLF ? 'Light-Field Blocker Track' : 'Dark-Field Aperture Track'}
                         </span>
                         <span className="hidden sm:inline text-[10.5px] text-slate-400 font-mono tabular-nums">
-                          {dragState?.type === 'move' && (dragState.initialWindows?.length || 1) > 1 ? (
+                          {arrayGhostPreview ? (
+                            <span className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-sky-500/15 border border-dashed border-sky-400/60 text-sky-200 font-semibold font-sans text-[10px]">
+                              <span>
+                                Array Preview: {arrayGhostPreview.totalPlaced} {featNoun.toLowerCase()}
+                                {arrayGhostPreview.totalPlaced === 1 ? '' : 's'}
+                              </span>
+                            </span>
+                          ) : dragState?.type === 'move' && (dragState.initialWindows?.length || 1) > 1 ? (
                             <span className="text-amber-300 font-semibold font-sans">
                               · Sliding {dragState.initialWindows?.length} {featNoun}s
                             </span>
@@ -3807,6 +4586,10 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                         const widthNm = Math.round(win.xEnd - win.xStart);
                         const accentColor = selectedMask.color || '#38bdf8';
 
+                        const isReplacedByCenterPreview =
+                          arrayGhostPreview?.direction === 'center' &&
+                          arrayGhostPreview.sourceWinId === win.id;
+
                         return (
                           <div
                             key={win.id || `win_${idx}`}
@@ -3816,7 +4599,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                                 : win.isAlignKey
                                 ? 'ring-1 ring-cyan-300 shadow-md z-15'
                                 : 'hover:brightness-110 shadow-md z-10'
-                            } ${isLF ? 'border-2' : ''}`}
+                            } ${isLF ? 'border-2' : ''} ${isReplacedByCenterPreview ? 'opacity-40' : ''}`}
                             style={{
                               left: `${leftPct}%`,
                               width: `${Math.max(1, widthPct)}%`,
@@ -3895,6 +4678,44 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                           </div>
                         );
                       })}
+
+                      {/* Ghost Preview Shapes for 1D Array Setup */}
+                      {arrayGhostPreview &&
+                        arrayGhostPreview.ghosts.map((ghost, gIdx) => {
+                          const leftPct = (ghost.xStart / waferWidth) * 100;
+                          const widthPct = ((ghost.xEnd - ghost.xStart) / waferWidth) * 100;
+                          const accentColor = selectedMask.color || '#38bdf8';
+                          const ghostTag =
+                            arrayGhostPreview.direction === 'center'
+                              ? `#${gIdx + 1}`
+                              : `+${gIdx + 1}`;
+                          return (
+                            <div
+                              key={`arr_ghost_${ghost.id || gIdx}`}
+                              className="absolute top-1 bottom-1 rounded-lg border-2 border-dashed border-sky-300/95 flex items-center justify-center pointer-events-none z-25"
+                              style={{
+                                left: `${leftPct}%`,
+                                width: `${Math.max(1, widthPct)}%`,
+                                backgroundColor: isLF
+                                  ? 'rgba(15, 23, 42, 0.55)'
+                                  : `${accentColor}30`,
+                                boxShadow: '0 0 0 1px rgba(56, 189, 248, 0.25) inset',
+                                ...(isLF
+                                  ? {
+                                      backgroundImage:
+                                        'repeating-linear-gradient(135deg, rgba(125,211,252,0.18) 0, rgba(125,211,252,0.18) 4px, transparent 4px, transparent 8px)',
+                                    }
+                                  : {}),
+                              }}
+                            >
+                              {widthPct >= 3.2 && (
+                                <span className="font-mono text-[9.5px] font-bold px-1 py-0.2 rounded bg-slate-950/75 text-sky-200 border border-sky-400/40 truncate">
+                                  {ghostTag}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
                     </div>
 
                     {/* Coordinate Scale Bar beneath track */}
@@ -4120,9 +4941,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                                 if (!singleSelWin) return;
                                 setSelectedWindowIds([singleSelWin.id]);
                                 setOpenWinBind(null);
-                                setArraySourceWinId((prev) =>
-                                  prev === singleSelWin.id ? null : singleSelWin.id
-                                );
+                                toggleArraySourceWindow(singleSelWin);
                               }}
                               className={`flex items-center gap-1 px-2 py-1 rounded-lg border text-xs font-medium transition-colors disabled:opacity-40 disabled:pointer-events-none ${
                                 singleSelWin && arraySourceWinId === singleSelWin.id
@@ -4267,9 +5086,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                                 e.stopPropagation();
                                 setSelectedWindowIds([win.id]);
                                 setOpenWinBind(null);
-                                setArraySourceWinId((prev) =>
-                                  prev === win.id ? null : win.id
-                                );
+                                toggleArraySourceWindow(win);
                               }}
                               className={`p-1.5 rounded-lg transition-colors ${
                                 isArrayOpen
@@ -4379,8 +5196,13 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                             waferWidth={waferWidth}
                             featureNounCap={featLabel}
                             unit={apertureUnit}
+                            options={arrayDraftOptions || undefined}
+                            onOptionsChange={setArrayDraftOptions}
                             onApply={(opts) => handleCreateWindowArray(win.id, opts)}
-                            onClose={() => setArraySourceWinId(null)}
+                            onClose={() => {
+                              setArraySourceWinId(null);
+                              setArrayDraftOptions(null);
+                            }}
                           />
                         )}
 
@@ -4688,9 +5510,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                                       e.stopPropagation();
                                       setSelectedWindowIds([win.id]);
                                       setOpenWinBind(null);
-                                      setArraySourceWinId((prev) =>
-                                        prev === win.id ? null : win.id
-                                      );
+                                      toggleArraySourceWindow(win);
                                     }}
                                     className={`p-1 rounded transition-colors ${
                                       isArrayOpen
@@ -4723,8 +5543,13 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                                     waferWidth={waferWidth}
                                     featureNounCap={featLabel}
                                     unit={apertureUnit}
+                                    options={arrayDraftOptions || undefined}
+                                    onOptionsChange={setArrayDraftOptions}
                                     onApply={(opts) => handleCreateWindowArray(win.id, opts)}
-                                    onClose={() => setArraySourceWinId(null)}
+                                    onClose={() => {
+                                      setArraySourceWinId(null);
+                                      setArrayDraftOptions(null);
+                                    }}
                                   />
                                 </td>
                               </tr>

@@ -12,12 +12,19 @@ import {
 } from '../lib/maskUtils';
 import { Check, LayoutGrid, X } from 'lucide-react';
 
+export function getDefaultArrayPitchNm(sourceWindow: MaskWindow): number {
+  const widthNm = Math.max(10, Math.round(sourceWindow.xEnd - sourceWindow.xStart));
+  return Math.max(100, Math.round(widthNm * 2));
+}
+
 interface MaskWindowArrayPanelProps {
   sourceWindow: MaskWindow;
   sourceIndex: number;
   waferWidth: number;
   featureNounCap: string;
   unit?: 'um' | 'nm';
+  options?: MaskWindowArrayOptions;
+  onOptionsChange?: (options: MaskWindowArrayOptions) => void;
   onApply: (options: MaskWindowArrayOptions) => void;
   onClose: () => void;
 }
@@ -28,17 +35,39 @@ export const MaskWindowArrayPanel: React.FC<MaskWindowArrayPanelProps> = ({
   waferWidth,
   featureNounCap,
   unit = 'um',
+  options,
+  onOptionsChange,
   onApply,
   onClose,
 }) => {
   const widthNm = Math.max(10, Math.round(sourceWindow.xEnd - sourceWindow.xStart));
-  const defaultPitchNm = Math.max(100, Math.round(widthNm * 2));
+  const defaultPitchNm = getDefaultArrayPitchNm(sourceWindow);
 
-  const [count, setCount] = useState<number>(4);
-  const [pitchNm, setPitchNm] = useState<number>(defaultPitchNm);
+  const [internalCount, setInternalCount] = useState<number>(4);
+  const [internalPitchNm, setInternalPitchNm] = useState<number>(defaultPitchNm);
+  const [internalDirection, setInternalDirection] = useState<MaskWindowArrayDirection>('right');
   const [pitchFocused, setPitchFocused] = useState<boolean>(false);
   const [pitchDraft, setPitchDraft] = useState<string>('');
-  const [direction, setDirection] = useState<MaskWindowArrayDirection>('right');
+
+  const count = options ? options.count : internalCount;
+  const pitchNm = options ? options.pitchNm : internalPitchNm;
+  const direction = options ? options.direction : internalDirection;
+
+  const updateOptions = (patch: Partial<MaskWindowArrayOptions>) => {
+    const next: MaskWindowArrayOptions = {
+      count,
+      pitchNm,
+      direction,
+      ...patch,
+    };
+    if (onOptionsChange) {
+      onOptionsChange(next);
+    } else {
+      if (patch.count !== undefined) setInternalCount(patch.count);
+      if (patch.pitchNm !== undefined) setInternalPitchNm(patch.pitchNm);
+      if (patch.direction !== undefined) setInternalDirection(patch.direction);
+    }
+  };
 
   const preview = useMemo(
     () =>
@@ -102,7 +131,9 @@ export const MaskWindowArrayPanel: React.FC<MaskWindowArrayPanelProps> = ({
             value={count}
             onChange={(e) => {
               const v = parseInt(e.target.value, 10);
-              if (Number.isFinite(v)) setCount(Math.max(2, Math.min(50, v)));
+              if (Number.isFinite(v)) {
+                updateOptions({ count: Math.max(2, Math.min(50, v)) });
+              }
             }}
             className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 focus:border-sky-500 text-slate-100 font-mono text-xs focus:outline-none"
           />
@@ -128,14 +159,14 @@ export const MaskWindowArrayPanel: React.FC<MaskWindowArrayPanelProps> = ({
               const v = parseFloat(raw);
               if (Number.isFinite(v) && v > 0) {
                 const nextNm = unit === 'nm' ? Math.round(v) : Math.round(v * 1000);
-                setPitchNm(Math.max(10, nextNm));
+                updateOptions({ pitchNm: Math.max(10, nextNm) });
               }
             }}
             onBlur={() => {
               const v = parseFloat(pitchDraft);
               if (Number.isFinite(v) && v > 0) {
                 const nextNm = unit === 'nm' ? Math.round(v) : Math.round(v * 1000);
-                setPitchNm(Math.max(10, nextNm));
+                updateOptions({ pitchNm: Math.max(10, nextNm) });
               }
               setPitchFocused(false);
             }}
@@ -156,7 +187,7 @@ export const MaskWindowArrayPanel: React.FC<MaskWindowArrayPanelProps> = ({
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => setDirection(opt.id)}
+                onClick={() => updateOptions({ direction: opt.id })}
                 className={`py-0.5 rounded transition-colors ${
                   direction === opt.id
                     ? 'bg-sky-600 text-white font-semibold'
@@ -181,6 +212,11 @@ export const MaskWindowArrayPanel: React.FC<MaskWindowArrayPanelProps> = ({
           <span className="text-emerald-300">
             Adds {preview.addedIds.length}{' '}
             {preview.addedIds.length === 1 ? 'copy' : 'copies'} ({preview.totalPlaced} total)
+          </span>
+          <span className="text-slate-600">·</span>
+          <span className="inline-flex items-center gap-1 text-sky-300/90">
+            <span className="inline-block w-3 h-2 rounded-[2px] border border-dashed border-sky-300 bg-sky-400/20" />
+            <span>Ghost preview on track</span>
           </span>
           {preview.skippedOutOfBounds > 0 && (
             <>
