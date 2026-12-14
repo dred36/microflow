@@ -204,6 +204,17 @@ export function describeProcessStep(
       const cfg = step.tapeFrame;
       return `${cfg?.action === 'demount' ? 'UV Demount' : 'Mount'} ${getMatLabel(cfg?.tapeMaterialId) || 'Tape'}`;
     }
+    case 'edge-trim': {
+      const cfg = step.edgeTrim;
+      const w = cfg?.trimWidthMm ?? 1.5;
+      const d =
+        cfg?.depthMode === 'through-core'
+          ? 'through-wafer'
+          : cfg?.depthMode === 'remove-top-layers'
+          ? 'top layers'
+          : `${cfg?.trimDepthUm ?? 50} µm deep`;
+      return `${cfg?.method || 'Blade'} Edge Trim · ${w.toFixed(2)} mm · ${d}`;
+    }
     default:
       return step.type;
   }
@@ -221,6 +232,12 @@ function collectMaterialIdsFromStep(step: ProcessStep, out: Set<string>) {
   push(step.etch?.referenceMaterialId);
   push(step.strip?.targetMaterialId);
   push(step.cmp?.stopMaterialId);
+  push(step.anneal?.targetMaterialId);
+  if (step.anneal?.dopantSourceMaterialId !== 'auto' && step.anneal?.dopantSourceMaterialId !== 'surface') {
+    push(step.anneal?.dopantSourceMaterialId);
+  }
+  push(step.anneal?.resultingMaterialId);
+  push(step.anneal?.dopantMaterialId);
   push(step.tapeFrame?.tapeMaterialId);
   push(step.bonding?.interfaceLayer?.materialId);
   step.bonding?.customLayers?.forEach((l) => push(l.materialId));
@@ -233,6 +250,12 @@ function collectMaterialIdsFromStep(step: ProcessStep, out: Set<string>) {
     push(v.etch?.referenceMaterialId);
     push(v.strip?.targetMaterialId);
     push(v.cmp?.stopMaterialId);
+    push(v.anneal?.targetMaterialId);
+    if (v.anneal?.dopantSourceMaterialId !== 'auto' && v.anneal?.dopantSourceMaterialId !== 'surface') {
+      push(v.anneal?.dopantSourceMaterialId);
+    }
+    push(v.anneal?.resultingMaterialId);
+    push(v.anneal?.dopantMaterialId);
     push(v.tapeFrame?.tapeMaterialId);
     push(v.bonding?.interfaceLayer?.materialId);
     v.bonding?.customLayers?.forEach((l) => push(l.materialId));

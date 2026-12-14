@@ -36,6 +36,7 @@ import {
   BookOpen,
   Workflow,
   ArrowUpRight,
+  Crop,
 } from 'lucide-react';
 
 interface PresetLibraryModalProps {
@@ -94,6 +95,11 @@ const STEP_TYPE_BADGE: Record<
     label: 'Tape',
     badgeClass: 'bg-sky-500/15 text-sky-200 border-sky-400/30',
     icon: <Frame className="w-3 h-3 text-sky-300" />,
+  },
+  'edge-trim': {
+    label: 'Edge Trim',
+    badgeClass: 'bg-lime-500/15 text-lime-300 border-lime-500/30',
+    icon: <Crop className="w-3 h-3 text-lime-400" />,
   },
   dicing: {
     label: 'Dicing',

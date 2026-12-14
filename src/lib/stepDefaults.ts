@@ -14,6 +14,7 @@ export const DEFAULT_STEP_TITLES: Record<ProcessStepType, string> = {
   cmp: 'Grind / Polish / Planarize',
   bonding: 'Wafer Bonding',
   'tape-frame': 'Mount on Tape & Frame',
+  'edge-trim': 'Wafer Edge Trimming',
   dicing: 'Wafer Dicing',
   anneal: 'Thermal Dopant Drive-in / Anneal',
   substrate: 'Substrate Initialization',

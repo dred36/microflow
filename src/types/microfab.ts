@@ -14,7 +14,8 @@ export type ProcessStepType =
   | 'anneal'
   | 'bonding'
   | 'dicing'
-  | 'tape-frame';
+  | 'tape-frame'
+  | 'edge-trim';
 
 export type ProcessSide = 'front' | 'back' | 'both';
 
@@ -104,6 +105,7 @@ export interface DepositionConfig {
   platingSeedScope?: 'conductive' | 'metal-only'; // Conductive (metals + Si) vs metal seed only
   laminationSag?: number; // 0 - 100% (0 = rigid flat tenting, >0 = vacuum/roller drape into wide features)
   planarization?: number; // 0 - 100% (100 = ideal flat planarization, <100 = viscous non-ideal spin coat)
+  spinCoatRefPlaneY?: number; // Optional user-picked world Y elevation (nm) for spin-coat thickness reference (undefined = auto median)
   edgeShadowShieldEnabled?: boolean; // PVD shadow/clip ring shielding wafer bevel & perimeter during Sputter or E-Beam Evaporation
   edgeShadowShieldMm?: number; // Radial shadow shield exclusion width inward from wafer edge in mm (default 2.0 mm)
 }
@@ -118,6 +120,7 @@ export interface LithographyConfig {
   coatMethod?: 'spin-coat' | 'dry-film' | 'lor-bilayer'; // Spin Coat (single) vs LOR Double Coat (bilayer undercut) vs Dry Film Lamination
   laminationSag?: number; // 0 - 100% when coatMethod === 'dry-film'
   planarization?: number; // 0 - 100% when coatMethod === 'spin-coat' | 'lor-bilayer' (default 100)
+  spinCoatRefPlaneY?: number; // Optional user-picked world Y elevation (nm) for spin-coat thickness reference (undefined = auto median)
   lorMaterialId?: string; // Bottom lift-off resist material when coatMethod === 'lor-bilayer' (default 'mat_pr_lor')
   lorThickness?: number; // Bottom LOR underlayer thickness in nm when coatMethod === 'lor-bilayer' (default 400)
   lorUndercut?: number; // Adjustable lateral LOR undercut beneath top resist in nm (default 350)
@@ -238,6 +241,28 @@ export interface CmpConfig {
   erosion?: number; // 0 - 100 (%) pattern-density-dependent erosion of surrounding field/stop layers
 }
 
+export interface AnnealConfig {
+  mode: 'anneal' | 'diffusion' | 'reflow';
+  method?: 'furnace' | 'rta' | 'forming-gas' | 'laser';
+  temperatureC?: number; // °C (e.g. 950 for PSG reflow, 1050 for diffusion, 400 for forming gas anneal)
+  durationMin?: number; // minutes (e.g. 30 min furnace, 0.5 min RTA)
+  ambient?: string; // e.g. 'N₂', 'O₂ / N₂', 'Forming Gas (H₂/N₂)', 'Ar', 'Steam / H₂O'
+  targetMaterialId?: string | 'all'; // Target layer for densification / diffusion / reflow
+  // Thermal Anneal / Densification
+  shrinkagePercent?: number; // 0 - 30 (%) vertical film densification / shrinkage
+  // Thermal Diffusion / Drive-In (3-part conversion: target host + dopant source -> resulting material)
+  diffusionDepth?: number; // nm (vertical junction / drive-in depth)
+  lateralFactor?: number; // 0.3 - 1.2 (lateral-to-vertical diffusion ratio, default 0.8)
+  dopantSourceMaterialId?: string | 'auto' | 'surface'; // Seed source: 'auto' (surface + existing result), 'surface' (exposed gas/ambient only), or solid source material ID (e.g. PSG, BSG, existing doped Si)
+  resultingMaterialId?: string; // Material the diffused region converts into (e.g. mat_si_n); falls back to dopantMaterialId
+  dopantMaterialId?: string; // Legacy combined dopant/result material ID (kept for backward compatibility)
+  maskedByOtherLayers?: boolean; // If true, non-target/mask layers block surface dopant entry (default true)
+  // Thermal Reflow (PSG / BPSG / Photoresist / Polymer)
+  reflowStrength?: number; // 0 - 100 (%) surface-tension smoothing / viscous flow extent
+  reflowRadiusNm?: number; // nm Gaussian lateral smoothing length (sigma) for reflow
+  conserveVolume?: boolean; // Preserve cross-sectional area/volume during reflow (default true)
+}
+
 export interface BondingConfig {
   sourceType: 'custom-substrate' | 'imported-flow' | 'project-substrate';
   bondingMethod: 'fusion' | 'anodic' | 'adhesive' | 'eutectic' | 'hybrid';
@@ -281,6 +306,18 @@ export interface TapeFrameConfig {
   thickness: number; // nm
   conformality: 'flat' | 'conformal';
   showFrame: boolean;
+}
+
+export interface EdgeTrimConfig {
+  method: 'blade' | 'grinding' | 'laser' | 'plasma';
+  trimWidthMm: number; // Radial trim width measured inward from wafer edge apex (mm)
+  depthMode: 'through-core' | 'partial-depth' | 'remove-top-layers';
+  trimDepthUm?: number; // Vertical trim depth into wafer (µm) when depthMode === 'partial-depth'
+  targetMaterialId?: string | 'all'; // Optional restriction to a specific material
+  sidewallAngle?: number; // Trim step sidewall angle in degrees (90 = vertical, <90 = tapered)
+  edgeFinish?: 'sharp' | 'chamfered' | 'rounded'; // Resulting corner profile after trim
+  kerfTaperMm?: number; // Optional chamfer/taper width at the inner trim step wall (mm)
+  includeUpperLayers?: boolean; // Remove upper/SOI substrate layers in trim zone (default true)
 }
 
 export interface MountedTapeFrame {
@@ -347,9 +384,11 @@ export interface ProcessStepVariant {
   etch?: EtchConfig;
   strip?: StripConfig;
   cmp?: CmpConfig;
+  anneal?: AnnealConfig;
   bonding?: BondingConfig;
   dicing?: DicingConfig;
   tapeFrame?: TapeFrameConfig;
+  edgeTrim?: EdgeTrimConfig;
   toolRecipe?: ToolRecipe;
   paramBindings?: Record<string, string>;
 }
@@ -373,9 +412,11 @@ export interface ProcessStep {
   etch?: EtchConfig;
   strip?: StripConfig;
   cmp?: CmpConfig;
+  anneal?: AnnealConfig;
   bonding?: BondingConfig;
   dicing?: DicingConfig;
   tapeFrame?: TapeFrameConfig;
+  edgeTrim?: EdgeTrimConfig;
   toolRecipe?: ToolRecipe;
   paramBindings?: Record<string, string>;
 
@@ -500,6 +541,10 @@ export interface WaferEdgeConfig {
   coreLayerId?: string; // Explicit substrate layer ID treated as the wafer core; undefined = auto-detect
   bevelProfile?: WaferEdgeBevelProfile; // Wafer edge bevel shape (default 'rounded')
   bevelWidthMm?: number; // Bevel transition width from edge apex (default 0.45 mm)
+  upperEdgeInsetMm?: number; // Starting upper/SOI substrate layer inset from edge apex (mm)
+  upperEdgeTaperMm?: number; // Starting upper/SOI substrate layer edge taper width (mm)
+  lowerEdgeInsetMm?: number; // Starting lower/backside substrate layer inset from edge apex (mm)
+  lowerEdgeTaperMm?: number; // Starting lower/backside substrate layer edge taper width (mm)
   viewSpanMm?: number; // Simulated radial perimeter span in mm (default 5.5 mm)
 }
 

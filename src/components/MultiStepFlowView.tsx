@@ -119,6 +119,7 @@ const STEP_ACCENT_COLORS: Record<string, string> = {
   cmp: '#0891b2',
   bonding: '#4f46e5',
   dicing: '#ea580c',
+  'edge-trim': '#84cc16',
   'tape-frame': '#0ea5e9',
   anneal: '#9333ea',
 };
@@ -607,7 +608,29 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
           step.tapeFrame?.action === 'demount' ? 'UV Demount' : 'Mount'
         })`;
       }
-      if (step.type === 'anneal') return `${sidePrefix}Thermal Anneal`;
+      if (step.type === 'anneal') {
+        const a = step.anneal;
+        if (!a) return `${sidePrefix}Thermal Anneal`;
+        const tempTag = a.temperatureC ? ` · ${a.temperatureC}°C` : '';
+        if (a.mode === 'reflow') {
+          return `${sidePrefix}Thermal Reflow (${a.reflowStrength ?? 60}%)${tempTag}`;
+        }
+        if (a.mode === 'diffusion') {
+          return `${sidePrefix}Thermal Diffusion · ${formatThickness(a.diffusionDepth ?? 300, thicknessUnit)}${tempTag}`;
+        }
+        return `${sidePrefix}Thermal Anneal${a.shrinkagePercent ? ` · -${a.shrinkagePercent}%` : ''}${tempTag}`;
+      }
+      if (step.type === 'edge-trim') {
+        const et = step.edgeTrim;
+        const w = (et?.trimWidthMm ?? 1.5).toFixed(2);
+        const depthLabel =
+          et?.depthMode === 'through-core'
+            ? 'through-wafer'
+            : et?.depthMode === 'remove-top-layers'
+            ? 'top layers'
+            : `${et?.trimDepthUm ?? 50} µm deep`;
+        return `${sidePrefix}Edge Trim (${et?.method || 'blade'}) · ${w} mm · ${depthLabel}`;
+      }
       return `${sidePrefix}${step.type}`;
     },
     [thicknessUnit, substrateNameById]
@@ -703,87 +726,184 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
         const maskId = step.lithography?.maskId;
         const mask = maskId ? targetFlow.masks?.find((m) => m.id === maskId) : undefined;
 
+        const isBlockCollapsed = Boolean(blockLastStepOnly && flowHasBlocks && block);
+        const blockEntries =
+          isBlockCollapsed && block
+            ? enabledEntries.filter((item) => item.step.blockId === block.id)
+            : [];
+        const blockStepsSummary =
+          isBlockCollapsed && blockEntries.length > 0
+            ? blockEntries.map(({ step: bStep }) => bStep.title).join(' → ')
+            : undefined;
+
+        const blockVariantSteps = isBlockCollapsed
+          ? blockEntries.filter((item) => (item.step.variants?.length || 0) > 1)
+          : [];
         const activeVar =
-          step.variants && step.variants.length > 1 ? getActiveStepVariant(step) : null;
+          !isBlockCollapsed && step.variants && step.variants.length > 1
+            ? getActiveStepVariant(step)
+            : isBlockCollapsed && blockVariantSteps.length > 0
+            ? getActiveStepVariant(blockVariantSteps[0].step)
+            : null;
+        const totalVariantCount = isBlockCollapsed
+          ? blockVariantSteps.reduce((sum, item) => sum + (item.step.variants?.length || 0), 0)
+          : step.variants?.length || 0;
+        const blockActiveVariantName = isBlockCollapsed
+          ? blockVariantSteps.length === 1
+            ? activeVar?.name
+            : blockVariantSteps.length > 1
+            ? `${blockVariantSteps.length} branches`
+            : undefined
+          : activeVar?.name;
 
         const baselineVarId = options.baselineFlowVariant?.stepVariantIds[step.id];
-        const variantDiffersFromBaseline = Boolean(
-          options.baselineFlowVariant &&
-            activeVar &&
-            baselineVarId &&
-            activeVar.id !== baselineVarId
-        );
+        const variantDiffersFromBaseline = isBlockCollapsed
+          ? Boolean(
+              options.baselineFlowVariant &&
+                blockVariantSteps.some(({ step: bStep }) => {
+                  const bActive = getActiveStepVariant(bStep);
+                  const bBaseId = options.baselineFlowVariant?.stepVariantIds[bStep.id];
+                  return bActive && bBaseId && bActive.id !== bBaseId;
+                })
+            )
+          : Boolean(
+              options.baselineFlowVariant &&
+                activeVar &&
+                baselineVarId &&
+                activeVar.id !== baselineVarId
+            );
 
-        const altVariants: FlowchartVariantNode[] = [];
-        if (options.includeAltVariants && step.variants && step.variants.length > 1) {
-          step.variants.forEach((variant) => {
-            if (activeVar && variant.id === activeVar.id) return;
-            const variantStep: ProcessStep = {
-              ...switchStepVariant(step, variant.id),
-              enabled: true,
-            };
-            const variantFlow: ProcessFlow = {
-              ...targetFlow,
-              steps: targetFlow.steps.map((s, idx) => (idx === stepIndex ? variantStep : s)),
-            };
-            const vMesh = simulateCrossSection(variantFlow, enabledSimIndex, simContext);
-            const vPolys = buildRenderPolygons(vMesh, targetFlow.materials);
-            const vMaskId = variantStep.lithography?.maskId;
-            const vMask = vMaskId ? targetFlow.masks?.find((m) => m.id === vMaskId) : undefined;
-            altVariants.push({
-              variantId: variant.id,
-              variantName: variant.name,
-              step: variantStep,
-              mesh: vMesh,
-              polygons: vPolys,
-              reticleName: vMask ? `${vMask.layerCode} ${vMask.name}` : undefined,
-            });
+        const buildBlockStepLines = (
+          entries: typeof blockEntries
+        ): NonNullable<FlowchartStage['blockStepLines']> => {
+          const lines: NonNullable<FlowchartStage['blockStepLines']> = [
+            {
+              text: `BLOCK STEPS (${entries.length}):`,
+              kind: 'header',
+            },
+          ];
+          entries.forEach(({ step: bStep, stepIndex: bIdx }) => {
+            const bMaskId = bStep.lithography?.maskId;
+            const bMask = bMaskId
+              ? targetFlow.masks?.find((m) => m.id === bMaskId)
+              : undefined;
+            const bReticle = bMask ? `${bMask.layerCode} ${bMask.name}` : undefined;
+            const specText = formatStepSubtitle(bStep, undefined, bReticle);
+            const titleLine = `${bIdx + 1}. ${bStep.title}`;
+            const combinedOneLine = `${titleLine} · ${specText}`;
+            if (combinedOneLine.length <= 66) {
+              lines.push({ text: combinedOneLine, kind: 'step' });
+            } else {
+              wrapSvgTextLines(titleLine, 66).forEach((ln) =>
+                lines.push({ text: ln, kind: 'step' })
+              );
+              wrapSvgTextLines(`   ${specText}`, 68).forEach((ln) =>
+                lines.push({ text: ln, kind: 'spec' })
+              );
+            }
+            const noteText = bStep.notes?.trim();
+            if (noteText) {
+              wrapSvgTextLines(`   Note: ${noteText}`, 68).forEach((ln) =>
+                lines.push({ text: ln, kind: 'note' })
+              );
+            }
           });
-        }
+          return lines;
+        };
 
         let blockStepLines: FlowchartStage['blockStepLines'] = undefined;
-        let extraDescH = 0;
-        if (blockLastStepOnly && flowHasBlocks && includeBlockStepsDesc && block) {
-          const blockEntries = enabledEntries.filter(
-            (item) => item.step.blockId === block.id
-          );
-          if (blockEntries.length > 0) {
-            const lines: NonNullable<FlowchartStage['blockStepLines']> = [
-              {
-                text: `BLOCK STEPS (${blockEntries.length}):`,
-                kind: 'header',
-              },
-            ];
-            blockEntries.forEach(({ step: bStep, stepIndex: bIdx }) => {
-              const bMaskId = bStep.lithography?.maskId;
-              const bMask = bMaskId
-                ? targetFlow.masks?.find((m) => m.id === bMaskId)
-                : undefined;
-              const bReticle = bMask ? `${bMask.layerCode} ${bMask.name}` : undefined;
-              const specText = formatStepSubtitle(bStep, undefined, bReticle);
-              const titleLine = `${bIdx + 1}. ${bStep.title}`;
-              const combinedOneLine = `${titleLine} · ${specText}`;
-              if (combinedOneLine.length <= 66) {
-                lines.push({ text: combinedOneLine, kind: 'step' });
-              } else {
-                wrapSvgTextLines(titleLine, 66).forEach((ln) =>
-                  lines.push({ text: ln, kind: 'step' })
+        let maxLineCount = 0;
+        if (isBlockCollapsed && includeBlockStepsDesc && blockEntries.length > 0) {
+          blockStepLines = buildBlockStepLines(blockEntries);
+          maxLineCount = blockStepLines.length;
+        }
+
+        const altVariants: FlowchartVariantNode[] = [];
+        if (options.includeAltVariants) {
+          if (isBlockCollapsed && blockVariantSteps.length > 0) {
+            blockVariantSteps.forEach(({ step: bStep, stepIndex: bStepIdx }) => {
+              const bActive = getActiveStepVariant(bStep);
+              bStep.variants?.forEach((variant) => {
+                if (bActive && variant.id === bActive.id) return;
+                const variantStep: ProcessStep = {
+                  ...switchStepVariant(bStep, variant.id),
+                  enabled: true,
+                };
+                const variantFlow: ProcessFlow = {
+                  ...targetFlow,
+                  steps: targetFlow.steps.map((s, idx) =>
+                    idx === bStepIdx ? variantStep : s
+                  ),
+                };
+                const vMesh = simulateCrossSection(
+                  variantFlow,
+                  enabledSimIndex,
+                  simContext
                 );
-                wrapSvgTextLines(`   ${specText}`, 68).forEach((ln) =>
-                  lines.push({ text: ln, kind: 'spec' })
-                );
-              }
-              const noteText = bStep.notes?.trim();
-              if (noteText) {
-                wrapSvgTextLines(`   Note: ${noteText}`, 68).forEach((ln) =>
-                  lines.push({ text: ln, kind: 'note' })
-                );
-              }
+                const vPolys = buildRenderPolygons(vMesh, targetFlow.materials);
+                const vMaskId = variantStep.lithography?.maskId;
+                const vMask = vMaskId
+                  ? targetFlow.masks?.find((m) => m.id === vMaskId)
+                  : undefined;
+                const varBlockStepLines =
+                  includeBlockStepsDesc && blockEntries.length > 0
+                    ? buildBlockStepLines(
+                        blockEntries.map((item) =>
+                          item.stepIndex === bStepIdx
+                            ? { ...item, step: variantStep }
+                            : item
+                        )
+                      )
+                    : undefined;
+                if (varBlockStepLines && varBlockStepLines.length > maxLineCount) {
+                  maxLineCount = varBlockStepLines.length;
+                }
+                altVariants.push({
+                  variantId: variant.id,
+                  variantName: variant.name,
+                  sourceStepIndex: bStepIdx,
+                  blockVariantSummary: `${bStep.title}: ${variant.name}`,
+                  step: variantStep,
+                  mesh: vMesh,
+                  polygons: vPolys,
+                  reticleName: vMask ? `${vMask.layerCode} ${vMask.name}` : undefined,
+                  blockStepLines: varBlockStepLines,
+                });
+              });
             });
-            blockStepLines = lines;
-            extraDescH = 14 + lines.length * 12 + 8;
+          } else if (step.variants && step.variants.length > 1) {
+            step.variants.forEach((variant) => {
+              if (activeVar && variant.id === activeVar.id) return;
+              const variantStep: ProcessStep = {
+                ...switchStepVariant(step, variant.id),
+                enabled: true,
+              };
+              const variantFlow: ProcessFlow = {
+                ...targetFlow,
+                steps: targetFlow.steps.map((s, idx) =>
+                  idx === stepIndex ? variantStep : s
+                ),
+              };
+              const vMesh = simulateCrossSection(variantFlow, enabledSimIndex, simContext);
+              const vPolys = buildRenderPolygons(vMesh, targetFlow.materials);
+              const vMaskId = variantStep.lithography?.maskId;
+              const vMask = vMaskId
+                ? targetFlow.masks?.find((m) => m.id === vMaskId)
+                : undefined;
+              altVariants.push({
+                variantId: variant.id,
+                variantName: variant.name,
+                sourceStepIndex: stepIndex,
+                step: variantStep,
+                mesh: vMesh,
+                polygons: vPolys,
+                reticleName: vMask ? `${vMask.layerCode} ${vMask.name}` : undefined,
+              });
+            });
           }
         }
+
+        const extraDescH = maxLineCount > 0 ? 14 + maxLineCount * 12 + 8 : 0;
 
         const bondSourceLabel =
           step.type === 'bonding' &&
@@ -806,11 +926,12 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
           blockId: block?.id,
           blockName: block?.name,
           blockColor: block?.color,
+          blockStepsSummary,
           reticleName: mask ? `${mask.layerCode} ${mask.name}` : undefined,
           activeVariantId: activeVar?.id,
-          activeVariantName: activeVar?.name,
+          activeVariantName: blockActiveVariantName,
           variantDiffersFromBaseline,
-          totalVariantCount: step.variants?.length || 0,
+          totalVariantCount,
           altVariants,
           blockStepLines,
           extraDescH,
@@ -1281,25 +1402,28 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
   const handleActivateVariantFromChart = (
     lane: FlowchartLane,
     stage: FlowchartStage,
-    variantId: string
+    variantId: string,
+    overrideStepIndex?: number
   ) => {
-    if (stage.flowStepIndex < 0) {
+    const resolvedStepIdx =
+      overrideStepIndex !== undefined ? overrideStepIndex : stage.flowStepIndex;
+    if (resolvedStepIdx < 0) {
       if (lane.substrateId && onSelectSubstrateStep) {
-        onSelectSubstrateStep(lane.substrateId, stage.flowStepIndex);
+        onSelectSubstrateStep(lane.substrateId, resolvedStepIdx);
       } else {
-        onSelectStepIndex(stage.flowStepIndex);
+        onSelectStepIndex(resolvedStepIdx);
       }
       onClose();
       return;
     }
 
     const targetFlow = lane.flow;
-    const targetStep = targetFlow.steps[stage.flowStepIndex];
+    const targetStep = targetFlow.steps[resolvedStepIdx];
     if (!targetStep) return;
     const switched = switchStepVariant(targetStep, variantId);
     let nextFlow: ProcessFlow = {
       ...targetFlow,
-      steps: targetFlow.steps.map((s, idx) => (idx === stage.flowStepIndex ? switched : s)),
+      steps: targetFlow.steps.map((s, idx) => (idx === resolvedStepIdx ? switched : s)),
     };
     if (switched.type === 'lithography') {
       nextFlow = syncStepWindowsToMask(nextFlow, switched);
@@ -1692,12 +1816,12 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                 !hasBlocks
                   ? 'No process blocks in this flow — group steps into blocks to streamline by block'
                   : blockLastStepOnly
-                  ? 'Showing only the last step of each process block'
-                  : 'Show only the last step of each process block'
+                  ? 'Showing the last cross section of each process block titled by block name'
+                  : 'Group flowchart by process block (shows last cross section titled by block name)'
               }
             >
               <Boxes className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Block End</span>
+              <span className="hidden md:inline">By Block</span>
             </button>
 
             {hasBlocks && blockLastStepOnly && (
@@ -1713,7 +1837,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                 title={
                   includeBlockStepsDesc
                     ? 'Showing descriptions of all steps within each block card (click to hide)'
-                    : 'Include descriptions of all process steps within each block when Block End is selected'
+                    : 'Include descriptions of all process steps within each block when By Block is selected'
                 }
               >
                 <List className="w-3.5 h-3.5" />
@@ -2407,8 +2531,8 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
               );
             })}
 
-            {/* Layer 1: Process Module / Block Swimlane Containers */}
-            {layoutGeometry.blockBoxes.map((box) => (
+            {/* Layer 1: Process Module / Block Swimlane Containers (hidden in By Block mode since cards represent blocks directly) */}
+            {!blockLastStepOnly && layoutGeometry.blockBoxes.map((box) => (
               <g key={box.id}>
                 <rect
                   x={box.x}
@@ -2585,6 +2709,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
               const variantLabel = altVar ? altVar.variantName : stage.activeVariantName;
               const hasStepVariants = stage.totalVariantCount > 1;
 
+              const isBlockCard = Boolean(blockLastStepOnly && stage.blockName);
               const accentColor =
                 stage.kind === 'substrate'
                   ? STEP_ACCENT_COLORS.substrate
@@ -2592,6 +2717,8 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                   ? branchStrokeColor
                   : stage.variantDiffersFromBaseline
                   ? lane.color
+                  : isBlockCard && stage.blockColor
+                  ? stage.blockColor
                   : STEP_ACCENT_COLORS[renderStep.type] || '#0284c7';
 
               const cardBg = isAltVariant
@@ -2679,9 +2806,12 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                 ? stage.variantDiffersFromBaseline
                   ? `Δ · ${variantLabel}`
                   : `ACTIVE · ${variantLabel}`
+                : isBlockCard
+                ? ''
                 : stage.bondSourceLabel
                 ? `BOND ←`
                 : renderStep.type.toUpperCase();
+              const showBadge = badgeText.length > 0;
 
               const badgeFill = isAltVariant
                 ? theme === 'paper'
@@ -2729,12 +2859,16 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                 ? '#475569'
                 : '#94a3b8';
 
-              const badgeWidth = Math.min(138, Math.max(52, badgeText.length * 5.8 + 14));
+              const badgeWidth = showBadge
+                ? Math.min(138, Math.max(52, badgeText.length * 5.8 + 14))
+                : 0;
               const maxTitleChars = Math.max(
                 20,
-                Math.floor((CARD_W - badgeWidth - PAD_X - 18) / 6.4)
+                Math.floor((CARD_W - badgeWidth - PAD_X - (showBadge ? 18 : 6)) / 6.4)
               );
-              const rawTitleText = `${stage.letter} ${renderStep.title}${
+              const cardTitleLabel =
+                isBlockCard && stage.blockName ? stage.blockName : renderStep.title;
+              const rawTitleText = `${stage.letter} ${cardTitleLabel}${
                 renderStep.bookmarked
                   ? ` ★ ${renderStep.bookmarkLabel || 'Milestone'}`
                   : ''
@@ -2743,14 +2877,20 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                 rawTitleText.length > maxTitleChars
                   ? `${rawTitleText.slice(0, maxTitleChars - 1)}…`
                   : rawTitleText;
-              const subtitleText = formatStepSubtitle(
-                renderStep,
-                isAltVariant ? undefined : stage.customSubtitle,
-                renderReticle
-              );
+              const subtitleText = isBlockCard
+                ? isAltVariant && altVar?.blockVariantSummary
+                  ? altVar.blockVariantSummary
+                  : stage.blockStepsSummary || ''
+                : formatStepSubtitle(
+                    renderStep,
+                    isAltVariant ? undefined : stage.customSubtitle,
+                    renderReticle
+                  );
 
-              const nodeH = isAltVariant ? laneCardH : laneCardH + stage.extraDescH;
-              const blockStepLines = !isAltVariant ? stage.blockStepLines : undefined;
+              const nodeH = laneCardH + stage.extraDescH;
+              const blockStepLines = isAltVariant
+                ? altVar?.blockStepLines ?? stage.blockStepLines
+                : stage.blockStepLines;
 
               return (
                 <g
@@ -2767,7 +2907,12 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                       onSelectStepIndex(stage.flowStepIndex);
                       onClose();
                     } else if (altVar && (onUpdateFlow || onUpdateSubstrateFlow)) {
-                      handleActivateVariantFromChart(lane, stage, altVar.variantId);
+                      handleActivateVariantFromChart(
+                        lane,
+                        stage,
+                        altVar.variantId,
+                        altVar.sourceStepIndex
+                      );
                     } else if (lane.substrateId && onSelectSubstrateStep) {
                       onSelectSubstrateStep(lane.substrateId, stage.flowStepIndex);
                       onClose();
@@ -2799,33 +2944,37 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                     <rect x="0" y="0" width="5" height={nodeH} fill={accentColor} />
 
                     {/* Top-Right Status / Variant Pill */}
-                    <rect
-                      x={CARD_W - badgeWidth - 10}
-                      y="9"
-                      width={badgeWidth}
-                      height="16"
-                      rx="4"
-                      fill={badgeFill}
-                      stroke={
-                        isAltVariant
-                          ? branchStrokeColor
-                          : stage.variantDiffersFromBaseline
-                          ? lane.color
-                          : 'none'
-                      }
-                      strokeWidth="0.6"
-                    />
-                    <text
-                      x={CARD_W - 10 - badgeWidth / 2}
-                      y="20"
-                      textAnchor="middle"
-                      fill={badgeTextFill}
-                      fontSize="8.5"
-                      fontWeight="700"
-                      fontFamily="JetBrains Mono, monospace"
-                    >
-                      {badgeText.length > 20 ? `${badgeText.slice(0, 18)}…` : badgeText}
-                    </text>
+                    {showBadge && (
+                      <>
+                        <rect
+                          x={CARD_W - badgeWidth - 10}
+                          y="9"
+                          width={badgeWidth}
+                          height="16"
+                          rx="4"
+                          fill={badgeFill}
+                          stroke={
+                            isAltVariant
+                              ? branchStrokeColor
+                              : stage.variantDiffersFromBaseline
+                              ? lane.color
+                              : 'none'
+                          }
+                          strokeWidth="0.6"
+                        />
+                        <text
+                          x={CARD_W - 10 - badgeWidth / 2}
+                          y="20"
+                          textAnchor="middle"
+                          fill={badgeTextFill}
+                          fontSize="8.5"
+                          fontWeight="700"
+                          fontFamily="JetBrains Mono, monospace"
+                        >
+                          {badgeText.length > 20 ? `${badgeText.slice(0, 18)}…` : badgeText}
+                        </text>
+                      </>
+                    )}
 
                     {/* Node Title */}
                     <text
@@ -2839,8 +2988,8 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                       {displayTitleText}
                     </text>
 
-                    {/* Subtitle / Process Specs */}
-                    {showToolInfo && (
+                    {/* Subtitle / Process Specs (replaced by block steps list in By Block mode) */}
+                    {(isBlockCard ? Boolean(subtitleText) : showToolInfo) && (
                       <text
                         x={PAD_X - 4}
                         y="35"

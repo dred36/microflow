@@ -308,6 +308,10 @@ const STEP_TYPE_BADGES: Record<
     label: 'Tape & Frame',
     cls: 'bg-blue-500/15 text-blue-300 border-blue-500/35',
   },
+  'edge-trim': {
+    label: 'Edge Trim',
+    cls: 'bg-lime-500/15 text-lime-300 border-lime-500/35',
+  },
   anneal: {
     label: 'Anneal',
     cls: 'bg-purple-500/15 text-purple-300 border-purple-500/35',
@@ -328,6 +332,7 @@ const QUICK_ADD_TYPES: ProcessStepType[] = [
   'bonding',
   'dicing',
   'tape-frame',
+  'edge-trim',
   'anneal',
 ];
 
@@ -486,7 +491,41 @@ function createDefaultStep(
         id,
         title: getDefaultStepTitle('anneal'),
         type: 'anneal',
+        side: 'front',
         enabled: true,
+        anneal: {
+          mode: 'anneal',
+          method: 'furnace',
+          temperatureC: 950,
+          durationMin: 30,
+          ambient: 'N₂',
+          targetMaterialId: 'all',
+          shrinkagePercent: 0,
+          diffusionDepth: 300,
+          lateralFactor: 0.8,
+          dopantMaterialId: 'mat_si_n',
+          maskedByOtherLayers: true,
+          reflowStrength: 60,
+          conserveVolume: true,
+        },
+      };
+    case 'edge-trim':
+      return {
+        id,
+        title: getDefaultStepTitle('edge-trim'),
+        type: 'edge-trim',
+        side: 'front',
+        enabled: true,
+        edgeTrim: {
+          method: 'blade',
+          trimWidthMm: 1.5,
+          depthMode: 'partial-depth',
+          trimDepthUm: 100,
+          targetMaterialId: 'all',
+          sidewallAngle: 90,
+          edgeFinish: 'chamfered',
+          includeUpperLayers: true,
+        },
       };
     default:
       return {
@@ -4219,6 +4258,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   <option value="bonding">Bonding</option>
                   <option value="dicing">Dicing</option>
                   <option value="tape-frame">Tape &amp; Frame</option>
+                  <option value="edge-trim">Edge Trim</option>
                   <option value="anneal">Anneal</option>
                 </select>
 

@@ -4,8 +4,18 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { ProcessFlow, SubstrateLayer, VariableUnit } from '../types/microfab';
+import {
+  ProcessFlow,
+  SubstrateLayer,
+  VariableUnit,
+  WaferEdgeBevelProfile,
+  WaferEdgeConfig,
+} from '../types/microfab';
 import { getMaterialById } from '../lib/materials';
+import {
+  resolveWaferEdgeConfig,
+  resolveWaferCoreLayerIndex,
+} from '../lib/waferEdgeSimulator';
 import { ThicknessUnit, formatThickness, formatCleanDecimal, getUnitLabel } from '../lib/units';
 import { resolveFlowParameters } from '../lib/variableUtils';
 import {
@@ -19,6 +29,7 @@ import {
   ArrowUp,
   ArrowDown,
   Copy,
+  ArrowUpRight,
 } from 'lucide-react';
 
 interface SubstrateEditorProps {
@@ -28,6 +39,7 @@ interface SubstrateEditorProps {
   onOpenMaterialsModal: () => void;
   onCreateVariable?: (name: string, value: number, unit: VariableUnit, description?: string) => void;
   onOpenVariablesModal?: () => void;
+  onOpenWaferEdgeModal?: () => void;
 }
 
 export const SUBSTRATE_PRESETS: {
@@ -145,6 +157,7 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
   onOpenMaterialsModal,
   onCreateVariable,
   onOpenVariablesModal,
+  onOpenWaferEdgeModal,
 }) => {
   const [waferBindOpen, setWaferBindOpen] = useState(false);
   const formatWidthUm = (widthNm: number): string =>
@@ -438,6 +451,241 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
             />
           )}
         </div>
+
+        {/* Starting Material Wafer Edge Profile */}
+        {(() => {
+          const edgeCfg = resolveWaferEdgeConfig(flow);
+          const coreIdx = resolveWaferCoreLayerIndex(
+            layers,
+            flow.materials,
+            edgeCfg.coreLayerId
+          );
+          const hasUpperLayers = coreIdx < layers.length - 1;
+          const hasLowerLayers = coreIdx > 0;
+          const updateEdgeCfg = (patch: Partial<WaferEdgeConfig>) => {
+            onUpdateFlow({
+              ...flow,
+              waferEdge: {
+                ...(flow.waferEdge || {}),
+                ...patch,
+              },
+            });
+          };
+          const defaultUpperInset = Math.max(edgeCfg.bevelWidthMm + 0.15, 0.65);
+          const defaultLowerInset = +(edgeCfg.bevelWidthMm * 0.45).toFixed(2);
+          const bevelOptions: { id: WaferEdgeBevelProfile; label: string; path: string }[] = [
+            { id: 'rounded', label: 'Rounded', path: 'M 4 4 L 22 4 Q 36 4 36 14 Q 36 24 22 24 L 4 24 Z' },
+            { id: 'chamfered', label: 'Chamfered', path: 'M 4 4 L 20 4 L 34 11 L 36 14 L 34 17 L 20 24 L 4 24 Z' },
+            { id: 'square', label: 'Square', path: 'M 4 4 L 33 4 L 36 7 L 36 21 L 33 24 L 4 24 Z' },
+          ];
+          return (
+            <div className="p-2 rounded-lg bg-slate-950/70 border border-slate-800 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-slate-300">
+                  Starting Wafer Edge Profile
+                </span>
+                {onOpenWaferEdgeModal && (
+                  <button
+                    type="button"
+                    onClick={onOpenWaferEdgeModal}
+                    className="flex items-center gap-0.5 text-[10px] font-medium text-sky-400 hover:text-sky-300 transition-colors"
+                    title="Open Wafer Edge & Bevel Inspector"
+                  >
+                    <span>Inspect Edge</span>
+                    <ArrowUpRight className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              {/* Wafer Diameter */}
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[10px] text-slate-400">Diameter</span>
+                <div className="grid grid-cols-4 gap-1">
+                  {[100, 150, 200, 300].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => updateEdgeCfg({ diameterMm: d })}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums transition-colors ${
+                        edgeCfg.diameterMm === d
+                          ? 'bg-sky-600 text-white'
+                          : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {d}mm
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Bevel Shape */}
+              <div className="grid grid-cols-3 gap-1">
+                {bevelOptions.map((opt) => {
+                  const isActive = edgeCfg.bevelProfile === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => updateEdgeCfg({ bevelProfile: opt.id })}
+                      className={`flex flex-col items-center gap-1 py-1.5 px-1 rounded-md border text-[10px] font-medium transition-colors ${
+                        isActive
+                          ? 'bg-sky-600/20 border-sky-500/70 text-sky-200'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                      }`}
+                    >
+                      <svg viewBox="0 0 40 28" className="w-8 h-5">
+                        <path
+                          d={opt.path}
+                          fill={isActive ? '#38bdf8' : '#475569'}
+                          fillOpacity={isActive ? 0.35 : 0.25}
+                          stroke={isActive ? '#7dd3fc' : '#94a3b8'}
+                          strokeWidth="1.5"
+                        />
+                      </svg>
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Bevel Width Slider */}
+              <div className="space-y-0.5">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="text-slate-400">Bevel Width</span>
+                  <span className="font-mono text-sky-400 tabular-nums">
+                    {edgeCfg.bevelWidthMm.toFixed(2)} mm
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.15}
+                  max={1.2}
+                  step={0.05}
+                  value={edgeCfg.bevelWidthMm}
+                  onChange={(e) =>
+                    updateEdgeCfg({ bevelWidthMm: parseFloat(e.target.value) })
+                  }
+                  className="w-full h-1.5 accent-sky-500 cursor-pointer"
+                />
+              </div>
+
+              {/* Optional Starting Layer Edge Insets when multi-layer */}
+              {(hasUpperLayers || hasLowerLayers) && (
+                <div className="pt-1.5 border-t border-slate-800/80 space-y-1.5">
+                  <div className="flex items-center justify-between text-[9.5px] text-slate-400">
+                    <span>Layer Edge Inset from Apex</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateEdgeCfg({
+                          upperEdgeInsetMm: undefined,
+                          upperEdgeTaperMm: undefined,
+                          lowerEdgeInsetMm: undefined,
+                          lowerEdgeTaperMm: undefined,
+                        })
+                      }
+                      className="text-slate-500 hover:text-sky-400"
+                    >
+                      Auto
+                    </button>
+                  </div>
+                  {hasUpperLayers && (
+                    <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-slate-400">Upper Inset (mm)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={4}
+                          step={0.05}
+                          value={
+                            edgeCfg.upperEdgeInsetMm !== undefined
+                              ? edgeCfg.upperEdgeInsetMm
+                              : +defaultUpperInset.toFixed(2)
+                          }
+                          onChange={(e) => {
+                            const v = parseFloat(e.target.value);
+                            if (Number.isFinite(v)) {
+                              updateEdgeCfg({ upperEdgeInsetMm: Math.max(0, Math.min(4, v)) });
+                            }
+                          }}
+                          className="w-full px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100 font-mono text-[10.5px] tabular-nums focus:outline-none focus:border-sky-500"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-slate-400">Upper Taper (mm)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={2}
+                          step={0.05}
+                          value={
+                            edgeCfg.upperEdgeTaperMm !== undefined
+                              ? edgeCfg.upperEdgeTaperMm
+                              : 0.15
+                          }
+                          onChange={(e) => {
+                            const v = parseFloat(e.target.value);
+                            if (Number.isFinite(v)) {
+                              updateEdgeCfg({ upperEdgeTaperMm: Math.max(0, Math.min(2, v)) });
+                            }
+                          }}
+                          className="w-full px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100 font-mono text-[10.5px] tabular-nums focus:outline-none focus:border-sky-500"
+                        />
+                      </label>
+                    </div>
+                  )}
+                  {hasLowerLayers && (
+                    <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-slate-400">Lower Inset (mm)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={4}
+                          step={0.05}
+                          value={
+                            edgeCfg.lowerEdgeInsetMm !== undefined
+                              ? edgeCfg.lowerEdgeInsetMm
+                              : defaultLowerInset
+                          }
+                          onChange={(e) => {
+                            const v = parseFloat(e.target.value);
+                            if (Number.isFinite(v)) {
+                              updateEdgeCfg({ lowerEdgeInsetMm: Math.max(0, Math.min(4, v)) });
+                            }
+                          }}
+                          className="w-full px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100 font-mono text-[10.5px] tabular-nums focus:outline-none focus:border-sky-500"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-slate-400">Lower Taper (mm)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={2}
+                          step={0.05}
+                          value={
+                            edgeCfg.lowerEdgeTaperMm !== undefined
+                              ? edgeCfg.lowerEdgeTaperMm
+                              : +Math.max(0.12, edgeCfg.bevelWidthMm * 0.55).toFixed(2)
+                          }
+                          onChange={(e) => {
+                            const v = parseFloat(e.target.value);
+                            if (Number.isFinite(v)) {
+                              updateEdgeCfg({ lowerEdgeTaperMm: Math.max(0, Math.min(2, v)) });
+                            }
+                          }}
+                          className="w-full px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100 font-mono text-[10.5px] tabular-nums focus:outline-none focus:border-sky-500"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Visual Layer Stack Bar Preview */}
         <div className="p-2 rounded-lg bg-slate-950/70 border border-slate-800 space-y-1.5">

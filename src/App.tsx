@@ -725,6 +725,68 @@ export default function App() {
     setPickReleaseMode(false);
   }, [activeStepIndex, isSacrificialReleaseStep]);
 
+  const isSpinCoatStep = Boolean(
+    activeStep &&
+      ((activeStep.type === 'deposition' &&
+        (activeStep.deposition?.depositionType === 'spin-coat' ||
+          activeStep.deposition?.method === 'Spin Coat')) ||
+        (activeStep.type === 'lithography' &&
+          (activeStep.lithography?.coatMethod ?? 'spin-coat') !== 'dry-film'))
+  );
+  const [pickRefPlaneMode, setPickRefPlaneMode] = useState<boolean>(false);
+
+  useEffect(() => {
+    setPickRefPlaneMode(false);
+  }, [activeStepIndex, isSpinCoatStep]);
+
+  const activeRefPlaneY = useMemo(() => {
+    if (!isSpinCoatStep || !activeStep) return null;
+    const raw =
+      activeStep.type === 'deposition'
+        ? activeStep.deposition?.spinCoatRefPlaneY
+        : activeStep.lithography?.spinCoatRefPlaneY;
+    return raw !== undefined && Number.isFinite(raw) ? raw : null;
+  }, [isSpinCoatStep, activeStep]);
+
+  const handleTogglePickRefPlaneMode = useCallback(() => {
+    setPickRefPlaneMode((prev) => !prev);
+  }, []);
+
+  const handlePickRefPlaneY = useCallback(
+    (yNm: number) => {
+      if (!activeStep || !isSpinCoatStep) return;
+      if (activeStep.type === 'deposition') {
+        handleUpdateStep({
+          ...activeStep,
+          deposition: {
+            ...(activeStep.deposition || {
+              method: 'Spin Coat',
+              depositionType: 'spin-coat',
+              thickness: activeStep.thickness || 200,
+            }),
+            spinCoatRefPlaneY: yNm,
+          },
+        });
+      } else if (activeStep.type === 'lithography') {
+        handleUpdateStep({
+          ...activeStep,
+          lithography: {
+            ...(activeStep.lithography || {
+              resistMaterialId: 'mat_pr_pos',
+              resistThickness: 1000,
+              polarity: 'positive',
+              windows: [],
+              sidewallAngle: 90,
+              exposureMethod: 'UV Contact (365nm)',
+            }),
+            spinCoatRefPlaneY: yNm,
+          },
+        });
+      }
+    },
+    [activeStep, isSpinCoatStep]
+  );
+
   const activeReleaseConfig = useMemo(() => {
     if (!isSacrificialReleaseStep || !activeStep?.strip) return null;
     return {
@@ -2471,6 +2533,10 @@ export default function App() {
               preReleasePolygons={preReleasePolygons}
               pickReleaseMode={pickReleaseMode}
               onTogglePickReleaseMode={handleTogglePickReleaseMode}
+              pickRefPlaneMode={pickRefPlaneMode}
+              onTogglePickRefPlaneMode={handleTogglePickRefPlaneMode}
+              onPickRefPlaneY={handlePickRefPlaneY}
+              activeRefPlaneY={activeRefPlaneY}
               onAddReleaseRegion={handleAddReleaseRegion}
               onUpdateReleaseRegion={handleUpdateReleaseRegion}
               onRemoveReleaseRegion={handleRemoveReleaseRegion}
@@ -2511,6 +2577,7 @@ export default function App() {
                   onOpenMaterialsModal={() => setShowMaterials(true)}
                   onCreateVariable={handleCreateVariable}
                   onOpenVariablesModal={() => setShowVariables(true)}
+                  onOpenWaferEdgeModal={() => setShowEdgeSimulator(true)}
                 />
               ) : activeStep ? (
                 <StepEditor
@@ -2547,6 +2614,8 @@ export default function App() {
                   onOpenVariantManager={() => setShowVariantManager(true)}
                   pickReleaseMode={pickReleaseMode}
                   onTogglePickReleaseMode={handleTogglePickReleaseMode}
+                  pickRefPlaneMode={pickRefPlaneMode}
+                  onTogglePickRefPlaneMode={handleTogglePickRefPlaneMode}
                   isMaskTrackOpen={isMaskTrackOpen}
                   onToggleMaskTrack={() => setIsMaskTrackOpen((prev) => !prev)}
                   onOpenEdgeSimulator={() => setShowEdgeSimulator(true)}

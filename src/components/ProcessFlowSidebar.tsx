@@ -108,6 +108,7 @@ import {
   CornerDownRight,
   ArrowUpRight,
   Cpu,
+  Crop,
 } from 'lucide-react';
 
 interface ProcessFlowSidebarProps {
@@ -769,6 +770,8 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
         return <Slice className="w-3.5 h-3.5 text-orange-400" />;
       case 'tape-frame':
         return <Frame className="w-3.5 h-3.5 text-sky-300" />;
+      case 'edge-trim':
+        return <Crop className="w-3.5 h-3.5 text-lime-400" />;
       case 'anneal':
         return <Sliders className="w-3.5 h-3.5 text-purple-400" />;
       default:
@@ -949,8 +952,44 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
           id,
           title: getDefaultStepTitle('anneal'),
           type: 'anneal',
+          side: 'front',
           enabled: true,
           blockId: blockId || undefined,
+          anneal: {
+            mode: 'anneal',
+            method: 'furnace',
+            temperatureC: 950,
+            durationMin: 30,
+            ambient: 'N₂',
+            targetMaterialId: 'all',
+            shrinkagePercent: 0,
+            diffusionDepth: 300,
+            lateralFactor: 0.8,
+            dopantMaterialId: 'mat_si_n',
+            maskedByOtherLayers: true,
+            reflowStrength: 60,
+            conserveVolume: true,
+          },
+        };
+        break;
+      case 'edge-trim':
+        newStep = {
+          id,
+          title: getDefaultStepTitle('edge-trim'),
+          type: 'edge-trim',
+          side: 'front',
+          enabled: true,
+          blockId: blockId || undefined,
+          edgeTrim: {
+            method: 'blade',
+            trimWidthMm: 1.5,
+            depthMode: 'partial-depth',
+            trimDepthUm: 100,
+            targetMaterialId: 'all',
+            sidewallAngle: 90,
+            edgeFinish: 'chamfered',
+            includeUpperLayers: true,
+          },
         };
         break;
       default:
@@ -1835,7 +1874,29 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
                         step.tapeFrame?.thickness || 600,
                         thicknessUnit
                       )}`)}
-                {step.type === 'anneal' && 'Thermal Anneal'}
+                {step.type === 'anneal' && (() => {
+                  const a = step.anneal;
+                  if (!a) return 'Thermal Anneal';
+                  const tempTag = a.temperatureC ? ` · ${a.temperatureC}°C` : '';
+                  if (a.mode === 'reflow') {
+                    return `Reflow (${a.reflowStrength ?? 60}%)${tempTag}`;
+                  }
+                  if (a.mode === 'diffusion') {
+                    return `Diffusion · ${formatThickness(a.diffusionDepth ?? 300, thicknessUnit)}${tempTag}`;
+                  }
+                  return `Anneal${a.shrinkagePercent ? ` · -${a.shrinkagePercent}%` : ''}${tempTag}`;
+                })()}
+                {step.type === 'edge-trim' && (() => {
+                  const et = step.edgeTrim;
+                  const w = (et?.trimWidthMm ?? 1.5).toFixed(2);
+                  const d =
+                    et?.depthMode === 'through-core'
+                      ? 'through-wafer'
+                      : et?.depthMode === 'remove-top-layers'
+                      ? 'top layers'
+                      : `${et?.trimDepthUm ?? 100} µm deep`;
+                  return `Edge Trim (${et?.method || 'blade'}) · ${w} mm · ${d}`;
+                })()}
               </div>
 
               {/* Inline Step Variant Switcher */}
@@ -4298,6 +4359,26 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
               <div>
                 <div className="font-medium">Tape &amp; Frame</div>
                 <div className="text-[10px] text-slate-500">Mount on dicing/BG tape &amp; ring frame, or UV demount</div>
+              </div>
+            </button>
+            <button
+              onClick={() => handleAddStep('anneal')}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-left hover:bg-slate-800 text-slate-200"
+            >
+              <Sliders className="w-4 h-4 text-purple-400" />
+              <div>
+                <div className="font-medium">Thermal (Anneal / Diffusion / Reflow)</div>
+                <div className="text-[10px] text-slate-500">Densification, dopant drive-in &amp; PSG/BPSG/PR reflow</div>
+              </div>
+            </button>
+            <button
+              onClick={() => handleAddStep('edge-trim')}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-left hover:bg-slate-800 text-slate-200"
+            >
+              <Crop className="w-4 h-4 text-lime-400" />
+              <div>
+                <div className="font-medium">Wafer Edge Trimming</div>
+                <div className="text-[10px] text-slate-500">Trim outer perimeter rim via blade, grind, laser or plasma</div>
               </div>
             </button>
             <button

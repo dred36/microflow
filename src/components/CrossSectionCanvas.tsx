@@ -259,6 +259,10 @@ interface CrossSectionCanvasProps {
   preReleasePolygons?: RenderedPolygon[];
   pickReleaseMode?: boolean;
   onTogglePickReleaseMode?: () => void;
+  pickRefPlaneMode?: boolean;
+  onTogglePickRefPlaneMode?: () => void;
+  onPickRefPlaneY?: (yNm: number) => void;
+  activeRefPlaneY?: number | null;
   onAddReleaseRegion?: (region: {
     xStart: number;
     xEnd: number;
@@ -355,6 +359,10 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
   preReleasePolygons,
   pickReleaseMode = false,
   onTogglePickReleaseMode,
+  pickRefPlaneMode = false,
+  onTogglePickRefPlaneMode,
+  onPickRefPlaneY,
+  activeRefPlaneY = null,
   onAddReleaseRegion,
   onUpdateReleaseRegion,
   onRemoveReleaseRegion,
@@ -1988,6 +1996,8 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
           setReleaseDragSelection(null);
         } else if (pickReleaseMode && onTogglePickReleaseMode) {
           onTogglePickReleaseMode();
+        } else if (pickRefPlaneMode && onTogglePickRefPlaneMode) {
+          onTogglePickRefPlaneMode();
         } else if (zoomSelection) {
           setZoomSelection(null);
         } else if (regionZoomMode) {
@@ -2208,6 +2218,56 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
       return false;
     },
     [releaseSourceMesh]
+  );
+
+  // Horizontal interface planes extracted from the cross-section for snapping the spin-coat reference plane picker
+  const refPlaneSnapYs = useMemo(() => {
+    const counts = new Map<number, number>();
+    const addY = (val: number | undefined, weight: number = 1) => {
+      if (val === undefined || !Number.isFinite(val)) return;
+      const key = Math.round(val);
+      counts.set(key, (counts.get(key) || 0) + weight);
+    };
+    addY(0, 10);
+    if (substrateTopY !== undefined) addY(substrateTopY, 10);
+    if (mesh?.columns) {
+      for (const col of mesh.columns) {
+        for (const seg of col.segments) {
+          addY(seg.yBottom);
+          addY(seg.yTop);
+        }
+      }
+    }
+    const candidates: number[] = [];
+    counts.forEach((cnt, y) => {
+      if (cnt >= 2) candidates.push(y);
+    });
+    candidates.sort((a, b) => a - b);
+    return candidates;
+  }, [mesh, substrateTopY]);
+
+  const resolveSnappedRefPlane = useCallback(
+    (worldY: number): { y: number; snapped: boolean } => {
+      if (refPlaneSnapYs.length === 0) {
+        return { y: Math.round(worldY), snapped: false };
+      }
+      const targetScreenY = toScreen(0, worldY).y;
+      const snapPx = 14 / Math.max(0.12, latestZoomRef.current);
+      let bestY = Math.round(worldY);
+      let bestDistPx = Infinity;
+      for (const candY of refPlaneSnapYs) {
+        const dPx = Math.abs(toScreen(0, candY).y - targetScreenY);
+        if (dPx < bestDistPx) {
+          bestDistPx = dPx;
+          bestY = candY;
+        }
+      }
+      if (bestDistPx <= snapPx) {
+        return { y: bestY, snapped: true };
+      }
+      return { y: Math.round(worldY), snapped: false };
+    },
+    [refPlaneSnapYs, toScreen]
   );
 
   const findPickablePolygonAtPoint = useCallback(
@@ -2987,6 +3047,16 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
     }
 
     const svgP = clientToSvg(e.clientX, e.clientY);
+
+    if (pickRefPlaneMode && svgP && onPickRefPlaneY) {
+      const unscaledX = (svgP.x - curPanX) / curZoom;
+      const unscaledY = (svgP.y - curPanY) / curZoom;
+      const worldPt = toWorld(unscaledX, unscaledY);
+      const { y: snappedY } = resolveSnappedRefPlane(worldPt.y);
+      onPickRefPlaneY(snappedY);
+      if (onTogglePickRefPlaneMode) onTogglePickRefPlaneMode();
+      return;
+    }
 
     if (pickReleaseMode && svgP) {
       setReleaseDragSelection({
@@ -4458,7 +4528,7 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
             ? 'cursor-row-resize'
             : piecewiseMode === 'custom' && customZEditing && customZTool === 'select-zone'
             ? 'cursor-pointer'
-            : pickReleaseMode || measureMode || stackProbeMode
+            : pickReleaseMode || pickRefPlaneMode || measureMode || stackProbeMode
             ? 'cursor-crosshair'
             : isPanning
             ? 'cursor-grabbing'
@@ -5738,6 +5808,66 @@ export const CrossSectionCanvas: React.FC<CrossSectionCanvasProps> = ({
                       </g>
                     );
                   })}
+                </g>
+              );
+            })()}
+
+            {/* Spin-Coat Reference Plane Guide Line (saved or live cursor preview with plane snapping) */}
+            {(() => {
+              const liveSnap =
+                pickRefPlaneMode && hoverWorldPos
+                  ? resolveSnappedRefPlane(hoverWorldPos.y)
+                  : null;
+              const refLineYVal = liveSnap
+                ? liveSnap.y
+                : activeRefPlaneY !== null && activeRefPlaneY !== undefined
+                ? activeRefPlaneY
+                : null;
+              const isSnapped = Boolean(liveSnap?.snapped);
+              if (refLineYVal === null || !Number.isFinite(refLineYVal)) return null;
+              const invZ = 1 / Math.max(0.12, zoom);
+              const xLeft = toScreen(0, 0).x;
+              const xRight = toScreen(waferWidth, 0).x;
+              const ry = toScreen(0, refLineYVal).y;
+              const label = pickRefPlaneMode
+                ? `Set Ref Y: ${formatThickness(refLineYVal, thicknessUnit)}${isSnapped ? ' (snapped)' : ''}`
+                : `Ref Plane: ${formatThickness(refLineYVal, thicknessUnit)}`;
+              const lw = Math.max(96, label.length * 5.6 + 14) * invZ;
+              const lh = 15 * invZ;
+              const accent = isSnapped ? '#22d3ee' : pickRefPlaneMode ? '#38bdf8' : '#0ea5e9';
+              return (
+                <g id="spin-coat-ref-plane-guide" pointerEvents="none">
+                  <line
+                    x1={xLeft - 14 * invZ}
+                    y1={ry}
+                    x2={xRight + 14 * invZ}
+                    y2={ry}
+                    stroke={accent}
+                    strokeWidth={(isSnapped ? 2.2 : 1.5) * invZ}
+                    strokeDasharray={isSnapped ? undefined : `${6 * invZ} ${4 * invZ}`}
+                    opacity={pickRefPlaneMode ? 0.95 : 0.78}
+                  />
+                  <rect
+                    x={xLeft + 4 * invZ}
+                    y={ry - lh - 3 * invZ}
+                    width={lw}
+                    height={lh}
+                    rx={3 * invZ}
+                    fill={isLightCanvas ? '#f0f9ff' : '#082f49'}
+                    stroke={accent}
+                    strokeWidth={0.9 * invZ}
+                    opacity={0.94}
+                  />
+                  <text
+                    x={xLeft + 10 * invZ}
+                    y={ry - 6.5 * invZ}
+                    fill={isLightCanvas ? '#0369a1' : '#7dd3fc'}
+                    fontSize={8.8 * invZ}
+                    fontFamily="JetBrains Mono, monospace"
+                    fontWeight="600"
+                  >
+                    {label}
+                  </text>
                 </g>
               );
             })()}

@@ -652,8 +652,10 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
       | 'etch'
       | 'strip'
       | 'cmp'
+      | 'anneal'
       | 'bonding'
       | 'dicing'
+      | 'edgeTrim'
       | 'tapeFrame'
       | 'toolRecipe'
     >,
@@ -731,9 +733,30 @@ export const VariantManagerModal: React.FC<VariantManagerModalProps> = ({
       return `${sideTag}${v.tapeFrame?.action === 'demount' ? 'UV Demount' : 'Mount Tape'}`;
     }
     if (v.type === 'anneal') {
-      return `${sideTag}Thermal Anneal${
-        v.toolRecipe?.temperature ? ` · ${v.toolRecipe.temperature}` : ''
-      }`;
+      const a = v.anneal;
+      const tempTag = a?.temperatureC
+        ? ` · ${a.temperatureC}°C`
+        : v.toolRecipe?.temperature
+        ? ` · ${v.toolRecipe.temperature}`
+        : '';
+      if (a?.mode === 'reflow') {
+        return `${sideTag}Reflow (${a.reflowStrength ?? 60}%)${tempTag}`;
+      }
+      if (a?.mode === 'diffusion') {
+        return `${sideTag}Diffusion · ${formatThickness(a.diffusionDepth ?? 300, thicknessUnit)}${tempTag}`;
+      }
+      return `${sideTag}Thermal Anneal${a?.shrinkagePercent ? ` · -${a.shrinkagePercent}%` : ''}${tempTag}`;
+    }
+    if (v.type === 'edge-trim') {
+      const et = v.edgeTrim;
+      const w = (et?.trimWidthMm ?? 1.5).toFixed(2);
+      const d =
+        et?.depthMode === 'through-core'
+          ? 'through-wafer'
+          : et?.depthMode === 'remove-top-layers'
+          ? 'top layers'
+          : `${et?.trimDepthUm ?? 50} µm`;
+      return `${sideTag}Edge Trim (${et?.method || 'blade'}) · ${w} mm · ${d}`;
     }
     return `${sideTag}${v.type}`;
   };

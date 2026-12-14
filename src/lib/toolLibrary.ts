@@ -30,8 +30,9 @@ export const PROCESS_MECHANISM_OPTIONS: MechanismOption[] = [
   { value: 'cmp', label: 'Grind / Polish / Planarize (CMP)', shortLabel: 'CMP / Grind' },
   { value: 'bonding', label: 'Wafer Bonding', shortLabel: 'Bonding' },
   { value: 'dicing', label: 'Wafer Dicing', shortLabel: 'Dicing' },
+  { value: 'edge-trim', label: 'Wafer Edge Trimming', shortLabel: 'Edge Trim' },
   { value: 'tape-frame', label: 'Tape & Frame', shortLabel: 'Tape & Frame' },
-  { value: 'anneal', label: 'Thermal Anneal / Drive-In', shortLabel: 'Anneal' },
+  { value: 'anneal', label: 'Thermal Anneal / Diffusion / Reflow', shortLabel: 'Thermal' },
   { value: 'substrate', label: 'Substrate Prep / Clean', shortLabel: 'Substrate' },
 ];
 
@@ -89,13 +90,24 @@ export const SUB_MECHANISM_OPTIONS: Record<ProcessStepType, SubMechanismOption[]
     { value: 'stealth', label: 'Stealth Dicing' },
     { value: 'plasma', label: 'Plasma Dicing (DRIE)' },
   ],
+  'edge-trim': [
+    { value: 'blade', label: 'Mechanical Blade Edge Trim' },
+    { value: 'grinding', label: 'Edge Grinding / Wheel Trim' },
+    { value: 'laser', label: 'Laser Edge Trimming' },
+    { value: 'plasma', label: 'Plasma Edge Exclusion Etch' },
+  ],
   'tape-frame': [
     { value: 'mount', label: 'Mount on Tape & Frame' },
     { value: 'demount', label: 'UV Demount / Release' },
   ],
   anneal: [
-    { value: 'furnace', label: 'Tube Furnace Anneal' },
+    { value: 'anneal', label: 'Thermal Annealing' },
+    { value: 'diffusion', label: 'Thermal Diffusion / Drive-In' },
+    { value: 'reflow', label: 'Thermal Reflow (PSG / BPSG / PR)' },
+    { value: 'furnace', label: 'Tube Furnace' },
     { value: 'rta', label: 'Rapid Thermal Anneal (RTA)' },
+    { value: 'forming-gas', label: 'Forming Gas Anneal' },
+    { value: 'laser', label: 'Laser Anneal' },
   ],
   substrate: [{ value: 'rca-clean', label: 'RCA Clean / Wafer Prep' }],
 };
@@ -151,7 +163,7 @@ export const DEFAULT_CLEANROOM_TOOLS: CleanroomTool[] = [
     waferSize: '100 / 150 mm (25-wafer boat)',
     capabilities: [
       { mechanism: 'deposition', subMechanisms: ['LPCVD'] },
-      { mechanism: 'anneal', subMechanisms: ['furnace'] },
+      { mechanism: 'anneal', subMechanisms: ['anneal', 'diffusion', 'reflow', 'furnace', 'forming-gas'] },
     ],
     defaultRecipe: {
       toolName: 'Tystar Titan LPCVD Furnace',
@@ -173,7 +185,7 @@ export const DEFAULT_CLEANROOM_TOOLS: CleanroomTool[] = [
     waferSize: '100 / 150 mm',
     capabilities: [
       { mechanism: 'deposition', subMechanisms: ['Thermal Oxidation'] },
-      { mechanism: 'anneal', subMechanisms: ['furnace'] },
+      { mechanism: 'anneal', subMechanisms: ['anneal', 'diffusion', 'reflow', 'furnace'] },
     ],
     defaultRecipe: {
       toolName: 'Tystar Dry/Wet Oxidation Furnace',
@@ -212,7 +224,7 @@ export const DEFAULT_CLEANROOM_TOOLS: CleanroomTool[] = [
     category: 'CVD & Thermal',
     bayLocation: 'Bay 1 · Thermal',
     waferSize: '100 / 150 / 200 mm',
-    capabilities: [{ mechanism: 'anneal', subMechanisms: ['rta'] }],
+    capabilities: [{ mechanism: 'anneal', subMechanisms: ['anneal', 'diffusion', 'reflow', 'rta', 'forming-gas'] }],
     defaultRecipe: {
       toolName: 'Allwin21 AccuThermo RTA',
       gases: 'N₂: 5 slm (or Forming Gas 5% H₂/N₂)',
@@ -687,10 +699,21 @@ export function getStepMechanismContext(step: ProcessStep): StepMechanismContext
         subMechanisms.push(step.dicing.method);
       }
       break;
+    case 'edge-trim':
+      if (step.edgeTrim?.method) {
+        subMechanisms.push(step.edgeTrim.method);
+      }
+      break;
     case 'tape-frame':
       subMechanisms.push(step.tapeFrame?.action || 'mount');
       break;
     case 'anneal':
+      if (step.anneal?.mode) {
+        subMechanisms.push(step.anneal.mode);
+      }
+      if (step.anneal?.method) {
+        subMechanisms.push(step.anneal.method);
+      }
       break;
     case 'substrate':
       subMechanisms.push('rca-clean');

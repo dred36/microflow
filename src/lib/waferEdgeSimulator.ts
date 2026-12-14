@@ -154,6 +154,10 @@ export interface ResolvedWaferEdgeConfig {
   coreLayerId?: string;
   bevelProfile: WaferEdgeBevelProfile;
   bevelWidthMm: number;
+  upperEdgeInsetMm?: number;
+  upperEdgeTaperMm?: number;
+  lowerEdgeInsetMm?: number;
+  lowerEdgeTaperMm?: number;
   viewSpanMm: number;
 }
 
@@ -199,6 +203,22 @@ export function resolveWaferEdgeConfig(
   const coreLayerId = src.coreLayerId ? src.coreLayerId : undefined;
   const bevelProfile: WaferEdgeBevelProfile = src.bevelProfile ?? 'rounded';
   const bevelWidthMm = Math.max(0.15, Math.min(1.2, src.bevelWidthMm ?? 0.45));
+  const upperEdgeInsetMm =
+    src.upperEdgeInsetMm !== undefined && Number.isFinite(src.upperEdgeInsetMm)
+      ? Math.max(0, Math.min(4.0, src.upperEdgeInsetMm))
+      : undefined;
+  const upperEdgeTaperMm =
+    src.upperEdgeTaperMm !== undefined && Number.isFinite(src.upperEdgeTaperMm)
+      ? Math.max(0, Math.min(2.0, src.upperEdgeTaperMm))
+      : undefined;
+  const lowerEdgeInsetMm =
+    src.lowerEdgeInsetMm !== undefined && Number.isFinite(src.lowerEdgeInsetMm)
+      ? Math.max(0, Math.min(4.0, src.lowerEdgeInsetMm))
+      : undefined;
+  const lowerEdgeTaperMm =
+    src.lowerEdgeTaperMm !== undefined && Number.isFinite(src.lowerEdgeTaperMm)
+      ? Math.max(0, Math.min(2.0, src.lowerEdgeTaperMm))
+      : undefined;
   const viewSpanMm = Math.max(3.0, Math.min(8.0, src.viewSpanMm ?? 5.5));
   return {
     diameterMm,
@@ -207,6 +227,10 @@ export function resolveWaferEdgeConfig(
     coreLayerId,
     bevelProfile,
     bevelWidthMm,
+    upperEdgeInsetMm,
+    upperEdgeTaperMm,
+    lowerEdgeInsetMm,
+    lowerEdgeTaperMm,
     viewSpanMm,
   };
 }
@@ -1107,9 +1131,17 @@ function simulateWaferEdgeInternal(
     // Upper substrate layers (above core, e.g. BOX + SOI device layer) inset inside the bevel shoulder
     const upperLayers: EdgeFilmSegment[] = [];
     if (upperSubLayers.length > 0) {
-      const soiEdgeInsetMm = Math.max(config.bevelWidthMm + 0.15, 0.65);
+      const soiEdgeInsetMm =
+        config.upperEdgeInsetMm !== undefined
+          ? config.upperEdgeInsetMm
+          : Math.max(config.bevelWidthMm + 0.15, 0.65);
+      const upperTaperMm =
+        config.upperEdgeTaperMm !== undefined ? config.upperEdgeTaperMm : 0.15;
       if (distFromEdgeMm >= soiEdgeInsetMm) {
-        const taper = Math.min(1, (distFromEdgeMm - soiEdgeInsetMm) / 0.15);
+        const taper =
+          upperTaperMm > 1e-4
+            ? Math.min(1, (distFromEdgeMm - soiEdgeInsetMm) / upperTaperMm)
+            : 1;
         for (const ul of upperSubLayers) {
           upperLayers.push({
             materialId: ul.materialId,
@@ -1123,13 +1155,19 @@ function simulateWaferEdgeInternal(
     // Lower/backside substrate layers (below core) stack outward from subBotUm downward
     const lowerBackLayers: EdgeFilmSegment[] = [];
     if (lowerSubLayers.length > 0) {
-      const lowerEdgeInsetMm = config.bevelWidthMm * 0.45;
+      const lowerEdgeInsetMm =
+        config.lowerEdgeInsetMm !== undefined
+          ? config.lowerEdgeInsetMm
+          : config.bevelWidthMm * 0.45;
+      const lowerTaperMm =
+        config.lowerEdgeTaperMm !== undefined
+          ? config.lowerEdgeTaperMm
+          : Math.max(0.12, config.bevelWidthMm * 0.55);
       if (distFromEdgeMm >= lowerEdgeInsetMm) {
-        const taper = Math.min(
-          1,
-          (distFromEdgeMm - lowerEdgeInsetMm) /
-            Math.max(0.12, config.bevelWidthMm * 0.55)
-        );
+        const taper =
+          lowerTaperMm > 1e-4
+            ? Math.min(1, (distFromEdgeMm - lowerEdgeInsetMm) / lowerTaperMm)
+            : 1;
         for (let li = lowerSubLayers.length - 1; li >= 0; li--) {
           const ll = lowerSubLayers[li];
           lowerBackLayers.push({
@@ -1857,6 +1895,20 @@ function simulateWaferEdgeInternal(
       const ebrWidthMm = Math.max(0.3, Math.min(6.0, litho.ebrWidthMm ?? 2.0));
       const ebrBacksideRinse = litho.ebrBacksideRinse ?? true;
 
+      const linkedMask = litho.maskId
+        ? flow.masks?.find((m) => m.id === litho.maskId)
+        : undefined;
+      const effectiveMaskField =
+        linkedMask?.maskField || litho.maskField || 'dark-field';
+      const isFieldExposed = effectiveMaskField === 'light-field';
+      const resistPolarity = litho.polarity || 'positive';
+      const isResistClearedInField =
+        (resistPolarity === 'positive' && isFieldExposed) ||
+        (resistPolarity === 'negative' && !isFieldExposed);
+      const maskToneLabel = isFieldExposed ? 'Light-Field' : 'Dark-Field';
+      const polarityLabel =
+        resistPolarity === 'negative' ? 'Negative' : 'Positive';
+
       hardware.ebrActive = ebrEnabled;
       hardware.ebrWidthMm = ebrWidthMm;
       hardware.ebrBacksideRinse = ebrBacksideRinse;
@@ -1877,60 +1929,62 @@ function simulateWaferEdgeInternal(
 
       if (coatMethod === 'dry-film') {
         const cutoff = ebrEnabled ? Math.max(0.8, ebrWidthMm) : 0.8;
-        const activeMask = new Uint8Array(cols.length);
-        const relFrontH = new Float64Array(cols.length);
-        const relBackH = new Float64Array(cols.length);
-        for (let ci = 0; ci < cols.length; ci++) {
-          const col = cols[ci];
-          if (col.isDicedThrough) continue;
-          if (col.distFromEdgeMm >= cutoff) {
-            activeMask[ci] = 1;
-            relFrontH[ci] = getColFrontRelNm(col);
-            relBackH[ci] = getColBackRelNm(col);
-          }
-        }
-        if (coatFront) {
-          const { envBottomNm, hasBridgeCavity } = computeEdgeDryFilmProfile(
-            relFrontH,
-            activeMask,
-            dxMm,
-            laminationSagPct
-          );
-          if (hasBridgeCavity) dfrHasBridge = true;
+        if (!isResistClearedInField) {
+          const activeMask = new Uint8Array(cols.length);
+          const relFrontH = new Float64Array(cols.length);
+          const relBackH = new Float64Array(cols.length);
           for (let ci = 0; ci < cols.length; ci++) {
             const col = cols[ci];
-            if (!activeMask[ci]) continue;
-            const taper = Math.min(1, (col.distFromEdgeMm - cutoff) / 0.12);
-            const airGap = Math.max(0, envBottomNm[ci] - relFrontH[ci]);
-            col.frontLayers = mergeTopLayer(col.frontLayers, {
-              materialId: prMatId,
-              thicknessNm: prThickNm * taper,
-              airGapBelowNm: airGap > 2 ? airGap : undefined,
-              stepId: step.id,
-              isResist: true,
-            });
+            if (col.isDicedThrough) continue;
+            if (col.distFromEdgeMm >= cutoff) {
+              activeMask[ci] = 1;
+              relFrontH[ci] = getColFrontRelNm(col);
+              relBackH[ci] = getColBackRelNm(col);
+            }
           }
-        }
-        if (coatBack) {
-          const { envBottomNm, hasBridgeCavity } = computeEdgeDryFilmProfile(
-            relBackH,
-            activeMask,
-            dxMm,
-            laminationSagPct
-          );
-          if (hasBridgeCavity) dfrHasBridge = true;
-          for (let ci = 0; ci < cols.length; ci++) {
-            const col = cols[ci];
-            if (!activeMask[ci]) continue;
-            const taper = Math.min(1, (col.distFromEdgeMm - cutoff) / 0.12);
-            const airGap = Math.max(0, envBottomNm[ci] - relBackH[ci]);
-            col.backLayers = mergeTopLayer(col.backLayers, {
-              materialId: prMatId,
-              thicknessNm: prThickNm * taper,
-              airGapBelowNm: airGap > 2 ? airGap : undefined,
-              stepId: step.id,
-              isResist: true,
-            });
+          if (coatFront) {
+            const { envBottomNm, hasBridgeCavity } = computeEdgeDryFilmProfile(
+              relFrontH,
+              activeMask,
+              dxMm,
+              laminationSagPct
+            );
+            if (hasBridgeCavity) dfrHasBridge = true;
+            for (let ci = 0; ci < cols.length; ci++) {
+              const col = cols[ci];
+              if (!activeMask[ci]) continue;
+              const taper = Math.min(1, (col.distFromEdgeMm - cutoff) / 0.12);
+              const airGap = Math.max(0, envBottomNm[ci] - relFrontH[ci]);
+              col.frontLayers = mergeTopLayer(col.frontLayers, {
+                materialId: prMatId,
+                thicknessNm: prThickNm * taper,
+                airGapBelowNm: airGap > 2 ? airGap : undefined,
+                stepId: step.id,
+                isResist: true,
+              });
+            }
+          }
+          if (coatBack) {
+            const { envBottomNm, hasBridgeCavity } = computeEdgeDryFilmProfile(
+              relBackH,
+              activeMask,
+              dxMm,
+              laminationSagPct
+            );
+            if (hasBridgeCavity) dfrHasBridge = true;
+            for (let ci = 0; ci < cols.length; ci++) {
+              const col = cols[ci];
+              if (!activeMask[ci]) continue;
+              const taper = Math.min(1, (col.distFromEdgeMm - cutoff) / 0.12);
+              const airGap = Math.max(0, envBottomNm[ci] - relBackH[ci]);
+              col.backLayers = mergeTopLayer(col.backLayers, {
+                materialId: prMatId,
+                thicknessNm: prThickNm * taper,
+                airGapBelowNm: airGap > 2 ? airGap : undefined,
+                stepId: step.id,
+                isResist: true,
+              });
+            }
           }
         }
       } else {
@@ -1962,18 +2016,36 @@ function simulateWaferEdgeInternal(
             }
           }
 
-          const toneFactor =
-            litho.polarity === 'negative' && !ebrEnabled
-              ? d < 1.35
-                ? Math.max(0.35, 1 - Math.max(0, d - 0.8) / 0.65)
-                : 0.92
-              : 1.0;
+          // Determine post-develop resist retention on the wafer edge/field based on BOTH mask field and resist polarity:
+          // - Dark-field (opaque background) + Positive resist => resist REMAINS in field/edge
+          // - Light-field (clear background) + Negative resist => resist REMAINS (cross-linked) in field/edge
+          // - Light-field + Positive resist => resist CLEARS in exposed field (slight defocused edge-bead/bevel tail may persist if EBR is off)
+          // - Dark-field + Negative resist => resist CLEARS in unexposed field
+          let toneFactor = 1.0;
+          if (isResistClearedInField) {
+            if (!ebrEnabled && resistPolarity === 'positive' && d < config.bevelWidthMm + 0.55) {
+              // Thick edge bead / bevel slope is often under-exposed during light-field positive exposure
+              const rimT = Math.max(0, 1 - d / (config.bevelWidthMm + 0.55));
+              toneFactor = 0.25 * rimT;
+            } else {
+              toneFactor = 0;
+            }
+          }
 
           activeCoated[ci] = 1;
           ebrKeepArr[ci] = ebrKeepFactor;
           nomPrArr[ci] = prThickNm * (1 + 0.36 * beadPeak) * bevelFactor * toneFactor;
-          nomLorArr[ci] = lorThickNm * (1 + 0.25 * beadPeak) * bevelFactor;
-          isBeadArr[ci] = !ebrEnabled && (beadPeak > 0.2 || d < config.bevelWidthMm + 0.8) ? 1 : 0;
+          nomLorArr[ci] =
+            lorThickNm *
+            (1 + 0.25 * beadPeak) *
+            bevelFactor *
+            (isResistClearedInField ? toneFactor : 1.0);
+          isBeadArr[ci] =
+            !ebrEnabled &&
+            toneFactor > 0.05 &&
+            (beadPeak > 0.2 || d < config.bevelWidthMm + 0.8)
+              ? 1
+              : 0;
         }
 
         const applySpinResistSide = (targetCoatSide: 'front' | 'back') => {
@@ -2108,12 +2180,16 @@ function simulateWaferEdgeInternal(
         stepDiags.push({
           id: `litho_dfr_${step.id}`,
           severity: dfrHasBridge ? 'caution' : 'nominal',
-          title: dfrHasBridge
+          title: isResistClearedInField
+            ? `Dry-Film Cleared in Field (${maskToneLabel} · ${polarityLabel})`
+            : dfrHasBridge
             ? `Dry-Film Resist Tenting (Sag ${Math.round(laminationSagPct)}%)`
             : 'Dry-Film Laminated Resist Edge',
-          detail: dfrHasBridge
-            ? `Dry film stops cleanly ${cutoffDesc} from wafer edge and bridges across underlying steps/trenches with ${Math.round(laminationSagPct)}% lamination sag.`
-            : `Dry film stops cleanly ${cutoffDesc} from wafer edge with no spin edge bead.`,
+          detail: isResistClearedInField
+            ? `${maskToneLabel} mask with ${polarityLabel.toLowerCase()} dry-film resist develops away across the outer wafer field and edge.`
+            : dfrHasBridge
+            ? `Dry film (${maskToneLabel} · ${polarityLabel}) stops cleanly ${cutoffDesc} from wafer edge and bridges across underlying steps/trenches with ${Math.round(laminationSagPct)}% lamination sag.`
+            : `Dry film (${maskToneLabel} · ${polarityLabel}) stops cleanly ${cutoffDesc} from wafer edge with no spin edge bead.`,
           stepIndex: idx,
         });
         lastLithoHadResidue = false;
@@ -2122,13 +2198,25 @@ function simulateWaferEdgeInternal(
         stepDiags.push({
           id: `litho_ebr_on_${step.id}`,
           severity: ebrBacksideRinse ? 'nominal' : 'caution',
-          title: `EBR Active (${ebrWidthMm.toFixed(2)} mm Edge Cut)`,
+          title: `EBR Active (${ebrWidthMm.toFixed(2)} mm · ${maskToneLabel} / ${polarityLabel})`,
           detail: ebrBacksideRinse
-            ? `Top solvent nozzle & backside rinse cleanly strip photoresist and edge bead from 0.00–${ebrWidthMm.toFixed(2)} mm (${Math.round(planarizationPct)}% spin leveling).`
+            ? `Top solvent nozzle & backside rinse cleanly strip photoresist and edge bead from 0.00–${ebrWidthMm.toFixed(2)} mm (${Math.round(planarizationPct)}% spin leveling). Field is ${isResistClearedInField ? 'cleared after develop' : 'resist-protected'}.`
             : side === 'back'
             ? `Backside EBR clears 0.00–${ebrWidthMm.toFixed(2)} mm, but opposite-side Rinse is OFF leaving resist lip wrap on the frontside bevel.`
             : `Top EBR clears 0.00–${ebrWidthMm.toFixed(2)} mm, but Backside Rinse is OFF leaving resist lip wrap on the underside bevel.`,
           zoneMm: [0, ebrWidthMm],
+          stepIndex: idx,
+        });
+      } else if (isResistClearedInField) {
+        const hasDefocusedTail = resistPolarity === 'positive';
+        lastLithoHadResidue = hasDefocusedTail;
+        stepDiags.push({
+          id: `litho_field_cleared_${step.id}`,
+          severity: 'nominal',
+          title: `Edge Field Cleared (${maskToneLabel} · ${polarityLabel})`,
+          detail: hasDefocusedTail
+            ? `${maskToneLabel} mask exposes the wafer field, developing away ${polarityLabel.toLowerCase()} resist on the shoulder${hasDefocusedTail ? ' (a thin under-exposed lip may linger on the outer bevel slope without EBR).' : '.'}`
+            : `${maskToneLabel} mask leaves the wafer field unexposed, so ${polarityLabel.toLowerCase()} resist develops away cleanly across the shoulder and bevel.`,
           stepIndex: idx,
         });
       } else {
@@ -2136,8 +2224,8 @@ function simulateWaferEdgeInternal(
         stepDiags.push({
           id: `litho_ebr_off_${step.id}`,
           severity: 'caution',
-          title: 'No EBR — Resist Edge Bead & Bevel Wrap Present',
-          detail: `Thick spin-coat edge bead (+36% around ~0.95 mm, ${Math.round(planarizationPct)}% leveling) and bevel wrap remain unstripped. High risk of chuck contamination, flaking under clamp rings, or peeling.`,
+          title: `No EBR — Resist Edge Bead Remains (${maskToneLabel} · ${polarityLabel})`,
+          detail: `${maskToneLabel} mask with ${polarityLabel.toLowerCase()} resist leaves the outer wafer field coated; thick spin-coat edge bead (+36% around ~0.95 mm, ${Math.round(planarizationPct)}% leveling) and bevel wrap remain unstripped.`,
           zoneMm: [0, 1.8],
           stepIndex: idx,
         });
@@ -3925,6 +4013,169 @@ function simulateWaferEdgeInternal(
           tf.action === 'mount'
             ? 'Pressure-sensitive tape adheres up to the backside bevel shoulder.'
             : 'Carrier tape cleanly peeled from wafer backside.',
+        stepIndex: idx,
+      });
+    } else if (step.type === 'edge-trim' && step.edgeTrim) {
+      const trim = step.edgeTrim;
+      const trimWidthMm = Math.max(0.05, Math.min(config.viewSpanMm * 0.9, trim.trimWidthMm || 1.5));
+      const depthMode = trim.depthMode || 'partial-depth';
+      const trimDepthUm = Math.max(0.1, trim.trimDepthUm ?? 50);
+      const trimSide = step.side || 'front';
+      const targetMatId = trim.targetMaterialId && trim.targetMaterialId !== 'all' ? trim.targetMaterialId : null;
+      const includeUpper = trim.includeUpperLayers !== false;
+      const angleDeg = Math.max(30, Math.min(90, trim.sidewallAngle ?? 90));
+      const edgeFinish = trim.edgeFinish || 'sharp';
+      const defaultTaperMm =
+        depthMode === 'partial-depth' && angleDeg < 89.5
+          ? Math.min(
+              0.8,
+              (trimDepthUm / 1000) / Math.max(0.2, Math.tan((angleDeg * Math.PI) / 180))
+            )
+          : edgeFinish === 'chamfered'
+          ? 0.08
+          : edgeFinish === 'rounded'
+          ? 0.12
+          : 0;
+      const taperWidthMm = Math.max(0, Math.min(trimWidthMm * 0.6, trim.kerfTaperMm ?? defaultTaperMm));
+
+      let trimmedCols = 0;
+      let removedFilmNmTotal = 0;
+      let coreTrimmedMaxUm = 0;
+
+      const filterLayersForTrim = (layers: EdgeFilmSegment[]): EdgeFilmSegment[] => {
+        if (!targetMatId) {
+          for (const l of layers) removedFilmNmTotal += l.thicknessNm;
+          return [];
+        }
+        const next: EdgeFilmSegment[] = [];
+        for (const l of layers) {
+          if (l.materialId === targetMatId) {
+            removedFilmNmTotal += l.thicknessNm;
+          } else {
+            next.push(l);
+          }
+        }
+        return next;
+      };
+
+      for (const col of cols) {
+        if (col.distFromEdgeMm > trimWidthMm) continue;
+        trimmedCols++;
+
+        // Normalized depth factor along the inner trim step wall (0 at trim boundary -> 1 inside flat trim floor)
+        let wallFrac = 1;
+        if (taperWidthMm > 1e-4 && col.distFromEdgeMm > trimWidthMm - taperWidthMm) {
+          const t = Math.max(0, Math.min(1, (trimWidthMm - col.distFromEdgeMm) / taperWidthMm));
+          wallFrac = edgeFinish === 'rounded' ? Math.sin(t * Math.PI * 0.5) : t;
+        }
+
+        const trimFront = trimSide === 'front' || trimSide === 'both';
+        const trimBack = trimSide === 'back' || trimSide === 'both';
+
+        if (depthMode === 'through-core') {
+          col.frontLayers = filterLayersForTrim(col.frontLayers);
+          if (includeUpper) {
+            col.upperSubstrateLayers = filterLayersForTrim(col.upperSubstrateLayers);
+          }
+          col.backLayers = filterLayersForTrim(col.backLayers);
+          if (!targetMatId) {
+            col.hasEdgeBead = false;
+            col.hasFrontBevelMetal = false;
+            col.hasBackBevelMetal = false;
+            col.hasBevelMetalContamination = false;
+            if (wallFrac >= 0.99) {
+              col.isDicedThrough = true;
+              col.subTopUm = 0;
+              col.subBotUm = 0;
+              coreTrimmedMaxUm = Math.max(coreTrimmedMaxUm, nominalWaferThicknessUm);
+            } else {
+              const targetHalf = halfWaferUm * (1 - wallFrac);
+              col.subTopUm = Math.min(col.subTopUm, targetHalf);
+              col.subBotUm = Math.max(col.subBotUm, -targetHalf);
+            }
+          }
+          continue;
+        }
+
+        // Remove deposited layers on active side(s)
+        if (trimFront && wallFrac > 0.05) {
+          col.frontLayers = filterLayersForTrim(col.frontLayers);
+          if (includeUpper && col.upperSubstrateLayers.length > 0) {
+            if (wallFrac >= 0.95) {
+              col.upperSubstrateLayers = filterLayersForTrim(col.upperSubstrateLayers);
+            } else if (!targetMatId) {
+              col.upperSubstrateLayers = col.upperSubstrateLayers.map((ul) => ({
+                ...ul,
+                thicknessNm: Math.max(1, ul.thicknessNm * (1 - wallFrac)),
+              }));
+            }
+          }
+          if (!targetMatId) {
+            col.hasEdgeBead = false;
+            col.hasFrontBevelMetal = false;
+          }
+        }
+
+        if (trimBack && wallFrac > 0.05) {
+          col.backLayers = filterLayersForTrim(col.backLayers);
+          if (!targetMatId) {
+            col.hasBackBevelMetal = false;
+          }
+        }
+
+        if (depthMode === 'partial-depth' && !targetMatId) {
+          const cutUm = trimDepthUm * wallFrac;
+          if (trimFront) {
+            const newTop = Math.max(col.subBotUm + 1, col.subTopUm - cutUm);
+            const delta = Math.max(0, col.subTopUm - newTop);
+            col.subTopUm = newTop;
+            col.subEtchedTopNm += delta * 1000;
+            col.subEtchedNm += delta * 1000;
+            coreTrimmedMaxUm = Math.max(coreTrimmedMaxUm, delta);
+          }
+          if (trimBack) {
+            const newBot = Math.min(col.subTopUm - 1, col.subBotUm + cutUm);
+            const delta = Math.max(0, newBot - col.subBotUm);
+            col.subBotUm = newBot;
+            col.subEtchedBotNm += delta * 1000;
+            col.subEtchedNm += delta * 1000;
+            coreTrimmedMaxUm = Math.max(coreTrimmedMaxUm, delta);
+          }
+        }
+
+        if (!col.hasFrontBevelMetal && !col.hasBackBevelMetal) {
+          col.hasBevelMetalContamination = false;
+        }
+      }
+
+      const methodLabel =
+        trim.method === 'grinding'
+          ? 'Edge Grinding'
+          : trim.method === 'laser'
+          ? 'Laser Edge Trim'
+          : trim.method === 'plasma'
+          ? 'Plasma Edge Trim'
+          : 'Blade Edge Trim';
+
+      const thinRimWarning =
+        depthMode === 'partial-depth' &&
+        !targetMatId &&
+        nominalWaferThicknessUm - coreTrimmedMaxUm < 60 &&
+        trimmedCols > 0;
+
+      stepDiags.push({
+        id: `edge_trim_${step.id}`,
+        severity: thinRimWarning ? 'caution' : 'nominal',
+        title: `${methodLabel} (${trimWidthMm.toFixed(2)} mm Radial)`,
+        detail:
+          depthMode === 'through-core'
+            ? `Trimmed outer ${trimWidthMm.toFixed(2)} mm rim through wafer core (${trimmedCols} radial cols removed).`
+            : depthMode === 'remove-top-layers'
+            ? `Cleared ${targetMatId ? getMaterialById(materials, targetMatId).formula : 'all top films'} across outer ${trimWidthMm.toFixed(2)} mm (${Math.round(removedFilmNmTotal / Math.max(1, trimmedCols))} nm avg removed).`
+            : `Trimmed outer ${trimWidthMm.toFixed(2)} mm by up to ${coreTrimmedMaxUm.toFixed(1)} µm (${edgeFinish} finish, ${angleDeg.toFixed(0)}° wall)${
+                thinRimWarning ? ' — thin remaining rim (<60 µm) increases edge chipping risk.' : '.'
+              }`,
+        zoneMm: [0, trimWidthMm],
         stepIndex: idx,
       });
     } else {

@@ -15,10 +15,16 @@ export type FlowchartMode = 'vertical' | 'horizontal' | 'snake-2' | 'snake-3';
 export interface FlowchartVariantNode {
   variantId: string;
   variantName: string;
+  sourceStepIndex?: number;
+  blockVariantSummary?: string;
   step: ProcessStep;
   mesh: CrossSectionMesh;
   polygons: RenderedPolygon[];
   reticleName?: string;
+  blockStepLines?: {
+    text: string;
+    kind: 'header' | 'step' | 'spec' | 'note';
+  }[];
 }
 
 export interface FlowchartStage {
@@ -34,6 +40,7 @@ export interface FlowchartStage {
   blockId?: string;
   blockName?: string;
   blockColor?: string;
+  blockStepsSummary?: string;
   reticleName?: string;
   activeVariantId?: string;
   activeVariantName?: string;
@@ -582,7 +589,7 @@ export function computeFlowchartLayout(
       const colTotalHeights = stages.map(
         (s, i) =>
           stageHeights[i] +
-          (s.altVariants.length > 0 ? s.altVariants.length * (laneCardH + ROW_GAP) : 0)
+          (s.altVariants.length > 0 ? s.altVariants.length * (stageHeights[i] + ROW_GAP) : 0)
       );
       const maxColTotalH =
         stages.length > 0 ? Math.max(laneCardH, ...colTotalHeights) : laneCardH;
@@ -661,7 +668,7 @@ export function computeFlowchartLayout(
         nodes.push({ x, y: trunkY, laneIdx: lIdx, stageIdx: i, variantIdx: -1 });
 
         st.altVariants.forEach((_, vIdx) => {
-          const vy = trunkY + nodeH + ROW_GAP + vIdx * (laneCardH + ROW_GAP);
+          const vy = trunkY + nodeH + ROW_GAP + vIdx * (nodeH + ROW_GAP);
           nodes.push({ x, y: vy, laneIdx: lIdx, stageIdx: i, variantIdx: vIdx });
         });
 
@@ -856,7 +863,7 @@ export function computeFlowchartLayout(
 
       const stageHeights = stages.map((st) => laneCardH + st.extraDescH);
       const stageStackHeights = stages.map(
-        (st, i) => stageHeights[i] + st.altVariants.length * (laneCardH + VAR_STACK_GAP)
+        (st, i) => stageHeights[i] + st.altVariants.length * (stageHeights[i] + VAR_STACK_GAP)
       );
 
       const totalRows = Math.ceil(stages.length / cols);
@@ -893,7 +900,7 @@ export function computeFlowchartLayout(
           const railX = x - 14;
           const branchAnchorY = y + laneCardH / 2;
           st.altVariants.forEach((_, vIdx) => {
-            const vy = y + nodeH + VAR_STACK_GAP + vIdx * (laneCardH + VAR_STACK_GAP);
+            const vy = y + nodeH + VAR_STACK_GAP + vIdx * (nodeH + VAR_STACK_GAP);
             nodes.push({ x, y: vy, laneIdx: lIdx, stageIdx: idx, variantIdx: vIdx });
             connectors.push({
               id: `conn_snk_br_${lIdx}_${idx}_${vIdx}`,

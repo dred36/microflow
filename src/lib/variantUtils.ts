@@ -36,9 +36,11 @@ export function extractVariantPayloadFromStep(
     ...(step.etch !== undefined ? { etch: cloneDeep(step.etch) } : {}),
     ...(step.strip !== undefined ? { strip: cloneDeep(step.strip) } : {}),
     ...(step.cmp !== undefined ? { cmp: cloneDeep(step.cmp) } : {}),
+    ...(step.anneal !== undefined ? { anneal: cloneDeep(step.anneal) } : {}),
     ...(step.bonding !== undefined ? { bonding: cloneDeep(step.bonding) } : {}),
     ...(step.dicing !== undefined ? { dicing: cloneDeep(step.dicing) } : {}),
     ...(step.tapeFrame !== undefined ? { tapeFrame: cloneDeep(step.tapeFrame) } : {}),
+    ...(step.edgeTrim !== undefined ? { edgeTrim: cloneDeep(step.edgeTrim) } : {}),
     ...(step.toolRecipe !== undefined ? { toolRecipe: cloneDeep(step.toolRecipe) } : {}),
     ...(step.paramBindings !== undefined ? { paramBindings: cloneDeep(step.paramBindings) } : {}),
   };
@@ -61,9 +63,11 @@ function applyVariantPayloadToStep(
     etch: variant.etch !== undefined ? cloneDeep(variant.etch) : undefined,
     strip: variant.strip !== undefined ? cloneDeep(variant.strip) : undefined,
     cmp: variant.cmp !== undefined ? cloneDeep(variant.cmp) : undefined,
+    anneal: variant.anneal !== undefined ? cloneDeep(variant.anneal) : undefined,
     bonding: variant.bonding !== undefined ? cloneDeep(variant.bonding) : undefined,
     dicing: variant.dicing !== undefined ? cloneDeep(variant.dicing) : undefined,
     tapeFrame: variant.tapeFrame !== undefined ? cloneDeep(variant.tapeFrame) : undefined,
+    edgeTrim: variant.edgeTrim !== undefined ? cloneDeep(variant.edgeTrim) : undefined,
     toolRecipe: variant.toolRecipe !== undefined ? cloneDeep(variant.toolRecipe) : undefined,
     paramBindings:
       variant.paramBindings !== undefined ? cloneDeep(variant.paramBindings) : undefined,

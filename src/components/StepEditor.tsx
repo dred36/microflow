@@ -19,6 +19,8 @@ import {
   BondingConfig,
   DicingConfig,
   TapeFrameConfig,
+  EdgeTrimConfig,
+  AnnealConfig,
   EtchRecipe,
   DesignVariable,
   VariableUnit,
@@ -69,7 +71,11 @@ import {
 } from '../lib/variantUtils';
 import { resolveFlowParameters } from '../lib/variableUtils';
 import { simulateCrossSection, buildRenderPolygons } from '../lib/simulationEngine';
-import { isWetEtchType, isBothSidesDepositionMethod } from '../lib/waferEdgeSimulator';
+import {
+  isWetEtchType,
+  isBothSidesDepositionMethod,
+  simulateWaferEdge,
+} from '../lib/waferEdgeSimulator';
 import { ThicknessInput } from './ThicknessInput';
 import {
   ParametricThicknessInput,
@@ -122,6 +128,7 @@ import {
   Shield,
   Droplets,
   ArrowUpRight,
+  Crop,
 } from 'lucide-react';
 
 interface StepEditorProps {
@@ -149,6 +156,8 @@ interface StepEditorProps {
   onOpenVariantManager?: () => void;
   pickReleaseMode?: boolean;
   onTogglePickReleaseMode?: () => void;
+  pickRefPlaneMode?: boolean;
+  onTogglePickRefPlaneMode?: () => void;
   isMaskTrackOpen?: boolean;
   onToggleMaskTrack?: () => void;
   onOpenEdgeSimulator?: () => void;
@@ -368,6 +377,8 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   onOpenVariantManager,
   pickReleaseMode = false,
   onTogglePickReleaseMode,
+  pickRefPlaneMode = false,
+  onTogglePickRefPlaneMode,
   isMaskTrackOpen = false,
   onToggleMaskTrack,
   onOpenEdgeSimulator,
@@ -564,6 +575,84 @@ export const StepEditor: React.FC<StepEditorProps> = ({
       mirrorHorizontal: Boolean(previewBondConfig.mirrorHorizontal),
     };
   }, [pendingBondImport, flow, step, waferWidth, materials, projectContext]);
+
+  const diffusionContactInfo = useMemo<{
+    presentIds: Set<string>;
+    contactIds: Set<string>;
+    exposedToAmbient: boolean;
+    targetPresent: boolean;
+  } | null>(() => {
+    if (!flow || step.type !== 'anneal' || step.anneal?.mode !== 'diffusion') {
+      return null;
+    }
+    const targetMat =
+      step.anneal.targetMaterialId && step.anneal.targetMaterialId !== 'all'
+        ? step.anneal.targetMaterialId
+        : 'mat_si_sub';
+    const idxInFlow = flow.steps.findIndex((s) => s.id === step.id);
+    const priorSteps = idxInFlow >= 0 ? flow.steps.slice(0, idxInFlow) : flow.steps;
+    const preFlow = resolveFlowParameters({
+      ...flow,
+      steps: priorSteps,
+    });
+    const enabledCount = preFlow.steps.filter((s) => s.enabled).length;
+    const mesh = simulateCrossSection(
+      preFlow,
+      enabledCount > 0 ? enabledCount - 1 : -1,
+      projectContext
+    );
+
+    const presentIds = new Set<string>();
+    const contactIds = new Set<string>();
+    let exposedToAmbient = false;
+    let targetPresent = false;
+    const checkFront = step.side === 'front' || step.side === 'both' || !step.side;
+    const checkBack = step.side === 'back' || step.side === 'both';
+
+    for (let i = 0; i < mesh.columns.length; i++) {
+      const segs = mesh.columns[i].segments;
+      if (segs.length === 0) continue;
+
+      if (checkFront && segs[segs.length - 1].materialId === targetMat) {
+        exposedToAmbient = true;
+      }
+      if (checkBack && segs[0].materialId === targetMat) {
+        exposedToAmbient = true;
+      }
+
+      for (let s = 0; s < segs.length; s++) {
+        const seg = segs[s];
+        presentIds.add(seg.materialId);
+        if (seg.materialId !== targetMat) continue;
+        targetPresent = true;
+
+        // Vertical contacts within the same column
+        if (s > 0 && Math.abs(seg.yBottom - segs[s - 1].yTop) <= 1.5) {
+          const id = segs[s - 1].materialId;
+          if (id !== targetMat) contactIds.add(id);
+        }
+        if (s + 1 < segs.length && Math.abs(segs[s + 1].yBottom - seg.yTop) <= 1.5) {
+          const id = segs[s + 1].materialId;
+          if (id !== targetMat) contactIds.add(id);
+        }
+
+        // Lateral contacts with adjacent columns
+        for (const nbIdx of [i - 1, i + 1]) {
+          if (nbIdx < 0 || nbIdx >= mesh.columns.length) continue;
+          const nbSegs = mesh.columns[nbIdx].segments;
+          for (let ns = 0; ns < nbSegs.length; ns++) {
+            const nb = nbSegs[ns];
+            if (nb.materialId === targetMat) continue;
+            if (nb.yTop > seg.yBottom + 0.5 && nb.yBottom < seg.yTop - 0.5) {
+              contactIds.add(nb.materialId);
+            }
+          }
+        }
+      }
+    }
+
+    return { presentIds, contactIds, exposedToAmbient, targetPresent };
+  }, [flow, step.id, step.type, step.side, step.anneal?.mode, step.anneal?.targetMaterialId, projectContext]);
 
   const handleUpdate = (patch: Partial<ProcessStep>) => {
     if (throttleTimerRef.current !== null) {
@@ -1235,6 +1324,35 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                       };
                     }
                   }
+                  if (newType === 'anneal' && !step.anneal) {
+                    patch.anneal = {
+                      mode: 'anneal',
+                      method: 'furnace',
+                      temperatureC: 950,
+                      durationMin: 30,
+                      ambient: 'N₂',
+                      targetMaterialId: 'all',
+                      shrinkagePercent: 0,
+                      diffusionDepth: 300,
+                      lateralFactor: 0.8,
+                      dopantMaterialId: 'mat_si_n',
+                      maskedByOtherLayers: true,
+                      reflowStrength: 60,
+                      conserveVolume: true,
+                    };
+                  }
+                  if (newType === 'edge-trim' && !step.edgeTrim) {
+                    patch.edgeTrim = {
+                      method: 'blade',
+                      trimWidthMm: 1.5,
+                      depthMode: 'partial-depth',
+                      trimDepthUm: 100,
+                      targetMaterialId: 'all',
+                      sidewallAngle: 90,
+                      edgeFinish: 'chamfered',
+                      includeUpperLayers: true,
+                    };
+                  }
                   handleUpdate(patch);
                 }}
                 className="w-full px-2 py-1 rounded-md bg-slate-950 border border-slate-700 text-slate-200 text-[11px] font-medium focus:outline-none focus:border-sky-500"
@@ -1247,8 +1365,9 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                 <option value="cmp">Grind/Polish/Planarize (Grinding &amp; CMP)</option>
                 <option value="bonding">Wafer Bonding (Substrate / Pre-Processed Flow)</option>
                 <option value="tape-frame">Tape &amp; Frame (Mount / UV Demount)</option>
+                <option value="edge-trim">Wafer Edge Trimming (Blade / Grind / Laser / Plasma)</option>
                 <option value="dicing">Wafer Dicing (Blade / Laser / Plasma)</option>
-                <option value="anneal">Thermal Anneal / Drive-In</option>
+                <option value="anneal">Thermal Anneal / Diffusion / Reflow</option>
                 <option value="substrate">Substrate Initialization</option>
               </select>
             </div>
@@ -1343,7 +1462,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
             </div>
 
             {/* Wafer Processing Side Selector (Front / Back / Both) */}
-            {step.type !== 'substrate' && step.type !== 'anneal' && (
+            {step.type !== 'substrate' && (
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-[10.5px] font-medium text-slate-400">
@@ -1701,6 +1820,58 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         ? 'Ideal planarization: levels completely flat across all steps and valleys.'
                         : 'Models non-ideal viscous spin-coating: capillary forces fill narrow trenches faster while wider topography steps sag and dish.'}
                     </p>
+                    <div className="pt-1.5 border-t border-slate-800/80 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[10px] text-slate-300 font-medium">
+                          Thickness Ref Plane
+                        </div>
+                        <div className="text-[9.5px] font-mono text-sky-400 tabular-nums truncate">
+                          {step.deposition?.spinCoatRefPlaneY !== undefined &&
+                          Number.isFinite(step.deposition.spinCoatRefPlaneY)
+                            ? `Y = ${formatThickness(step.deposition.spinCoatRefPlaneY, thicknessUnit)}`
+                            : 'Auto (median)'}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {onTogglePickRefPlaneMode && (
+                          <button
+                            type="button"
+                            onClick={onTogglePickRefPlaneMode}
+                            className={`px-2 py-1 rounded text-[9.5px] font-medium border transition-colors ${
+                              pickRefPlaneMode
+                                ? 'bg-sky-500/25 border-sky-400 text-sky-200'
+                                : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-sky-500/60 hover:text-sky-200'
+                            }`}
+                          >
+                            {pickRefPlaneMode ? 'Click Canvas…' : 'Pick Canvas'}
+                          </button>
+                        )}
+                        {step.deposition?.spinCoatRefPlaneY !== undefined && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (pickRefPlaneMode && onTogglePickRefPlaneMode) {
+                                onTogglePickRefPlaneMode();
+                              }
+                              onUpdateStep({
+                                ...step,
+                                deposition: {
+                                  ...(step.deposition || {
+                                    method: 'Spin Coat',
+                                    depositionType: 'spin-coat',
+                                    thickness: step.thickness || 200,
+                                  }),
+                                  spinCoatRefPlaneY: undefined,
+                                },
+                              });
+                            }}
+                            className="px-1.5 py-1 rounded text-[9.5px] font-medium border border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200 hover:border-slate-500 transition-colors"
+                          >
+                            Auto
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 )}
 
@@ -2761,6 +2932,61 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         ? 'Flat planarized resist surface across all underlying topography.'
                         : 'High-viscosity resist dips over wide valleys while narrow trenches fill more flatly.'}
                     </p>
+                    <div className="pt-1.5 border-t border-slate-800/80 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[10px] text-slate-300 font-medium">
+                          Thickness Ref Plane
+                        </div>
+                        <div className="text-[9.5px] font-mono text-rose-300 tabular-nums truncate">
+                          {step.lithography?.spinCoatRefPlaneY !== undefined &&
+                          Number.isFinite(step.lithography.spinCoatRefPlaneY)
+                            ? `Y = ${formatThickness(step.lithography.spinCoatRefPlaneY, thicknessUnit)}`
+                            : 'Auto (median)'}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {onTogglePickRefPlaneMode && (
+                          <button
+                            type="button"
+                            onClick={onTogglePickRefPlaneMode}
+                            className={`px-2 py-1 rounded text-[9.5px] font-medium border transition-colors ${
+                              pickRefPlaneMode
+                                ? 'bg-rose-500/25 border-rose-400 text-rose-100'
+                                : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-rose-500/60 hover:text-rose-200'
+                            }`}
+                          >
+                            {pickRefPlaneMode ? 'Click Canvas…' : 'Pick Canvas'}
+                          </button>
+                        )}
+                        {step.lithography?.spinCoatRefPlaneY !== undefined && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (pickRefPlaneMode && onTogglePickRefPlaneMode) {
+                                onTogglePickRefPlaneMode();
+                              }
+                              onUpdateStep({
+                                ...step,
+                                lithography: {
+                                  ...(step.lithography || {
+                                    resistMaterialId: 'mat_pr_pos',
+                                    resistThickness: 1000,
+                                    polarity: 'positive',
+                                    windows: [],
+                                    sidewallAngle: 90,
+                                    exposureMethod: 'UV Contact (365nm)',
+                                  }),
+                                  spinCoatRefPlaneY: undefined,
+                                },
+                              });
+                            }}
+                            className="px-1.5 py-1 rounded text-[9.5px] font-medium border border-slate-700 bg-slate-950 text-slate-400 hover:text-slate-200 hover:border-slate-500 transition-colors"
+                          >
+                            Auto
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 ) : (
                   <div className="p-2 rounded-md bg-slate-900/90 border border-slate-800 space-y-1">
@@ -4916,6 +5142,592 @@ export const StepEditor: React.FC<StepEditorProps> = ({
               </div>
             )}
 
+            {/* Customization for THERMAL ANNEALING / DIFFUSION / REFLOW */}
+            {step.type === 'anneal' && (() => {
+              const aCfg: AnnealConfig = step.anneal || {
+                mode: 'anneal',
+                method: 'furnace',
+                temperatureC: 950,
+                durationMin: 30,
+                ambient: 'N₂',
+                targetMaterialId: 'all',
+                shrinkagePercent: 0,
+                diffusionDepth: 300,
+                lateralFactor: 0.8,
+                dopantMaterialId: 'mat_si_n',
+                maskedByOtherLayers: true,
+                reflowStrength: 60,
+                conserveVolume: true,
+              };
+              const updateAnneal = (patch: Partial<AnnealConfig>) => {
+                handleUpdate({
+                  anneal: {
+                    ...aCfg,
+                    ...patch,
+                  },
+                });
+              };
+              const updateAnnealContinuous = (patch: Partial<AnnealConfig>) => {
+                handleContinuousUpdate({
+                  anneal: {
+                    ...aCfg,
+                    ...patch,
+                  },
+                });
+              };
+              const reflowRadiusNm =
+                aCfg.reflowRadiusNm !== undefined && aCfg.reflowRadiusNm > 0
+                  ? aCfg.reflowRadiusNm
+                  : Math.round(((aCfg.reflowStrength ?? 60) / 100) * 600);
+
+              const applyPreset = (
+                label: string,
+                preset: Partial<AnnealConfig>
+              ) => {
+                handleUpdate({
+                  title: label,
+                  anneal: {
+                    ...aCfg,
+                    ...preset,
+                  },
+                });
+              };
+
+              return (
+                <div className="space-y-2.5 bg-slate-950/70 p-2.5 rounded-lg border border-slate-800">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-orange-400">
+                      Thermal Anneal / Diffusion / Reflow
+                    </span>
+                    <span className="text-[9.5px] font-mono text-slate-400">
+                      {aCfg.temperatureC ?? 950} °C · {aCfg.durationMin ?? 30} min
+                    </span>
+                  </div>
+
+                  {/* Mode Selector */}
+                  <div className="grid grid-cols-3 gap-0.5 p-0.5 rounded-md bg-slate-900 border border-slate-800 text-[11px]">
+                    {(
+                      [
+                        { id: 'anneal', label: 'Annealing' },
+                        { id: 'diffusion', label: 'Diffusion' },
+                        { id: 'reflow', label: 'Reflow' },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => updateAnneal({ mode: m.id })}
+                        className={`py-1 px-1.5 rounded font-medium transition-all ${
+                          aCfg.mode === m.id
+                            ? 'bg-orange-600 text-white shadow-sm'
+                            : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/70'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Quick Thermal Presets */}
+                  <div className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        applyPreset('PSG Thermal Reflow (950°C)', {
+                          mode: 'reflow',
+                          method: 'furnace',
+                          temperatureC: 950,
+                          durationMin: 30,
+                          ambient: 'Steam / N₂',
+                          targetMaterialId: 'mat_psg',
+                          reflowStrength: 65,
+                          reflowRadiusNm: undefined,
+                          shrinkagePercent: 2,
+                          conserveVolume: true,
+                        })
+                      }
+                      className="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[9.5px] text-cyan-300 font-medium transition-colors"
+                    >
+                      PSG Reflow
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        applyPreset('BPSG Reflow (850°C)', {
+                          mode: 'reflow',
+                          method: 'furnace',
+                          temperatureC: 850,
+                          durationMin: 25,
+                          ambient: 'N₂',
+                          targetMaterialId: 'mat_bpsg',
+                          reflowStrength: 70,
+                          reflowRadiusNm: undefined,
+                          shrinkagePercent: 2,
+                          conserveVolume: true,
+                        })
+                      }
+                      className="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[9.5px] text-cyan-300 font-medium transition-colors"
+                    >
+                      BPSG Reflow
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        applyPreset('Photoresist Reflow (130°C)', {
+                          mode: 'reflow',
+                          method: 'furnace',
+                          temperatureC: 130,
+                          durationMin: 5,
+                          ambient: 'Air / N₂',
+                          targetMaterialId: 'mat_pr_pos',
+                          reflowStrength: 50,
+                          reflowRadiusNm: undefined,
+                          shrinkagePercent: 0,
+                          conserveVolume: true,
+                        })
+                      }
+                      className="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[9.5px] text-rose-300 font-medium transition-colors"
+                    >
+                      PR Reflow
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        applyPreset('Dopant Drive-In Diffusion', {
+                          mode: 'diffusion',
+                          method: 'furnace',
+                          temperatureC: 1050,
+                          durationMin: 60,
+                          ambient: 'N₂ / O₂',
+                          targetMaterialId: 'mat_si_sub',
+                          dopantMaterialId: 'mat_si_n',
+                          diffusionDepth: 450,
+                          lateralFactor: 0.8,
+                          maskedByOtherLayers: true,
+                        })
+                      }
+                      className="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[9.5px] text-amber-300 font-medium transition-colors"
+                    >
+                      Drive-In
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        applyPreset('Forming Gas Anneal (400°C)', {
+                          mode: 'anneal',
+                          method: 'forming-gas',
+                          temperatureC: 400,
+                          durationMin: 30,
+                          ambient: 'Forming Gas (H₂/N₂)',
+                          targetMaterialId: 'all',
+                          shrinkagePercent: 0,
+                        })
+                      }
+                      className="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[9.5px] text-orange-300 font-medium transition-colors"
+                    >
+                      Forming Gas
+                    </button>
+                  </div>
+
+                  {/* Common Thermal Parameters */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-0.5">
+                        Method
+                      </label>
+                      <select
+                        value={aCfg.method || 'furnace'}
+                        onChange={(e) =>
+                          updateAnneal({
+                            method: e.target.value as AnnealConfig['method'],
+                          })
+                        }
+                        className="w-full px-1.5 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[10.5px] focus:outline-none focus:border-orange-500"
+                      >
+                        <option value="furnace">Tube Furnace</option>
+                        <option value="rta">RTA (Lamp)</option>
+                        <option value="forming-gas">Forming Gas</option>
+                        <option value="laser">Laser Anneal</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-0.5">
+                        Temp (°C)
+                      </label>
+                      <input
+                        type="number"
+                        min={50}
+                        max={1600}
+                        step={10}
+                        value={aCfg.temperatureC ?? 950}
+                        onChange={(e) =>
+                          updateAnneal({
+                            temperatureC: Math.max(
+                              0,
+                              Number.parseFloat(e.target.value) || 0
+                            ),
+                          })
+                        }
+                        className="w-full px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-100 font-mono text-[11px] tabular-nums focus:outline-none focus:border-orange-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-0.5">
+                        Duration (min)
+                      </label>
+                      <input
+                        type="number"
+                        min={0.05}
+                        max={1440}
+                        step={1}
+                        value={aCfg.durationMin ?? 30}
+                        onChange={(e) =>
+                          updateAnneal({
+                            durationMin: Math.max(
+                              0,
+                              Number.parseFloat(e.target.value) || 0
+                            ),
+                          })
+                        }
+                        className="w-full px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-100 font-mono text-[11px] tabular-nums focus:outline-none focus:border-orange-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-0.5">
+                        Ambient
+                      </label>
+                      <input
+                        type="text"
+                        value={aCfg.ambient ?? 'N₂'}
+                        onChange={(e) => updateAnneal({ ambient: e.target.value })}
+                        placeholder="N₂, Steam..."
+                        className="w-full px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[11px] focus:outline-none focus:border-orange-500"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Mode-Specific Controls */}
+                  {aCfg.mode === 'anneal' && (
+                    <div className="pt-2 border-t border-slate-800 space-y-2">
+                      <div>
+                        <label className="block text-[10.5px] text-slate-400 mb-0.5">
+                          Target Material (Densification)
+                        </label>
+                        <select
+                          value={aCfg.targetMaterialId || 'all'}
+                          onChange={(e) =>
+                            updateAnneal({ targetMaterialId: e.target.value })
+                          }
+                          className="w-full px-1.5 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[11px] focus:outline-none focus:border-orange-500"
+                        >
+                          <option value="all">All Deposited Films (Non-Substrate)</option>
+                          {materials.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.name} ({m.formula})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-[10.5px] text-slate-400 mb-0.5">
+                          <span>Film Densification / Shrinkage</span>
+                          <span className="font-mono text-orange-300 tabular-nums">
+                            {aCfg.shrinkagePercent ?? 0}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0"
+                          max="30"
+                          step="1"
+                          value={aCfg.shrinkagePercent ?? 0}
+                          onChange={(e) =>
+                            updateAnnealContinuous({
+                              shrinkagePercent: Number.parseInt(e.target.value, 10),
+                            })
+                          }
+                          onPointerUp={flushContinuousUpdate}
+                          onBlur={flushContinuousUpdate}
+                          className="w-full accent-orange-500"
+                        />
+                        <p className="text-[9.5px] text-slate-500 mt-0.5">
+                          Set to 0% for stress relief / dopant activation / forming gas anneal, or &gt;0% to densify and shrink target layers.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {aCfg.mode === 'reflow' && (
+                    <div className="pt-2 border-t border-slate-800 space-y-2">
+                      <div>
+                        <label className="block text-[10.5px] text-slate-400 mb-0.5">
+                          Reflow Material (e.g. PSG, BPSG, Photoresist)
+                        </label>
+                        <select
+                          value={aCfg.targetMaterialId || 'all'}
+                          onChange={(e) =>
+                            updateAnneal({ targetMaterialId: e.target.value })
+                          }
+                          className="w-full px-1.5 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[11px] focus:outline-none focus:border-orange-500"
+                        >
+                          <option value="all">Auto (Top Exposed Dielectric / PR / Polymer)</option>
+                          {materials.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.name} ({m.formula})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between text-[10.5px] text-slate-400 mb-0.5">
+                          <span>Reflow Flow / Smoothing Strength</span>
+                          <span className="font-mono text-orange-300 tabular-nums">
+                            {aCfg.reflowStrength ?? 60}% (σ ≈ {formatThickness(reflowRadiusNm, thicknessUnit)})
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0"
+                          max="100"
+                          step="1"
+                          value={aCfg.reflowStrength ?? 60}
+                          onChange={(e) =>
+                            updateAnnealContinuous({
+                              reflowStrength: Number.parseInt(e.target.value, 10),
+                              reflowRadiusNm: undefined,
+                            })
+                          }
+                          onPointerUp={flushContinuousUpdate}
+                          onBlur={flushContinuousUpdate}
+                          className="w-full accent-orange-500"
+                        />
+                        <p className="text-[9.5px] text-slate-500 mt-0.5">
+                          Mass-conserving surface-tension smoothing rounds sharp step corners and slopes contact/via sidewalls without cutting into underlying layers.
+                        </p>
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between text-[10.5px] text-slate-400 mb-0.5">
+                          <span>Thermal Densification / Shrinkage</span>
+                          <span className="font-mono text-orange-300 tabular-nums">
+                            {aCfg.shrinkagePercent ?? 0}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0"
+                          max="20"
+                          step="1"
+                          value={aCfg.shrinkagePercent ?? 0}
+                          onChange={(e) =>
+                            updateAnnealContinuous({
+                              shrinkagePercent: Number.parseInt(e.target.value, 10),
+                            })
+                          }
+                          onPointerUp={flushContinuousUpdate}
+                          onBlur={flushContinuousUpdate}
+                          className="w-full accent-orange-500"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {aCfg.mode === 'diffusion' && (
+                    <div className="pt-2 border-t border-slate-800 space-y-2">
+                      <div>
+                        <label className="block text-[10.5px] text-slate-400 mb-0.5">
+                          1. Target / Host Material
+                        </label>
+                        {(() => {
+                          const currentTarget =
+                            aCfg.targetMaterialId && aCfg.targetMaterialId !== 'all'
+                              ? aCfg.targetMaterialId
+                              : 'mat_si_sub';
+                          const presentMaterials = diffusionContactInfo
+                            ? materials.filter((m) => diffusionContactInfo.presentIds.has(m.id))
+                            : materials;
+                          const isCurrentMissing =
+                            !presentMaterials.some((m) => m.id === currentTarget);
+                          const missingTargetMat = isCurrentMissing
+                            ? materials.find((m) => m.id === currentTarget)
+                            : undefined;
+
+                          return (
+                            <select
+                              value={currentTarget}
+                              onChange={(e) =>
+                                updateAnneal({ targetMaterialId: e.target.value })
+                              }
+                              className="w-full px-1.5 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[11px] focus:outline-none focus:border-orange-500"
+                            >
+                              {presentMaterials.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.name} ({m.formula})
+                                </option>
+                              ))}
+                              {missingTargetMat && (
+                                <option value={missingTargetMat.id}>
+                                  {missingTargetMat.name} ({missingTargetMat.formula}) — not present
+                                </option>
+                              )}
+                            </select>
+                          );
+                        })()}
+                      </div>
+
+                      <div>
+                        <label className="block text-[10.5px] text-slate-400 mb-0.5">
+                          2. Dopant Source (Seed Interface)
+                        </label>
+                        {(() => {
+                          const currentSource = aCfg.dopantSourceMaterialId || 'auto';
+                          const contactMaterials = diffusionContactInfo
+                            ? materials.filter((m) => diffusionContactInfo.contactIds.has(m.id))
+                            : materials;
+                          const isCurrentMissingContact =
+                            currentSource !== 'auto' &&
+                            currentSource !== 'surface' &&
+                            !contactMaterials.some((m) => m.id === currentSource);
+                          const missingMat = isCurrentMissingContact
+                            ? materials.find((m) => m.id === currentSource)
+                            : undefined;
+
+                          return (
+                            <>
+                              <select
+                                value={currentSource}
+                                onChange={(e) =>
+                                  updateAnneal({ dopantSourceMaterialId: e.target.value })
+                                }
+                                className="w-full px-1.5 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[11px] focus:outline-none focus:border-orange-500"
+                              >
+                                <option value="auto">
+                                  Auto (Exposed Surface + Existing Result)
+                                </option>
+                                <option value="surface">
+                                  Exposed Surface Only (Gas / Ambient)
+                                  {diffusionContactInfo && !diffusionContactInfo.exposedToAmbient
+                                    ? ' — not exposed'
+                                    : ''}
+                                </option>
+                                {contactMaterials.map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    Solid Source: {m.name} ({m.formula})
+                                  </option>
+                                ))}
+                                {missingMat && (
+                                  <option value={missingMat.id}>
+                                    Solid Source: {missingMat.name} ({missingMat.formula}) — not in contact
+                                  </option>
+                                )}
+                              </select>
+                              <p className="text-[9.5px] text-slate-500 mt-0.5">
+                                {diffusionContactInfo && !diffusionContactInfo.targetPresent
+                                  ? 'Target host material is not present before this step.'
+                                  : contactMaterials.length > 0
+                                  ? `Showing ${contactMaterials.length} solid material${contactMaterials.length === 1 ? '' : 's'} physically in contact with the host layer (plus ambient).`
+                                  : 'No other solid materials touch the host layer before this step — only ambient/surface diffusion applies.'}
+                              </p>
+                            </>
+                          );
+                        })()}
+                      </div>
+
+                      <div>
+                        <label className="block text-[10.5px] text-slate-400 mb-0.5">
+                          3. Resulting Material (Converted Region)
+                        </label>
+                        <select
+                          value={aCfg.resultingMaterialId || aCfg.dopantMaterialId || 'mat_si_n'}
+                          onChange={(e) =>
+                            updateAnneal({
+                              resultingMaterialId: e.target.value,
+                              dopantMaterialId: e.target.value,
+                            })
+                          }
+                          className="w-full px-1.5 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[11px] focus:outline-none focus:border-orange-500"
+                        >
+                          {materials.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.name} ({m.formula})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[10.5px] text-slate-400 mb-0.5">
+                          Vertical Diffusion / Junction Depth ({getUnitLabel(thicknessUnit)})
+                        </label>
+                        <ParametricThicknessInput
+                          valueNm={aCfg.diffusionDepth ?? 300}
+                          onChangeNm={(val) =>
+                            updateAnneal({ diffusionDepth: Math.max(0, val) })
+                          }
+                          unit={thicknessUnit}
+                          minNm={0}
+                          stepNm={25}
+                          className="w-full px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-100 font-mono text-[11px] tabular-nums focus:outline-none focus:border-orange-500"
+                          expression={step.paramBindings?.['anneal.diffusionDepth']}
+                          variables={variables}
+                          waferWidth={waferWidth}
+                          suggestedVarName="diff_depth"
+                          targetLabel={`${step.title} · Diffusion Depth`}
+                          onChangeExpression={(expr) =>
+                            setStepParamBinding('anneal.diffusionDepth', expr)
+                          }
+                          onCreateVariable={onCreateVariable}
+                          onOpenVariablesModal={onOpenVariablesModal}
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between text-[10.5px] text-slate-400 mb-0.5">
+                          <span>Lateral / Vertical Diffusion Ratio</span>
+                          <span className="font-mono text-orange-300 tabular-nums">
+                            {(aCfg.lateralFactor ?? 0.8).toFixed(2)}× (Lat ≈{' '}
+                            {formatThickness(
+                              (aCfg.diffusionDepth ?? 300) * (aCfg.lateralFactor ?? 0.8),
+                              thicknessUnit
+                            )}
+                            )
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.2"
+                          max="1.2"
+                          step="0.05"
+                          value={aCfg.lateralFactor ?? 0.8}
+                          onChange={(e) =>
+                            updateAnnealContinuous({
+                              lateralFactor: Number.parseFloat(e.target.value),
+                            })
+                          }
+                          onPointerUp={flushContinuousUpdate}
+                          onBlur={flushContinuousUpdate}
+                          className="w-full accent-orange-500"
+                        />
+                      </div>
+
+                      <label className="flex items-center gap-2 text-[10.5px] text-slate-300 cursor-pointer pt-0.5">
+                        <input
+                          type="checkbox"
+                          checked={aCfg.maskedByOtherLayers !== false}
+                          onChange={(e) =>
+                            updateAnneal({ maskedByOtherLayers: e.target.checked })
+                          }
+                          className="rounded border-slate-600 bg-slate-900 text-orange-500 focus:ring-0"
+                        />
+                        <span>Masked by overlying films (oxide/nitride/resist block direct entry)</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             {/* Customization for WAFER BONDING */}
             {step.type === 'bonding' && (() => {
               const bondCfg: BondingConfig = step.bonding || {
@@ -5848,6 +6660,486 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                       </div>
                     )}
                   </div>
+                </div>
+              );
+            })()}
+
+            {/* Customization for WAFER EDGE TRIMMING */}
+            {step.type === 'edge-trim' && (() => {
+              const etCfg: EdgeTrimConfig = step.edgeTrim || {
+                method: 'blade',
+                trimWidthMm: 1.5,
+                depthMode: 'partial-depth',
+                trimDepthUm: 100,
+                targetMaterialId: 'all',
+                sidewallAngle: 90,
+                edgeFinish: 'chamfered',
+                includeUpperLayers: true,
+              };
+              const updateEt = (patch: Partial<EdgeTrimConfig>) => {
+                handleUpdate({
+                  edgeTrim: {
+                    ...etCfg,
+                    ...patch,
+                  },
+                });
+              };
+              const edgeSim = flow
+                ? simulateWaferEdge(flow, undefined, projectContext)
+                : null;
+              const snapIdx = edgeSim
+                ? edgeSim.snapshots.findIndex((s) => s.stepId === step.id)
+                : -1;
+              const afterSnap =
+                edgeSim && snapIdx >= 0
+                  ? edgeSim.snapshots[snapIdx]
+                  : edgeSim
+                  ? edgeSim.snapshots[edgeSim.snapshots.length - 1]
+                  : null;
+              const beforeSnap =
+                edgeSim && snapIdx > 0
+                  ? edgeSim.snapshots[snapIdx - 1]
+                  : edgeSim
+                  ? edgeSim.snapshots[0]
+                  : null;
+              const trimDiag = afterSnap?.diagnostics.find(
+                (d) => d.id === `edge_trim_${step.id}`
+              );
+              const trimWarn = trimDiag?.severity === 'caution' || trimDiag?.severity === 'critical';
+
+              return (
+                <div className="p-2.5 rounded-lg bg-slate-950/70 border border-lime-500/25 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-lime-300">
+                      <Crop className="w-3.5 h-3.5" />
+                      <span>Wafer Edge Trimming</span>
+                    </div>
+                    {onOpenEdgeSimulator ? (
+                      <button
+                        type="button"
+                        onClick={onOpenEdgeSimulator}
+                        className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-lime-500/10 hover:bg-lime-500/20 border border-lime-500/35 text-[10px] font-medium text-lime-300 hover:text-lime-200 transition-colors"
+                        title="Open full Wafer Edge & Bevel Inspector"
+                      >
+                        <span>Inspect Edge</span>
+                        <ArrowUpRight className="w-3 h-3" />
+                      </button>
+                    ) : (
+                      <span className="text-[9.5px] font-mono text-slate-500">
+                        Perimeter Only
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Live Bevel Inset Preview */}
+                  {edgeSim && afterSnap && (() => {
+                    const spanMm = edgeSim.config.viewSpanMm;
+                    const halfUm = Math.max(1, edgeSim.nominalWaferThicknessUm / 2);
+                    const svgW = 280;
+                    const svgH = 104;
+                    const padL = 8;
+                    const padR = 14;
+                    const padT = 18;
+                    const padB = 18;
+                    const plotW = svgW - padL - padR;
+                    const plotH = svgH - padT - padB;
+                    const midY = padT + plotH / 2;
+                    const maxZUm = halfUm * 1.18;
+                    const mapX = (xMm: number) => padL + (xMm / spanMm) * plotW;
+                    const mapY = (zUm: number) => midY - (zUm / maxZUm) * (plotH / 2);
+
+                    const coreMat = getMaterialById(materials, edgeSim.baseSubMaterialId);
+                    const trimXMm = Math.max(0, spanMm - Math.min(spanMm, etCfg.trimWidthMm || 1.5));
+                    const trimPxX = mapX(trimXMm);
+                    const apexPxX = mapX(spanMm);
+
+                    const buildCorePath = (cols: typeof afterSnap.columns): string => {
+                      const active = cols.filter((c) => !c.isDicedThrough);
+                      if (active.length < 2) return '';
+                      const top = active.map((c) => `${mapX(c.xMm).toFixed(1)},${mapY(c.subTopUm).toFixed(1)}`);
+                      const bot = [...active].reverse().map((c) => `${mapX(c.xMm).toFixed(1)},${mapY(c.subBotUm).toFixed(1)}`);
+                      return `M ${top.join(' L ')} L ${bot.join(' L ')} Z`;
+                    };
+
+                    const beforePath = beforeSnap ? buildCorePath(beforeSnap.columns) : '';
+                    const afterPath = buildCorePath(afterSnap.columns);
+
+                    // Top/upper film highlight stroke along outer contour
+                    const buildFilmSegments = (cols: typeof afterSnap.columns, side: 'front' | 'back') => {
+                      const segs: { x1: number; y1: number; x2: number; y2: number; color: string }[] = [];
+                      for (let i = 0; i < cols.length - 1; i++) {
+                        const c = cols[i];
+                        const cn = cols[i + 1];
+                        if (c.isDicedThrough || cn.isDicedThrough) continue;
+                        const list = side === 'front' ? [...c.upperSubstrateLayers, ...c.frontLayers] : c.backLayers;
+                        if (list.length === 0) continue;
+                        const topLayer = list[list.length - 1];
+                        const mat = getMaterialById(materials, topLayer.materialId);
+                        const y = side === 'front' ? mapY(c.subTopUm) - 2 : mapY(c.subBotUm) + 2;
+                        const yn = side === 'front' ? mapY(cn.subTopUm) - 2 : mapY(cn.subBotUm) + 2;
+                        segs.push({ x1: mapX(c.xMm), y1: y, x2: mapX(cn.xMm), y2: yn, color: mat.color });
+                      }
+                      return segs;
+                    };
+                    const frontFilms = buildFilmSegments(afterSnap.columns, 'front');
+                    const backFilms = buildFilmSegments(afterSnap.columns, 'back');
+
+                    return (
+                      <div
+                        role={onOpenEdgeSimulator ? 'button' : undefined}
+                        tabIndex={onOpenEdgeSimulator ? 0 : undefined}
+                        onClick={onOpenEdgeSimulator}
+                        onKeyDown={(e) => {
+                          if (onOpenEdgeSimulator && (e.key === 'Enter' || e.key === ' ')) {
+                            e.preventDefault();
+                            onOpenEdgeSimulator();
+                          }
+                        }}
+                        className={`rounded-md bg-[#050b18] border overflow-hidden transition-colors ${
+                          onOpenEdgeSimulator
+                            ? 'cursor-pointer hover:border-lime-400/60'
+                            : ''
+                        } ${
+                          trimWarn ? 'border-amber-500/45' : 'border-slate-800'
+                        }`}
+                        title={onOpenEdgeSimulator ? 'Click to open full Wafer Edge & Bevel Inspector' : undefined}
+                      >
+                        <div className="flex items-center justify-between px-2 py-1 border-b border-slate-800/80 text-[9.5px]">
+                          <span className="font-semibold text-slate-300">
+                            Bevel Inset Preview
+                          </span>
+                          <span className="font-mono text-slate-400 tabular-nums">
+                            {edgeSim.config.bevelProfile} · {spanMm.toFixed(1)} mm span
+                          </span>
+                        </div>
+                        <svg
+                          viewBox={`0 0 ${svgW} ${svgH}`}
+                          className="w-full h-[96px] block select-none"
+                        >
+                          {/* Subtle removed-zone shading */}
+                          <rect
+                            x={trimPxX}
+                            y={padT - 2}
+                            width={Math.max(0, apexPxX - trimPxX)}
+                            height={plotH + 4}
+                            fill="#84cc16"
+                            fillOpacity={0.07}
+                          />
+
+                          {/* Before-trim bevel silhouette */}
+                          {beforePath && (
+                            <path
+                              d={beforePath}
+                              fill="#84cc16"
+                              fillOpacity={0.14}
+                              stroke="#84cc16"
+                              strokeOpacity={0.55}
+                              strokeWidth={1}
+                              strokeDasharray="3 2"
+                            />
+                          )}
+
+                          {/* Trimmed wafer core */}
+                          {afterPath && (
+                            <path
+                              d={afterPath}
+                              fill={coreMat.color}
+                              fillOpacity={0.78}
+                              stroke="#e2e8f0"
+                              strokeWidth={1}
+                            />
+                          )}
+
+                          {/* Simplified top/bottom film accent bands */}
+                          {frontFilms.map((s, idx) => (
+                            <line
+                              key={`f_${idx}`}
+                              x1={s.x1}
+                              y1={s.y1}
+                              x2={s.x2}
+                              y2={s.y2}
+                              stroke={s.color}
+                              strokeWidth={2.5}
+                              strokeLinecap="round"
+                            />
+                          ))}
+                          {backFilms.map((s, idx) => (
+                            <line
+                              key={`b_${idx}`}
+                              x1={s.x1}
+                              y1={s.y1}
+                              x2={s.x2}
+                              y2={s.y2}
+                              stroke={s.color}
+                              strokeWidth={2.5}
+                              strokeLinecap="round"
+                            />
+                          ))}
+
+                          {/* Trim boundary marker */}
+                          <line
+                            x1={trimPxX}
+                            y1={padT - 5}
+                            x2={trimPxX}
+                            y2={svgH - padB + 4}
+                            stroke="#a3e635"
+                            strokeWidth={1}
+                            strokeDasharray="2 2"
+                          />
+
+                          {/* Dimension arrow across trim width */}
+                          <line
+                            x1={trimPxX}
+                            y1={11}
+                            x2={apexPxX}
+                            y2={11}
+                            stroke="#bef264"
+                            strokeWidth={1}
+                          />
+                          <line x1={trimPxX} y1={8} x2={trimPxX} y2={14} stroke="#bef264" strokeWidth={1} />
+                          <line x1={apexPxX} y1={8} x2={apexPxX} y2={14} stroke="#bef264" strokeWidth={1} />
+                          <text
+                            x={(trimPxX + apexPxX) / 2}
+                            y={8.5}
+                            textAnchor="middle"
+                            fontSize={8.5}
+                            fontFamily="monospace"
+                            fill="#d9f99d"
+                          >
+                            {(etCfg.trimWidthMm || 1.5).toFixed(2)} mm
+                          </text>
+
+                          {/* Axis labels */}
+                          <text x={padL} y={svgH - 5} fontSize={8} fontFamily="monospace" fill="#64748b">
+                            Inner Field
+                          </text>
+                          <text x={apexPxX} y={svgH - 5} textAnchor="end" fontSize={8} fontFamily="monospace" fill="#94a3b8">
+                            Apex (0 mm)
+                          </text>
+                        </svg>
+                        {trimDiag && (
+                          <div
+                            className={`px-2 py-1 border-t text-[9.5px] leading-snug ${
+                              trimWarn
+                                ? 'border-amber-500/30 bg-amber-950/25 text-amber-200'
+                                : 'border-slate-800/80 bg-slate-950/60 text-slate-400'
+                            }`}
+                          >
+                            {trimDiag.detail}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {/* Quick Presets */}
+                  <div className="grid grid-cols-2 gap-1">
+                    {[
+                      {
+                        label: 'SOI Rim Trim',
+                        patch: {
+                          method: 'blade' as const,
+                          trimWidthMm: 1.8,
+                          depthMode: 'partial-depth' as const,
+                          trimDepthUm: 120,
+                          sidewallAngle: 90,
+                          edgeFinish: 'chamfered' as const,
+                          includeUpperLayers: true,
+                        },
+                      },
+                      {
+                        label: 'Mech. Edge Grind',
+                        patch: {
+                          method: 'grinding' as const,
+                          trimWidthMm: 1.5,
+                          depthMode: 'partial-depth' as const,
+                          trimDepthUm: 180,
+                          sidewallAngle: 75,
+                          edgeFinish: 'rounded' as const,
+                          includeUpperLayers: true,
+                        },
+                      },
+                      {
+                        label: 'Laser Edge Trim',
+                        patch: {
+                          method: 'laser' as const,
+                          trimWidthMm: 1.0,
+                          depthMode: 'through-core' as const,
+                          sidewallAngle: 88,
+                          edgeFinish: 'sharp' as const,
+                          includeUpperLayers: true,
+                        },
+                      },
+                      {
+                        label: 'Top Film Trim',
+                        patch: {
+                          method: 'plasma' as const,
+                          trimWidthMm: 2.0,
+                          depthMode: 'remove-top-layers' as const,
+                          targetMaterialId: 'all',
+                          edgeFinish: 'chamfered' as const,
+                          includeUpperLayers: true,
+                        },
+                      },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => updateEt(preset.patch)}
+                        className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-lime-500/40 text-[10px] text-slate-300 font-medium transition-colors"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Trim Method */}
+                  <div>
+                    <label className="block text-[10px] text-slate-400 mb-0.5">
+                      Trimming Method
+                    </label>
+                    <select
+                      value={etCfg.method}
+                      onChange={(e) =>
+                        updateEt({ method: e.target.value as EdgeTrimConfig['method'] })
+                      }
+                      className="w-full px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[11px] focus:outline-none focus:border-lime-500"
+                    >
+                      <option value="blade">Mechanical Blade Trim</option>
+                      <option value="grinding">Edge Grinding Wheel</option>
+                      <option value="laser">Laser Edge Trimming</option>
+                      <option value="plasma">Plasma Edge Exclusion Etch</option>
+                    </select>
+                  </div>
+
+                  {/* Depth Mode */}
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { id: 'partial-depth', label: 'Partial Depth' },
+                        { id: 'remove-top-layers', label: 'Top Layers' },
+                        { id: 'through-core', label: 'Through Wafer' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => updateEt({ depthMode: opt.id })}
+                        className={`py-1 px-1 rounded text-[10px] font-medium border transition-colors ${
+                          etCfg.depthMode === opt.id
+                            ? 'bg-lime-600/20 border-lime-500/60 text-lime-200'
+                            : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Radial Trim Width */}
+                  <div className="space-y-0.5">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="text-slate-400">Radial Trim Width</span>
+                      <span className="font-mono text-lime-300 tabular-nums">
+                        {etCfg.trimWidthMm.toFixed(2)} mm
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.2}
+                      max={4.5}
+                      step={0.05}
+                      value={etCfg.trimWidthMm}
+                      onChange={(e) =>
+                        updateEt({ trimWidthMm: parseFloat(e.target.value) })
+                      }
+                      className="w-full h-1.5 accent-lime-500 cursor-pointer"
+                    />
+                  </div>
+
+                  {/* Partial Depth Controls */}
+                  {etCfg.depthMode === 'partial-depth' && (
+                    <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-slate-400">Trim Depth (µm)</span>
+                        <input
+                          type="number"
+                          min={0.5}
+                          max={1000}
+                          step={5}
+                          value={etCfg.trimDepthUm ?? 100}
+                          onChange={(e) => {
+                            const v = parseFloat(e.target.value);
+                            if (Number.isFinite(v)) {
+                              updateEt({ trimDepthUm: Math.max(0.5, Math.min(1000, v)) });
+                            }
+                          }}
+                          className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-slate-100 font-mono text-[11px] tabular-nums focus:outline-none focus:border-lime-500"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-0.5">
+                        <span className="text-slate-400">Sidewall Angle (°)</span>
+                        <input
+                          type="number"
+                          min={30}
+                          max={90}
+                          step={1}
+                          value={etCfg.sidewallAngle ?? 90}
+                          onChange={(e) => {
+                            const v = parseFloat(e.target.value);
+                            if (Number.isFinite(v)) {
+                              updateEt({ sidewallAngle: Math.max(30, Math.min(90, v)) });
+                            }
+                          }}
+                          className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-slate-100 font-mono text-[11px] tabular-nums focus:outline-none focus:border-lime-500"
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {/* Edge Finish & Target Material */}
+                  <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-slate-400">Corner Finish</span>
+                      <select
+                        value={etCfg.edgeFinish || 'chamfered'}
+                        onChange={(e) =>
+                          updateEt({ edgeFinish: e.target.value as EdgeTrimConfig['edgeFinish'] })
+                        }
+                        className="w-full px-1.5 py-1 rounded bg-slate-900 border border-slate-700 text-slate-200 text-[10.5px] focus:outline-none focus:border-lime-500"
+                      >
+                        <option value="sharp">Sharp</option>
+                        <option value="chamfered">Chamfered</option>
+                        <option value="rounded">Rounded</option>
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-0.5">
+                      <span className="text-slate-400">Target Material</span>
+                      <select
+                        value={etCfg.targetMaterialId || 'all'}
+                        onChange={(e) => updateEt({ targetMaterialId: e.target.value })}
+                        className="w-full px-1.5 py-1 rounded bg-slate-900 border border-slate-700 text-slate-200 text-[10.5px] focus:outline-none focus:border-lime-500"
+                      >
+                        <option value="all">All Layers (Full Trim)</option>
+                        {materials.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name} ({m.formula})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  {/* Include Upper/SOI Layers */}
+                  <label className="flex items-center gap-2 text-[10.5px] text-slate-300 cursor-pointer pt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={etCfg.includeUpperLayers !== false}
+                      onChange={(e) => updateEt({ includeUpperLayers: e.target.checked })}
+                      className="rounded border-slate-700 bg-slate-900 accent-lime-500"
+                    />
+                    <span>Include upper / SOI substrate layers in trim zone</span>
+                  </label>
                 </div>
               );
             })()}

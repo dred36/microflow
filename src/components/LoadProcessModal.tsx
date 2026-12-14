@@ -59,6 +59,7 @@ const STEP_TYPE_LABEL: Record<ProcessStepType, string> = {
   anneal: 'Anneal',
   bonding: 'Bond',
   dicing: 'Dice',
+  'edge-trim': 'Trim',
   'tape-frame': 'Tape',
 };
 
@@ -73,6 +74,7 @@ const STEP_TYPE_DOT: Record<ProcessStepType, string> = {
   anneal: 'bg-orange-400',
   bonding: 'bg-indigo-400',
   dicing: 'bg-slate-300',
+  'edge-trim': 'bg-lime-400',
   'tape-frame': 'bg-cyan-400',
 };
 

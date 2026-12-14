@@ -336,7 +336,6 @@ function getStepSimSig(
       type: step.type,
       enabled: step.enabled,
       side: step.side,
-      title: step.title,
       thickness: step.thickness,
       materialId: step.materialId,
       bonding: {
@@ -360,7 +359,6 @@ function getStepSimSig(
       type: step.type,
       enabled: step.enabled,
       side: step.side,
-      title: step.title,
       thickness: step.thickness,
       materialId: step.materialId,
       deposition: step.deposition,
@@ -368,9 +366,11 @@ function getStepSimSig(
       etch: step.etch,
       strip: step.strip,
       cmp: step.cmp,
+      anneal: step.anneal,
       bonding: bondingForSig,
       dicing: step.dicing,
       tapeFrame: step.tapeFrame,
+      edgeTrim: step.edgeTrim,
     });
     stepSimSigCache.set(step, sig);
   }
@@ -478,9 +478,16 @@ function runCachedPrefixSteps(
     };
   }
 
-  // Full cache hit: return stored checkpoint read-only with zero object cloning
+  // Full cache hit: return stored checkpoint read-only with zero geometry cloning,
+  // while refreshing display-only step titles in case any step was renamed.
   if (matchedCount > maxIdx) {
     const hit = cache.steps[maxIdx];
+    const summaries = hit.state.stepSummaries;
+    for (let i = 0; i < summaries.length && i < enabledSteps.length; i++) {
+      if (summaries[i].title !== enabledSteps[i].title) {
+        summaries[i].title = enabledSteps[i].title;
+      }
+    }
     return {
       cache,
       workingState: hit.state,
@@ -492,6 +499,11 @@ function runCachedPrefixSteps(
   const baseSnapshot =
     matchedCount > 0 ? cache.steps[matchedCount - 1].state : cache.initState;
   const workingState = cloneSimCheckpointState(baseSnapshot);
+  for (let i = 0; i < workingState.stepSummaries.length && i < enabledSteps.length; i++) {
+    if (workingState.stepSummaries[i].title !== enabledSteps[i].title) {
+      workingState.stepSummaries[i].title = enabledSteps[i].title;
+    }
+  }
   let lastRawMinY =
     matchedCount > 0 ? cache.steps[matchedCount - 1].rawMinY : cache.initRawMinY;
   let lastRawMaxY =
@@ -827,7 +839,7 @@ function applyStep(
     }
 
     case 'anneal': {
-      // Thermal step - keeps profile intact
+      applyAnnealStep(columns, step, materials, totalWidth, side, scallopWalls);
       break;
     }
 
@@ -848,6 +860,11 @@ function applyStep(
 
     case 'tape-frame': {
       applyTapeFrame(columns, step, totalWidth, activeFrames);
+      break;
+    }
+
+    case 'edge-trim': {
+      // Wafer edge trimming acts exclusively on the outer radial perimeter (modeled in waferEdgeSimulator)
       break;
     }
   }
@@ -958,7 +975,8 @@ function applyDepositionSide(
         totalWidth,
         'front',
         thickness,
-        planarization
+        planarization,
+        cfg?.spinCoatRefPlaneY
       );
       for (let i = 0; i < columns.length; i++) {
         const col = columns[i];
@@ -1168,7 +1186,8 @@ function applyDepositionSide(
       totalWidth,
       'back',
       thickness,
-      planarization
+      planarization,
+      cfg?.spinCoatRefPlaneY
     );
     for (let i = 0; i < columns.length; i++) {
       const col = columns[i];
@@ -3784,7 +3803,8 @@ function applyLithographySide(
         _totalWidth,
         'front',
         layerThickness,
-        planarization
+        planarization,
+        cfg?.spinCoatRefPlaneY
       );
       for (let i = 0; i < columns.length; i++) {
         const col = columns[i];
@@ -3806,7 +3826,8 @@ function applyLithographySide(
         _totalWidth,
         'back',
         layerThickness,
-        planarization
+        planarization,
+        cfg?.spinCoatRefPlaneY
       );
       for (let i = 0; i < columns.length; i++) {
         const col = columns[i];
@@ -4332,6 +4353,17 @@ function applyEtchSide(
           )
         : refDepthForScale;
 
+    const origBaseDepth = Float64Array.from(baseDepthPerCol);
+    interface ArdeRun {
+      runStart: number;
+      runEnd: number;
+      effectiveWidth: number;
+      preDepth: number;
+      rawLagFactor: number;
+    }
+    const ardeRuns: ArdeRun[] = [];
+    let maxRawLag = 0;
+
     let idx = 0;
     while (idx < columns.length) {
       if (isMaskShoulderCol(idx)) {
@@ -4387,9 +4419,35 @@ function applyEtchSide(
       const b = 1 + (kLag * preDepth) / effectiveWidth;
       const D0 = Math.max(1e-6, dOpenField);
       const laggedRefDepth = (2 * D0) / (b + Math.sqrt(b * b + 4 * a * D0));
-      const lagFactor = Math.max(0.02, Math.min(1, laggedRefDepth / D0));
+      const rawLagFactor = Math.max(0.02, Math.min(1, laggedRefDepth / D0));
 
+      let runHasEtchable = false;
       for (let c = runStart; c <= runEnd; c++) {
+        if (origBaseDepth[c] > 0) {
+          runHasEtchable = true;
+          break;
+        }
+      }
+      if (runHasEtchable && rawLagFactor > maxRawLag) {
+        maxRawLag = rawLagFactor;
+      }
+
+      ardeRuns.push({
+        runStart,
+        runEnd,
+        effectiveWidth,
+        preDepth,
+        rawLagFactor,
+      });
+    }
+
+    // Normalize lag factors so the widest/least-lagged opening achieves 1.0 (matches user depth)
+    // while narrower features retain their exact relative Knudsen ARDE lag ratio.
+    const normDiv = maxRawLag > 1e-6 ? maxRawLag : 1;
+
+    for (const run of ardeRuns) {
+      const lagFactor = Math.max(0.02, Math.min(1, run.rawLagFactor / normDiv));
+      for (let c = run.runStart; c <= run.runEnd; c++) {
         if (activeRecipe) {
           const col = columns[c];
           const orderedSegs =
@@ -4424,13 +4482,12 @@ function applyEtchSide(
           }
           baseDepthPerCol[c] = accumDepth;
         } else {
-          const Dcol = Math.max(1e-6, baseDepthPerCol[c]);
-          baseDepthPerCol[c] = (2 * Dcol) / (b + Math.sqrt(b * b + 4 * a * Dcol));
+          baseDepthPerCol[c] = origBaseDepth[c] * lagFactor;
         }
         colArdeLagRatio[c] = lagFactor;
-        colLocalAR[c] = (preDepth + baseDepthPerCol[c]) / effectiveWidth;
-        colArdeEffWidth[c] = effectiveWidth;
-        colArdePreDepth[c] = preDepth;
+        colLocalAR[c] = (run.preDepth + baseDepthPerCol[c]) / run.effectiveWidth;
+        colArdeEffWidth[c] = run.effectiveWidth;
+        colArdePreDepth[c] = run.preDepth;
       }
     }
   }
@@ -8570,6 +8627,675 @@ function applyBonding(
 }
 
 /**
+ * Handles Thermal Annealing (film densification/shrinkage), Thermal Diffusion / Drive-In
+ * (elliptical masked junction or dopant drive-in), and Viscous Thermal Reflow
+ * (mass-conserving pairwise-flux surface-tension smoothing for PSG, BPSG, PR, etc.).
+ */
+function applyAnnealStep(
+  columns: ColumnProfile[],
+  step: ProcessStep,
+  materials: Material[],
+  totalWidth: number,
+  side: 'front' | 'back' | 'both',
+  scallopWalls?: ScallopWall[]
+): void {
+  const cfg = step.anneal;
+  if (!cfg || columns.length === 0) return;
+
+  const mode = cfg.mode || 'anneal';
+  const targetMatId = cfg.targetMaterialId || 'all';
+  const shrinkFrac = Math.max(0, Math.min(0.5, (cfg.shrinkagePercent ?? 0) / 100));
+
+  const applyShrinkageToSide = (
+    targetSide: 'front' | 'back',
+    overrideTargetMatId?: string
+  ) => {
+    if (shrinkFrac <= 1e-6) return;
+    const effTarget = overrideTargetMatId ?? targetMatId;
+    const n = columns.length;
+    const dx = totalWidth / Math.max(1, n);
+
+    // Snapshot pre-shrinkage bounds so local film thickness over step topography
+    // is measured against the unshifted underlying interface geometry.
+    const origCols = columns.map((col) =>
+      col.segments.map((s) => ({
+        yBottom: s.yBottom,
+        yTop: s.yTop,
+        materialId: s.materialId,
+      }))
+    );
+
+    const estimateLocalThickness = (
+      colIdx: number,
+      segIdx: number
+    ): number => {
+      const seg = origCols[colIdx][segIdx];
+      const origH = seg.yTop - seg.yBottom;
+      if (origH <= 0.5) return 0;
+
+      let bestDist = origH;
+      const matId = seg.materialId;
+
+      if (targetSide === 'front') {
+        const yQ = seg.yTop;
+        for (const dir of [-1, 1] as const) {
+          for (let step = 1; ; step++) {
+            const j = colIdx + dir * step;
+            if (j < 0 || j >= n) break;
+            const distX = (step - 0.5) * dx;
+            if (distX >= bestDist) break;
+
+            const otherSegs = origCols[j];
+            // Ignore any segments sitting on top of the same material (e.g. a capping layer)
+            let cutoffIdx = otherSegs.length;
+            for (let k = otherSegs.length - 1; k >= 0; k--) {
+              if (otherSegs[k].materialId === matId && otherSegs[k].yBottom <= yQ + 0.5) {
+                cutoffIdx = k;
+                break;
+              }
+            }
+            for (let k = 0; k < cutoffIdx; k++) {
+              const other = otherSegs[k];
+              if (other.materialId === matId) continue;
+              if (other.yBottom >= yQ - 0.5) continue;
+              const dy = other.yTop >= yQ ? 0 : yQ - other.yTop;
+              if (dy >= bestDist) continue;
+              const d = Math.hypot(distX, dy);
+              if (d < bestDist) bestDist = d;
+            }
+          }
+        }
+      } else {
+        const yQ = seg.yBottom;
+        for (const dir of [-1, 1] as const) {
+          for (let step = 1; ; step++) {
+            const j = colIdx + dir * step;
+            if (j < 0 || j >= n) break;
+            const distX = (step - 0.5) * dx;
+            if (distX >= bestDist) break;
+
+            const otherSegs = origCols[j];
+            // Ignore any segments sitting below (outer to) the same material on the backside
+            let startIdx = 0;
+            for (let k = 0; k < otherSegs.length; k++) {
+              if (otherSegs[k].materialId === matId && otherSegs[k].yTop >= yQ - 0.5) {
+                startIdx = k + 1;
+                break;
+              }
+            }
+            for (let k = startIdx; k < otherSegs.length; k++) {
+              const other = otherSegs[k];
+              if (other.materialId === matId) continue;
+              if (other.yTop <= yQ + 0.5) continue;
+              const dy = other.yBottom <= yQ ? 0 : other.yBottom - yQ;
+              if (dy >= bestDist) continue;
+              const d = Math.hypot(distX, dy);
+              if (d < bestDist) bestDist = d;
+            }
+          }
+        }
+      }
+
+      return Math.max(0, Math.min(origH, bestDist));
+    };
+
+    for (let i = 0; i < n; i++) {
+      const segs = columns[i].segments;
+      if (segs.length === 0) continue;
+      if (targetSide === 'front') {
+        let shiftDown = 0;
+        let prevOrigTop = segs[0].yBottom;
+        for (let s = 0; s < segs.length; s++) {
+          const seg = segs[s];
+          const contiguous = s === 0 || Math.abs(seg.yBottom - prevOrigTop) <= 1.0;
+          prevOrigTop = seg.yTop;
+          if (!contiguous) {
+            shiftDown = 0;
+          }
+          const origH = seg.yTop - seg.yBottom;
+          seg.yBottom -= shiftDown;
+          seg.yTop -= shiftDown;
+          const isSubstrate = seg.stepId?.startsWith('substrate_');
+          const matchesTarget =
+            effTarget === 'all' ? !isSubstrate : seg.materialId === effTarget;
+          if (matchesTarget && origH > 0.5) {
+            const effH = estimateLocalThickness(i, s);
+            const delta = effH * shrinkFrac;
+            seg.yTop -= delta;
+            shiftDown += delta;
+          }
+        }
+        columns[i].segments = segs.filter((s) => s.yTop - s.yBottom > 0.5);
+      } else {
+        let shiftUp = 0;
+        let prevOrigBot = segs[segs.length - 1].yTop;
+        for (let s = segs.length - 1; s >= 0; s--) {
+          const seg = segs[s];
+          const contiguous =
+            s === segs.length - 1 || Math.abs(seg.yTop - prevOrigBot) <= 1.0;
+          prevOrigBot = seg.yBottom;
+          if (!contiguous) {
+            shiftUp = 0;
+          }
+          const origH = seg.yTop - seg.yBottom;
+          seg.yBottom += shiftUp;
+          seg.yTop += shiftUp;
+          const isSubstrate = seg.stepId?.startsWith('substrate_');
+          const matchesTarget =
+            effTarget === 'all' ? !isSubstrate : seg.materialId === effTarget;
+          if (matchesTarget && origH > 0.5) {
+            const effH = estimateLocalThickness(i, s);
+            const delta = effH * shrinkFrac;
+            seg.yBottom += delta;
+            shiftUp += delta;
+          }
+        }
+        columns[i].segments = segs.filter((s) => s.yTop - s.yBottom > 0.5);
+      }
+    }
+  };
+
+  if (mode === 'anneal') {
+    if (shrinkFrac > 1e-6) {
+      if (side === 'front' || side === 'both') applyShrinkageToSide('front');
+      if (side === 'back' || side === 'both') applyShrinkageToSide('back');
+      if (scallopWalls && scallopWalls.length > 0) {
+        pruneWallsAfterStrip(columns, scallopWalls);
+      }
+    }
+    return;
+  }
+
+  if (mode === 'reflow') {
+    const n = columns.length;
+    const dx = totalWidth / Math.max(1, n);
+    const strength = Math.max(0, Math.min(100, cfg.reflowStrength ?? 60));
+    const sigmaNm =
+      cfg.reflowRadiusNm !== undefined && cfg.reflowRadiusNm > 0
+        ? cfg.reflowRadiusNm
+        : (strength / 100) * 600;
+    const sigmaCols = sigmaNm / Math.max(1e-6, dx);
+    // Target Gaussian variance in column^2 units (no premature 260-pass cap)
+    const targetVar = sigmaCols > 0 ? sigmaCols * sigmaCols : 0;
+    const hasReflow = targetVar > 0;
+
+    const applyReflowToSide = (targetSide: 'front' | 'back') => {
+      // Determine the effective target materialId for reflow & densification when 'all' is selected
+      let resolvedTargetId = targetMatId;
+      if (resolvedTargetId === 'all') {
+        const counts = new Map<string, number>();
+        for (let i = 0; i < n; i++) {
+          const segs = columns[i].segments;
+          if (segs.length === 0) continue;
+          const surfSeg = targetSide === 'front' ? segs[segs.length - 1] : segs[0];
+          if (surfSeg.stepId?.startsWith('substrate_')) continue;
+          const mat = getMaterialById(materials, surfSeg.materialId);
+          if (
+            mat.category === 'dielectric' ||
+            mat.category === 'photoresist' ||
+            mat.category === 'polymer'
+          ) {
+            counts.set(surfSeg.materialId, (counts.get(surfSeg.materialId) || 0) + 1);
+          }
+        }
+        let bestId = '';
+        let bestCount = 0;
+        counts.forEach((cnt, id) => {
+          if (cnt > bestCount) {
+            bestCount = cnt;
+            bestId = id;
+          }
+        });
+        if (!bestId) {
+          // Fallback: pick most common exposed non-substrate surface segment
+          for (let i = 0; i < n; i++) {
+            const segs = columns[i].segments;
+            if (segs.length === 0) continue;
+            const surfSeg = targetSide === 'front' ? segs[segs.length - 1] : segs[0];
+            if (surfSeg.stepId?.startsWith('substrate_')) continue;
+            counts.set(surfSeg.materialId, (counts.get(surfSeg.materialId) || 0) + 1);
+          }
+          counts.forEach((cnt, id) => {
+            if (cnt > bestCount) {
+              bestCount = cnt;
+              bestId = id;
+            }
+          });
+        }
+        if (!bestId) return;
+        resolvedTargetId = bestId;
+      }
+
+      if (shrinkFrac > 1e-6) {
+        applyShrinkageToSide(targetSide, resolvedTargetId);
+      }
+      if (!hasReflow) {
+        if (shrinkFrac > 1e-6 && scallopWalls && scallopWalls.length > 0) {
+          pruneWallsAfterStrip(columns, scallopWalls);
+        }
+        return;
+      }
+
+      const yBase = new Float64Array(n);
+      const h = new Float64Array(n);
+      const hOrig = new Float64Array(n);
+      const locked = new Uint8Array(n);
+      const donorStepId: (string | undefined)[] = new Array(n);
+      let anyTarget = false;
+      let fallbackStepId: string | undefined;
+
+      for (let i = 0; i < n; i++) {
+        const segs = columns[i].segments;
+        if (segs.length === 0) {
+          locked[i] = 1;
+          continue;
+        }
+        if (targetSide === 'front') {
+          let topIdx = segs.length - 1;
+          if (segs[topIdx].materialId === resolvedTargetId) {
+            anyTarget = true;
+            const runStepId = segs[topIdx].stepId;
+            if (!fallbackStepId) fallbackStepId = runStepId;
+            donorStepId[i] = runStepId;
+            let bottomBound = segs[topIdx].yBottom;
+            let topBound = segs[topIdx].yTop;
+            let k = topIdx - 1;
+            while (
+              k >= 0 &&
+              segs[k].materialId === resolvedTargetId &&
+              Math.abs(segs[k].yTop - bottomBound) <= 1.0
+            ) {
+              bottomBound = segs[k].yBottom;
+              k--;
+            }
+            yBase[i] = bottomBound;
+            const thick = Math.max(0, topBound - bottomBound);
+            h[i] = thick;
+            hOrig[i] = thick;
+          } else {
+            // Check if a non-target layer caps the target material beneath it
+            const hasBuriedTarget = segs.some((s) => s.materialId === resolvedTargetId);
+            if (hasBuriedTarget) {
+              locked[i] = 1;
+            }
+            yBase[i] = segs[topIdx].yTop;
+            h[i] = 0;
+            hOrig[i] = 0;
+          }
+        } else {
+          let botIdx = 0;
+          if (segs[botIdx].materialId === resolvedTargetId) {
+            anyTarget = true;
+            const runStepId = segs[botIdx].stepId;
+            if (!fallbackStepId) fallbackStepId = runStepId;
+            donorStepId[i] = runStepId;
+            let bottomBound = segs[botIdx].yBottom;
+            let topBound = segs[botIdx].yTop;
+            let k = botIdx + 1;
+            while (
+              k < segs.length &&
+              segs[k].materialId === resolvedTargetId &&
+              Math.abs(segs[k].yBottom - topBound) <= 1.0
+            ) {
+              topBound = segs[k].yTop;
+              k++;
+            }
+            yBase[i] = topBound;
+            const thick = Math.max(0, topBound - bottomBound);
+            h[i] = thick;
+            hOrig[i] = thick;
+          } else {
+            const hasBuriedTarget = segs.some((s) => s.materialId === resolvedTargetId);
+            if (hasBuriedTarget) {
+              locked[i] = 1;
+            }
+            yBase[i] = segs[botIdx].yBottom;
+            h[i] = 0;
+            hOrig[i] = 0;
+          }
+        }
+      }
+
+      if (!anyTarget) return;
+
+      // Multi-stride pairwise conservative flux solver:
+      // Smooths top/bottom surface elevation accurately up to large sigmaNm (100%+)
+      // without hitting a low pass cap, while guaranteeing h >= 0 and exact volume conservation.
+      // Prefix sum prevents coarse strides from jumping over locked capping/hardmask columns.
+      const lockedPrefix = new Int32Array(n + 1);
+      for (let i = 0; i < n; i++) lockedPrefix[i + 1] = lockedPrefix[i] + locked[i];
+
+      const alpha = 0.25;
+      const fluxBuf = new Float64Array(Math.max(0, n - 1));
+      const ySurf = new Float64Array(n);
+
+      const runStridePasses = (stride: number, count: number) => {
+        const limit = n - stride;
+        if (limit <= 0 || count <= 0) return;
+        for (let p = 0; p < count; p++) {
+          if (targetSide === 'front') {
+            for (let i = 0; i < n; i++) ySurf[i] = yBase[i] + h[i];
+            for (let i = 0; i < limit; i++) {
+              if (lockedPrefix[i + stride + 1] !== lockedPrefix[i]) {
+                fluxBuf[i] = 0;
+                continue;
+              }
+              const grad = ySurf[i + stride] - ySurf[i];
+              let f = alpha * grad; // positive: flows from i+stride into i
+              if (f > 0) {
+                const maxAvail = h[i + stride] * 0.5;
+                if (f > maxAvail) f = maxAvail;
+              } else if (f < 0) {
+                const maxAvail = h[i] * 0.5;
+                if (-f > maxAvail) f = -maxAvail;
+              }
+              fluxBuf[i] = f;
+            }
+          } else {
+            for (let i = 0; i < n; i++) ySurf[i] = yBase[i] - h[i];
+            for (let i = 0; i < limit; i++) {
+              if (lockedPrefix[i + stride + 1] !== lockedPrefix[i]) {
+                fluxBuf[i] = 0;
+                continue;
+              }
+              const grad = ySurf[i] - ySurf[i + stride];
+              let f = alpha * grad; // positive: flows from i+stride into i (lower ySurf is thicker on back)
+              if (f > 0) {
+                const maxAvail = h[i + stride] * 0.5;
+                if (f > maxAvail) f = maxAvail;
+              } else if (f < 0) {
+                const maxAvail = h[i] * 0.5;
+                if (-f > maxAvail) f = -maxAvail;
+              }
+              fluxBuf[i] = f;
+            }
+          }
+          for (let i = 0; i < limit; i++) {
+            const f = fluxBuf[i];
+            if (f === 0) continue;
+            h[i] += f;
+            h[i + stride] -= f;
+          }
+        }
+      };
+
+      // Build coarse-to-fine stride schedule (largest stride <= sigmaCols / 2.5, capped at n/8)
+      // Each pass at stride s with alpha=0.25 diffuses variance by ~0.5 * s^2 col^2.
+      let remVar = targetVar;
+      const maxStride = Math.max(1, Math.min(Math.floor(n / 8), Math.floor(sigmaCols / 2.5)));
+      let stride = 1;
+      while (stride * 2 <= maxStride) stride *= 2;
+
+      const schedule: { stride: number; count: number }[] = [];
+      for (let s = stride; s > 1; s = Math.floor(s / 2)) {
+        const varPerPass = 0.5 * s * s;
+        // Leave enough variance for finer strides to eliminate any coarse aliasing
+        const budget = remVar * 0.6;
+        const count = Math.floor(budget / varPerPass);
+        if (count > 0) {
+          schedule.push({ stride: s, count });
+          remVar -= count * varPerPass;
+        }
+      }
+      const finePasses = Math.max(stride === 1 ? 1 : 4, Math.round(remVar / 0.5));
+      schedule.push({ stride: 1, count: Math.min(600, finePasses) });
+
+      for (const item of schedule) {
+        runStridePasses(item.stride, item.count);
+      }
+
+      // If volume conservation is explicitly turned off, do a gentle unconstrained relax?
+      // (Default is always true; keeping h untouched preserves exact mass.)
+
+      // Nearest donor stepId propagation for columns that newly received reflowed material
+      const resolvedStepIds: (string | undefined)[] = [...donorStepId];
+      let lastSeen = fallbackStepId;
+      for (let i = 0; i < n; i++) {
+        if (resolvedStepIds[i]) lastSeen = resolvedStepIds[i];
+        else resolvedStepIds[i] = lastSeen;
+      }
+      lastSeen = fallbackStepId;
+      for (let i = n - 1; i >= 0; i--) {
+        if (donorStepId[i]) lastSeen = donorStepId[i];
+        else if (!resolvedStepIds[i]) resolvedStepIds[i] = lastSeen;
+      }
+
+      // Write reflowed heights back into column segment arrays
+      for (let i = 0; i < n; i++) {
+        if (locked[i]) continue;
+        const newH = h[i];
+        const segs = columns[i].segments;
+        if (targetSide === 'front') {
+          // Remove existing contiguous surface run of resolvedTargetId
+          while (
+            segs.length > 0 &&
+            segs[segs.length - 1].materialId === resolvedTargetId &&
+            segs[segs.length - 1].yTop >= yBase[i] - 1.0 &&
+            segs[segs.length - 1].yBottom >= yBase[i] - 1.0
+          ) {
+            segs.pop();
+          }
+          if (newH > 0.5) {
+            segs.push({
+              yBottom: yBase[i],
+              yTop: yBase[i] + newH,
+              materialId: resolvedTargetId,
+              stepId: resolvedStepIds[i] || step.id,
+              side: 'front',
+            });
+          }
+        } else {
+          while (
+            segs.length > 0 &&
+            segs[0].materialId === resolvedTargetId &&
+            segs[0].yBottom <= yBase[i] + 1.0 &&
+            segs[0].yTop <= yBase[i] + 1.0
+          ) {
+            segs.shift();
+          }
+          if (newH > 0.5) {
+            segs.unshift({
+              yBottom: yBase[i] - newH,
+              yTop: yBase[i],
+              materialId: resolvedTargetId,
+              stepId: resolvedStepIds[i] || step.id,
+              side: 'back',
+            });
+          }
+        }
+      }
+
+      // Remove stale sharp vertical scallop/taper wall markers whose height changed on reflowed columns
+      if (scallopWalls && scallopWalls.length > 0) {
+        for (let wIdx = scallopWalls.length - 1; wIdx >= 0; wIdx--) {
+          const w = scallopWalls[wIdx];
+          if (w.targetSide !== targetSide) continue;
+          const dTop = Math.abs(h[w.colTop] - hOrig[w.colTop]);
+          const dBot = Math.abs(h[w.colBot] - hOrig[w.colBot]);
+          if (dTop > 1.0 || dBot > 1.0) {
+            scallopWalls.splice(wIdx, 1);
+          }
+        }
+      }
+    };
+
+    if (side === 'front' || side === 'both') applyReflowToSide('front');
+    if (side === 'back' || side === 'both') applyReflowToSide('back');
+    return;
+  }
+
+  if (mode === 'diffusion') {
+    const n = columns.length;
+    const dx = totalWidth / Math.max(1, n);
+    const depthNm = Math.max(0, cfg.diffusionDepth ?? 300);
+    if (depthNm <= 0.5) return;
+    const latFactor = Math.max(0.1, Math.min(1.5, cfg.lateralFactor ?? 0.8));
+    const latNm = depthNm * latFactor;
+    const targetMat = targetMatId !== 'all' ? targetMatId : 'mat_si_sub';
+    const resultMat =
+      cfg.resultingMaterialId ||
+      cfg.dopantMaterialId ||
+      (targetMat === 'mat_si_n' ? 'mat_si_sub' : 'mat_si_n');
+    const sourceSetting = cfg.dopantSourceMaterialId || 'auto';
+    const useExplicitSolidSource =
+      sourceSetting !== 'auto' && sourceSetting !== 'surface';
+    const maskedByOtherLayers = cfg.maskedByOtherLayers !== false;
+
+    const applyDiffusionToSide = (targetSide: 'front' | 'back') => {
+      // Collect per-column diffusion seed Y coordinates:
+      // - 'auto': exposed target surface (or buried if unmasked) + existing resultMat interfaces
+      // - 'surface': exposed target surface only (or buried if unmasked)
+      // - solid source materialId: any interface where sourceSetting touches targetMat (e.g. PSG -> Si)
+      const colSeeds: number[][] = new Array(n);
+      let anySeed = false;
+
+      for (let i = 0; i < n; i++) {
+        const segs = columns[i].segments;
+        if (segs.length === 0) continue;
+        const seeds: number[] = [];
+
+        if (!useExplicitSolidSource) {
+          if (targetSide === 'front') {
+            const surfSeg = segs[segs.length - 1];
+            if (surfSeg.materialId === targetMat) {
+              seeds.push(surfSeg.yTop);
+            } else if (!maskedByOtherLayers) {
+              for (let s = segs.length - 1; s >= 0; s--) {
+                if (segs[s].materialId === targetMat) {
+                  seeds.push(segs[s].yTop);
+                  break;
+                }
+              }
+            }
+          } else {
+            const surfSeg = segs[0];
+            if (surfSeg.materialId === targetMat) {
+              seeds.push(surfSeg.yBottom);
+            } else if (!maskedByOtherLayers) {
+              for (let s = 0; s < segs.length; s++) {
+                if (segs[s].materialId === targetMat) {
+                  seeds.push(segs[s].yBottom);
+                  break;
+                }
+              }
+            }
+          }
+        }
+
+        const interfaceSeedMat = useExplicitSolidSource
+          ? sourceSetting
+          : sourceSetting === 'auto'
+          ? resultMat
+          : null;
+
+        if (interfaceSeedMat && interfaceSeedMat !== targetMat) {
+          for (let s = 0; s < segs.length; s++) {
+            const seg = segs[s];
+            if (seg.materialId !== interfaceSeedMat) continue;
+            if (s > 0 && segs[s - 1].materialId === targetMat) {
+              seeds.push(seg.yBottom);
+            }
+            if (s + 1 < segs.length && segs[s + 1].materialId === targetMat) {
+              seeds.push(seg.yTop);
+            }
+          }
+        }
+
+        if (seeds.length > 0) {
+          colSeeds[i] = seeds;
+          anySeed = true;
+        }
+      }
+
+      if (!anySeed) return;
+
+      const colRadius = Math.min(n, Math.ceil(latNm / Math.max(1e-6, dx)) + 1);
+
+      for (let j = 0; j < n; j++) {
+        const segs = columns[j].segments;
+        if (segs.length === 0) continue;
+        if (!segs.some((s) => s.materialId === targetMat)) continue;
+
+        const xj = columns[j].x;
+        const cMin = Math.max(0, j - colRadius);
+        const cMax = Math.min(n - 1, j + colRadius);
+        const diffIntervals: [number, number][] = [];
+
+        for (let i = cMin; i <= cMax; i++) {
+          const seeds = colSeeds[i];
+          if (!seeds) continue;
+          const dX = Math.abs(xj - columns[i].x);
+          if (dX >= latNm) continue;
+          const norm = dX / latNm;
+          const dy = depthNm * Math.sqrt(Math.max(0, 1 - norm * norm));
+          if (dy <= 0.5) continue;
+          for (let k = 0; k < seeds.length; k++) {
+            const sy = seeds[k];
+            diffIntervals.push([sy - dy, sy + dy]);
+          }
+        }
+
+        if (diffIntervals.length === 0) continue;
+
+        // Merge overlapping diffusion intervals
+        diffIntervals.sort((a, b) => a[0] - b[0]);
+        const merged: [number, number][] = [diffIntervals[0]];
+        for (let m = 1; m < diffIntervals.length; m++) {
+          const last = merged[merged.length - 1];
+          const cur = diffIntervals[m];
+          if (cur[0] <= last[1] + 0.5) {
+            if (cur[1] > last[1]) last[1] = cur[1];
+          } else {
+            merged.push(cur);
+          }
+        }
+
+        // Split targetMat segments along merged diffusion intervals -> dopantMat
+        const nextSegs: MaterialSegment[] = [];
+        for (const seg of segs) {
+          if (seg.materialId !== targetMat) {
+            nextSegs.push(seg);
+            continue;
+          }
+          let cursor = seg.yBottom;
+          for (const [dBot, dTop] of merged) {
+            const ovBot = Math.max(cursor, dBot);
+            const ovTop = Math.min(seg.yTop, dTop);
+            if (ovTop <= ovBot + 0.5) continue;
+            if (ovBot > cursor + 0.5) {
+              nextSegs.push({
+                ...seg,
+                yBottom: cursor,
+                yTop: ovBot,
+              });
+            }
+            nextSegs.push({
+              yBottom: ovBot,
+              yTop: ovTop,
+              materialId: resultMat,
+              stepId: step.id,
+              side: targetSide,
+            });
+            cursor = ovTop;
+          }
+          if (seg.yTop > cursor + 0.5) {
+            nextSegs.push({
+              ...seg,
+              yBottom: cursor,
+              yTop: seg.yTop,
+            });
+          }
+        }
+        columns[j].segments = nextSegs;
+      }
+    };
+
+    if (side === 'front' || side === 'both') applyDiffusionToSide('front');
+    if (side === 'back' || side === 'both') applyDiffusionToSide('back');
+  }
+}
+
+/**
  * Handles Tape & Frame mounting and UV-release / demounting.
  */
 function applyTapeFrame(
@@ -11979,16 +12705,19 @@ function gaussianReflectSmooth(
 
 /**
  * Computes spin-coated surface elevation per column modeling viscosity vs topography:
- * - planarization = 100%: ideal flat leveling at peak + thickness
- * - planarization < 100%: capillary leveling length shrinks with higher viscosity,
- *   filling narrow trenches flat while following wider valleys with rounded menisci.
+ * - Reference height is the dominant flat field (median elevation), so depressions fill flush
+ *   at field + thickness while localized bumps do not inflate the film thickness across the wafer.
+ * - Single unified continuous model across planarization 0% → 100% (no hard branch jump):
+ *   blends smoothly from conformal coating (0%) through capillary-smoothed meniscus leveling
+ *   to ideal flat planarization max(terrain, field + thickness) at 100%.
  */
 function computeSpinCoatSurface(
   columns: ColumnProfile[],
   totalWidth: number,
   targetSide: 'front' | 'back',
   thickness: number,
-  planarizationPct: number = 100
+  planarizationPct: number = 100,
+  customRefPlaneY?: number
 ): Float64Array {
   const n = columns.length;
   const result = new Float64Array(n);
@@ -11999,47 +12728,43 @@ function computeSpinCoatSurface(
 
   const heights = new Float64Array(n);
   const hasCol = new Uint8Array(n);
-  let maxH = -Infinity;
+  const validHeights: number[] = [];
   for (let i = 0; i < n; i++) {
     if (columns[i].segments.length === 0) continue;
     hasCol[i] = 1;
     const h = targetSide === 'front' ? getTopY(columns[i]) : -getBottomY(columns[i]);
     heights[i] = h;
-    if (h > maxH) maxH = h;
+    validHeights.push(h);
   }
-  if (maxH === -Infinity) return result;
+  if (validHeights.length === 0) return result;
 
-  if (p >= 0.995) {
-    for (let i = 0; i < n; i++) {
-      if (!hasCol[i]) continue;
-      result[i] = targetSide === 'front' ? maxH + thickness : -(maxH + thickness);
-    }
-    return result;
+  // Use custom user-picked reference plane when provided; otherwise default to the
+  // median elevation (dominant flat field) so bumps do not inflate resist thickness.
+  let refH: number;
+  if (customRefPlaneY !== undefined && Number.isFinite(customRefPlaneY)) {
+    refH = targetSide === 'front' ? customRefPlaneY : -customRefPlaneY;
+  } else {
+    validHeights.sort((a, b) => a - b);
+    const mid = validHeights.length >> 1;
+    refH =
+      validHeights.length % 2 === 1
+        ? validHeights[mid]
+        : (validHeights[mid - 1] + validHeights[mid]) * 0.5;
   }
 
-  // Capillary leveling length grows as viscosity decreases (higher planarization p)
-  const sigma = Math.max(dx * 1.2, thickness * 0.3) + Math.pow(p, 1.35) * totalWidth * 0.22;
-  const smoothedH = gaussianReflectSmooth(heights, hasCol, dx, sigma);
+  const targetLevel = refH + thickness;
 
-  // Narrow trenches fill via meniscus leveling while wide steps follow topography
-  const globalBlend = Math.pow(p, 1.65);
-  const rawTop = new Float64Array(n);
+  // Capillary leveling length grows continuously from 0 (conformal) to wide leveling at p = 1.
+  const sigma = p > 0 ? p * thickness * 0.4 + Math.pow(p, 1.6) * totalWidth * 0.3 : 0;
+  const smoothH = sigma > 1e-4 ? gaussianReflectSmooth(heights, hasCol, dx, sigma) : heights;
+
+  // Smooth monotonic blend from capillary-leveled surface (0%) to ideal planarized plane (100%)
+  const blend = p * p;
   for (let i = 0; i < n; i++) {
     if (!hasCol[i]) continue;
-    const meniscusBase = Math.max(heights[i], smoothedH[i]);
-    const leveledBase = meniscusBase + (maxH - meniscusBase) * globalBlend;
-    rawTop[i] = leveledBase + thickness;
-  }
-
-  // Surface-tension rounding of the liquid upper air interface
-  const topSigma = Math.max(dx * 1.4, thickness * 0.35 + p * totalWidth * 0.04);
-  const smoothTop = gaussianReflectSmooth(rawTop, hasCol, dx, topSigma);
-
-  // Keep raised peaks wetted while permitting slight ridge thinning at moderate/high leveling
-  const minPeakThick = thickness * (1 - 0.35 * p);
-  for (let i = 0; i < n; i++) {
-    if (!hasCol[i]) continue;
-    const finalH = Math.max(heights[i] + minPeakThick, smoothTop[i]);
+    const capTop = Math.max(heights[i], smoothH[i] + thickness);
+    const idealTop = Math.max(heights[i], targetLevel);
+    const finalH = capTop + (idealTop - capTop) * blend;
     result[i] = targetSide === 'front' ? finalH : -finalH;
   }
 

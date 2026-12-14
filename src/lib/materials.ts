@@ -46,6 +46,18 @@ export const DEFAULT_MATERIALS: Material[] = [
     notes: 'LPCVD polycrystalline silicon gate material / structural MEMS layer',
   },
   {
+    id: 'mat_isdp',
+    name: 'In-Situ Doped Polysilicon (ISDP)',
+    formula: 'n⁺ poly-Si (ISDP)',
+    color: '#ea580c', // Orange 600
+    strokeColor: '#9a3412',
+    pattern: 'stipple',
+    category: 'semiconductor',
+    density: 2.32,
+    refractiveIndex: 3.9,
+    notes: 'Heavily phosphorus/boron in-situ doped LPCVD polysilicon for conductive electrodes, vias, and low-resistivity MEMS structures',
+  },
+  {
     id: 'mat_quartz',
     name: 'Quartz / Fused Silica',
     formula: 'SiO₂ (bulk)',
@@ -82,6 +94,30 @@ export const DEFAULT_MATERIALS: Material[] = [
     density: 2.15,
     refractiveIndex: 1.47,
     notes: 'Low-temperature plasma-enhanced chemical vapor deposition oxide',
+  },
+  {
+    id: 'mat_psg',
+    name: 'Phosphosilicate Glass (PSG)',
+    formula: 'PSG (P-SiO₂)',
+    color: '#67e8f9', // Cyan 300
+    strokeColor: '#0e7490',
+    pattern: 'stipple',
+    category: 'dielectric',
+    density: 2.18,
+    refractiveIndex: 1.46,
+    notes: 'Phosphorus-doped silicate glass (4–8 wt% P) for mobile-ion gettering and thermal reflow planarization (~950–1050 °C)',
+  },
+  {
+    id: 'mat_bpsg',
+    name: 'Borophosphosilicate Glass (BPSG)',
+    formula: 'BPSG (B/P-SiO₂)',
+    color: '#22d3ee', // Cyan 400
+    strokeColor: '#0891b2',
+    pattern: 'dots',
+    category: 'dielectric',
+    density: 2.16,
+    refractiveIndex: 1.47,
+    notes: 'Boron- and phosphorus-doped silicate glass with lower thermal reflow temperature (~800–900 °C) for inter-layer dielectric smoothing',
   },
   {
     id: 'mat_si3n4',
@@ -164,6 +200,17 @@ export const DEFAULT_MATERIALS: Material[] = [
     category: 'metal',
     density: 4.5,
     notes: 'Adhesion promoter layer for noble metals (Au, Pt) and contact barrier',
+  },
+  {
+    id: 'mat_tin',
+    name: 'Titanium Nitride',
+    formula: 'TiN',
+    color: '#ca8a04', // Yellow 600 (characteristic gold-bronze TiN color)
+    strokeColor: '#854d0e',
+    pattern: 'diagonal-right',
+    category: 'metal',
+    density: 5.22,
+    notes: 'Hard conductive diffusion barrier, anti-reflective coating, CMOS gate electrode, and etch hardmask',
   },
   {
     id: 'mat_cu',
@@ -273,6 +320,18 @@ export const DEFAULT_MATERIALS: Material[] = [
     refractiveIndex: 1.41,
     notes: 'Polydimethylsiloxane elastomer for microfluidic channels and soft lithography',
   },
+  {
+    id: 'mat_parylene',
+    name: 'Parylene-C',
+    formula: 'PPX-C',
+    color: '#a3e635', // Lime 400
+    strokeColor: '#4d7c0f',
+    pattern: 'horizontal',
+    category: 'polymer',
+    density: 1.29,
+    refractiveIndex: 1.64,
+    notes: 'Vapor-deposited pinhole-free conformal polymer for biocompatible encapsulation, moisture barrier, and MEMS dielectric coatings',
+  },
 
   // Dicing Tapes, Carrier Films & Packaging Adhesives
   {
@@ -379,7 +438,8 @@ export function isThermalOxidizableSiliconMaterial(mat: Material): boolean {
   if (
     mat.id === 'mat_si_sub' ||
     mat.id === 'mat_si_n' ||
-    mat.id === 'mat_poly_si'
+    mat.id === 'mat_poly_si' ||
+    mat.id === 'mat_isdp'
   ) {
     return true;
   }
