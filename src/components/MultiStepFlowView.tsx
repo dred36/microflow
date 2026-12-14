@@ -788,7 +788,27 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
               ? targetFlow.masks?.find((m) => m.id === bMaskId)
               : undefined;
             const bReticle = bMask ? `${bMask.layerCode} ${bMask.name}` : undefined;
-            const specText = formatStepSubtitle(bStep, undefined, bReticle);
+            const rawMatId =
+              bStep.type === 'deposition'
+                ? bStep.materialId
+                : bStep.type === 'lithography'
+                ? bStep.lithography?.resistMaterialId
+                : bStep.type === 'etch'
+                ? bStep.etch?.targetMaterialId
+                : bStep.type === 'strip' || bStep.type === 'liftoff'
+                ? bStep.strip?.targetMaterialId
+                : bStep.type === 'anneal'
+                ? bStep.anneal?.targetMaterialId
+                : undefined;
+            const matLabel =
+              rawMatId && rawMatId !== 'all'
+                ? (() => {
+                    const mat = targetFlow.materials.find((m) => m.id === rawMatId);
+                    return mat ? mat.name : undefined;
+                  })()
+                : undefined;
+            const baseSpec = formatStepSubtitle(bStep, undefined, bReticle);
+            const specText = matLabel ? `${matLabel} · ${baseSpec}` : baseSpec;
             const titleLine = `${bIdx + 1}. ${bStep.title}`;
             const combinedOneLine = `${titleLine} · ${specText}`;
             if (combinedOneLine.length <= 66) {
