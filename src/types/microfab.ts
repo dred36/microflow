@@ -431,6 +431,7 @@ export interface SubstrateLayer {
   name?: string; // e.g. "Silicon Bulk", "Buried Oxide", "Device Layer"
   materialId: string;
   thickness: number; // in nm
+  notes?: string; // Optional specifications or notes for this layer
   paramBindings?: Record<string, string>;
 }
 
@@ -588,6 +589,7 @@ export interface ProcessFlow {
   variables?: DesignVariable[]; // Parametric design variables
   paramBindings?: Record<string, string>; // Flow-level parameter bindings (e.g. substrateWidth)
   specifications?: ProcessSpecification[]; // Process control specs (Target, USL, LSL & category)
+  substrateNotes?: string; // Optional specifications or notes for the starting substrate stack
   waferEdge?: WaferEdgeConfig; // Wafer edge condition & bevel simulation configuration
   zScaling?: ProcessZScalingSettings; // Saved Z-scaling, aspect, shared Y, and piecewise Z-map settings
   flowVariants?: ProcessFlowVariant[]; // Named process flow variants assigning specific combinations of step variants

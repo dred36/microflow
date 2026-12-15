@@ -3077,6 +3077,9 @@ export default function App() {
       {showEdgeSimulator && (
         <WaferEdgeModal
           flow={flow}
+          projectSubstrates={project.substrates}
+          activeSubstrateId={activeSubstrateId}
+          onSelectSubstrate={(substrateId) => handleSelectSubstrate(substrateId)}
           projectContext={projectContext}
           activeStepIndex={activeStepIndex}
           thicknessUnit={thicknessUnit}
@@ -3153,6 +3156,10 @@ export default function App() {
           onUpdateSubstrateFlow={handleUpdateSubstrateFlow}
           onUpdateProject={(nextProject) => commitProject(nextProject)}
           onOpenBatchExport={() => setShowBatchExport(true)}
+          onOpenBevelSimulator={() => {
+            setShowMultiStep(false);
+            setShowEdgeSimulator(true);
+          }}
           onClose={() => setShowMultiStep(false)}
         />
       )}

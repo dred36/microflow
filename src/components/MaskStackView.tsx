@@ -14,13 +14,17 @@ import {
   calculateMaskMetrics,
   getMaskArrowStepSizes,
   getMaskVariantLinks,
+  MaskWindowArrayOptions,
   RETICLE_PALETTE,
 } from '../lib/maskUtils';
 import { getSubstrateRoleLabel } from '../lib/projectUtils';
+import { MaskWindowArrayPanel } from './MaskWindowArrayPanel';
 import {
+  Copy,
   Crosshair,
   Hand,
   Layers,
+  LayoutGrid,
   Maximize2,
   MoveHorizontal,
   Plus,
@@ -95,6 +99,21 @@ interface MaskStackViewProps {
   onEndCrossLayerDrag?: (updates: CrossLayerMaskUpdate[]) => void;
   onShiftCrossLayerWindows?: (deltaNm: number) => void;
   onDeleteCrossLayerWindows?: () => void;
+  onUpdateWindowWidth?: (winId: string, targetWidthNm: number) => void;
+  onDuplicateWindow?: (winId: string) => void;
+  arraySourceWinId?: string | null;
+  arrayDraftOptions?: MaskWindowArrayOptions | null;
+  arrayGhostPreview?: {
+    sourceWinId: string;
+    direction: 'right' | 'left' | 'center';
+    totalPlaced: number;
+    addedCount: number;
+    ghosts: MaskWindow[];
+  } | null;
+  onToggleArrayPanel?: (win: MaskWindow) => void;
+  onChangeArrayDraftOptions?: (opts: MaskWindowArrayOptions | null) => void;
+  onApplyWindowArray?: (sourceId: string, opts: MaskWindowArrayOptions) => void;
+  onCloseArrayPanel?: () => void;
 }
 
 interface StackRowEntry {
@@ -161,6 +180,15 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
   onEndCrossLayerDrag,
   onShiftCrossLayerWindows,
   onDeleteCrossLayerWindows,
+  onUpdateWindowWidth,
+  onDuplicateWindow,
+  arraySourceWinId = null,
+  arrayDraftOptions = null,
+  arrayGhostPreview = null,
+  onToggleArrayPanel,
+  onChangeArrayDraftOptions,
+  onApplyWindowArray,
+  onCloseArrayPanel,
 }) => {
   const [scope, setScope] = useState<'all' | 'assigned'>('all');
   const [waferFilter, setWaferFilter] = useState<'all' | 'selected'>('all');
@@ -380,6 +408,60 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
     if (!selectedMask) return [];
     return dragPreviewWindows ?? selectedMask.windows ?? [];
   }, [selectedMask, dragPreviewWindows]);
+
+  const selectedSingleWinInfo = useMemo(() => {
+    if (multiLayerMode || !selectedMask || selectedWindowIds.length !== 1) return null;
+    const winId = selectedWindowIds[0];
+    const idx = selectedMaskWindows.findIndex((w) => w.id === winId);
+    if (idx < 0) return null;
+    return { win: selectedMaskWindows[idx], idx };
+  }, [multiLayerMode, selectedMask, selectedWindowIds, selectedMaskWindows]);
+
+  const selectedSingleWin = selectedSingleWinInfo?.win ?? null;
+  const selectedSingleWinIdx = selectedSingleWinInfo?.idx ?? -1;
+  const [widthInputText, setWidthInputText] = useState<string>('');
+  const [widthInputFocused, setWidthInputFocused] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!selectedSingleWin) {
+      setWidthInputText('');
+      return;
+    }
+    if (widthInputFocused) return;
+    const rawNm = Math.max(0, selectedSingleWin.xEnd - selectedSingleWin.xStart);
+    const formatted =
+      apertureUnit === 'nm'
+        ? String(Math.round(rawNm))
+        : String(Number((rawNm / 1000).toFixed(3)));
+    setWidthInputText(formatted);
+  }, [
+    selectedSingleWin?.id,
+    selectedSingleWin?.xStart,
+    selectedSingleWin?.xEnd,
+    apertureUnit,
+    widthInputFocused,
+  ]);
+
+  const commitWidthInput = () => {
+    if (!selectedSingleWin || !onUpdateWindowWidth || selectedSingleWin.paramBindings?.width) {
+      return;
+    }
+    const parsed = Number(widthInputText.trim());
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      const rawNm = Math.max(0, selectedSingleWin.xEnd - selectedSingleWin.xStart);
+      setWidthInputText(
+        apertureUnit === 'nm'
+          ? String(Math.round(rawNm))
+          : String(Number((rawNm / 1000).toFixed(3)))
+      );
+      return;
+    }
+    const targetNm = apertureUnit === 'nm' ? Math.round(parsed) : Math.round(parsed * 1000);
+    const currentNm = Math.round(selectedSingleWin.xEnd - selectedSingleWin.xStart);
+    if (targetNm !== currentNm) {
+      onUpdateWindowWidth(selectedSingleWin.id, targetNm);
+    }
+  };
 
   const activeCrossPreview = multiLayerMode ? localCrossPreview ?? crossLayerDragPreview : null;
 
@@ -1366,6 +1448,126 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
         </div>
       </div>
 
+      {/* Selected Object Quick-Edit Bar (standard single-layer mode) */}
+      {!multiLayerMode && selectedSingleWin && selectedMask && (() => {
+        const isLFSelected = selectedMask.maskField === 'light-field';
+        const featNoun = isLFSelected ? 'Blocker' : 'Aperture';
+        const widthNm = Math.round(selectedSingleWin.xEnd - selectedSingleWin.xStart);
+        const isWidthBound = Boolean(selectedSingleWin.paramBindings?.width);
+        const isArrayOpen = arraySourceWinId === selectedSingleWin.id;
+        return (
+          <div className="border-b border-slate-800 bg-slate-900/75 shrink-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1 text-[11px]">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-sky-200 font-mono font-semibold text-[10px] shrink-0">
+                  W-{selectedSingleWinIdx + 1}
+                </span>
+                <span className="hidden sm:inline font-mono text-[10px] text-slate-400 tabular-nums shrink-0">
+                  {fmtCoord(selectedSingleWin.xStart, apertureUnit)} –{' '}
+                  {fmtCoord(selectedSingleWin.xEnd, apertureUnit)}
+                </span>
+
+                {onUpdateWindowWidth && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <label
+                      htmlFor="stack-quick-width"
+                      className="text-[10px] font-medium text-slate-400"
+                    >
+                      Width
+                    </label>
+                    <div className="flex items-center rounded-md bg-slate-950 border border-slate-700 focus-within:border-sky-500 overflow-hidden">
+                      <input
+                        id="stack-quick-width"
+                        type="number"
+                        step={apertureUnit === 'nm' ? 10 : 0.05}
+                        min={apertureUnit === 'nm' ? 10 : 0.01}
+                        disabled={isWidthBound}
+                        value={widthInputText}
+                        onFocus={() => setWidthInputFocused(true)}
+                        onChange={(e) => setWidthInputText(e.target.value)}
+                        onBlur={() => {
+                          setWidthInputFocused(false);
+                          commitWidthInput();
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.currentTarget.blur();
+                          } else if (e.key === 'Escape') {
+                            setWidthInputText(
+                              apertureUnit === 'nm'
+                                ? String(widthNm)
+                                : String(Number((widthNm / 1000).toFixed(3)))
+                            );
+                            setWidthInputFocused(false);
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        className={`w-20 px-2 py-0.5 bg-transparent font-mono text-[11px] tabular-nums focus:outline-none ${
+                          isWidthBound ? 'text-violet-300 opacity-75 cursor-not-allowed' : 'text-slate-100'
+                        }`}
+                        title={
+                          isWidthBound
+                            ? `Width bound to expression (${selectedSingleWin.paramBindings?.width})`
+                            : `Type exact ${featNoun.toLowerCase()} width in ${apertureUnit === 'nm' ? 'nm' : 'µm'} (Enter to apply)`
+                        }
+                      />
+                      <span className="px-1.5 text-[10px] font-mono text-slate-400 border-l border-slate-800 select-none">
+                        {apertureUnit === 'nm' ? 'nm' : 'µm'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {onDuplicateWindow && (
+                  <button
+                    type="button"
+                    onClick={() => onDuplicateWindow(selectedSingleWin.id)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[10.5px] font-medium transition-colors"
+                    title={`Duplicate W-${selectedSingleWinIdx + 1}`}
+                  >
+                    <Copy className="w-3 h-3 text-sky-400" />
+                    <span>Duplicate</span>
+                  </button>
+                )}
+                {onToggleArrayPanel && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleArrayPanel(selectedSingleWin)}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10.5px] font-medium transition-colors ${
+                      isArrayOpen
+                        ? 'bg-sky-500/20 border-sky-400/60 text-sky-200'
+                        : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                    }`}
+                    title={`Create 1D array from W-${selectedSingleWinIdx + 1}`}
+                  >
+                    <LayoutGrid className="w-3 h-3 text-sky-400" />
+                    <span>Array</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {isArrayOpen && onApplyWindowArray && (
+              <div className="px-3 pb-2 pt-1 border-t border-slate-800/80 bg-slate-950/60">
+                <MaskWindowArrayPanel
+                  sourceWindow={selectedSingleWin}
+                  sourceIndex={selectedSingleWinIdx}
+                  waferWidth={waferWidth}
+                  featureNounCap={featNoun}
+                  unit={apertureUnit}
+                  options={arrayDraftOptions || undefined}
+                  onOptionsChange={onChangeArrayDraftOptions}
+                  onApply={(opts) => onApplyWindowArray(selectedSingleWin.id, opts)}
+                  onClose={() => onCloseArrayPanel?.()}
+                />
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Multi-Layer Cross-Mask Selection & Move Bar */}
       {multiLayerMode && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1 bg-emerald-950/30 border-b border-emerald-500/30 text-[11px] shrink-0">
@@ -2044,6 +2246,14 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
                                 const canInteract =
                                   stackTool === 'edit' && (multiLayerMode || isSelected);
                                 const widthNm = Math.round(win.xEnd - win.xStart);
+                                const isArraySourceDimmed =
+                                  !multiLayerMode &&
+                                  isSelected &&
+                                  Boolean(
+                                    arrayGhostPreview &&
+                                      arrayGhostPreview.direction === 'center' &&
+                                      arrayGhostPreview.sourceWinId === win.id
+                                  );
 
                                 return (
                                   <div
@@ -2070,7 +2280,9 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
                                         ? 'cursor-grab'
                                         : 'cursor-pointer'
                                     } ${
-                                      isFeatActive
+                                      isArraySourceDimmed
+                                        ? 'z-10 opacity-35'
+                                        : isFeatActive
                                         ? 'ring-2 ring-white z-20 brightness-110'
                                         : canInteract
                                         ? 'z-10 hover:brightness-110'
@@ -2126,6 +2338,48 @@ export const MaskStackView: React.FC<MaskStackViewProps> = ({
                                   </div>
                                 );
                               })}
+
+                              {/* Ghost Preview Shapes for 1D Array Setup */}
+                              {!multiLayerMode &&
+                                isSelected &&
+                                arrayGhostPreview &&
+                                arrayGhostPreview.ghosts.map((ghost, gIdx) => {
+                                  const leftPct = (ghost.xStart / substrateWidth) * 100;
+                                  const widthPct = ((ghost.xEnd - ghost.xStart) / substrateWidth) * 100;
+                                  const visualWidthPct =
+                                    ((ghost.xEnd - ghost.xStart) / viewSpanNm) * 100;
+                                  const ghostTag =
+                                    arrayGhostPreview.direction === 'center'
+                                      ? `#${gIdx + 1}`
+                                      : `+${gIdx + 1}`;
+                                  return (
+                                    <div
+                                      key={`stack_arr_ghost_${ghost.id || gIdx}`}
+                                      className={`absolute top-0.5 bottom-0.5 rounded border-2 border-dashed flex items-center justify-center pointer-events-none z-25 ${
+                                        isLF
+                                          ? 'bg-slate-900/55 border-sky-300/95'
+                                          : 'bg-sky-400/20 border-sky-300/95'
+                                      }`}
+                                      style={{
+                                        left: `${leftPct}%`,
+                                        width: `${Math.max(0.4, widthPct)}%`,
+                                        boxShadow: '0 0 0 1px rgba(56, 189, 248, 0.25) inset',
+                                        ...(isLF
+                                          ? {
+                                              backgroundImage:
+                                                'repeating-linear-gradient(135deg, rgba(125,211,252,0.18) 0, rgba(125,211,252,0.18) 4px, transparent 4px, transparent 8px)',
+                                            }
+                                          : {}),
+                                      }}
+                                    >
+                                      {visualWidthPct >= 3.2 && (
+                                        <span className="font-mono text-[9px] font-bold px-1 rounded bg-slate-950/80 text-sky-200 border border-sky-400/40 truncate">
+                                          {ghostTag}
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })}
 
                               {/* Vertical hover hairline */}
                               {hoverNm !== null && hoverNm <= substrateWidth && (

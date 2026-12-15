@@ -8,6 +8,7 @@ import {
   Material,
   ProcessFlow,
   ProcessStep,
+  ProjectSubstrate,
   WaferEdgeBevelProfile,
   WaferEdgeConfig,
   SimulationProjectContext,
@@ -52,6 +53,9 @@ import {
 
 interface WaferEdgeModalProps {
   flow: ProcessFlow;
+  projectSubstrates?: ProjectSubstrate[];
+  activeSubstrateId?: string;
+  onSelectSubstrate?: (substrateId: string) => void;
   projectContext?: SimulationProjectContext;
   activeStepIndex: number;
   thicknessUnit: ThicknessUnit;
@@ -1332,6 +1336,9 @@ function buildFilmBands(
 
 export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
   flow,
+  projectSubstrates,
+  activeSubstrateId,
+  onSelectSubstrate,
   projectContext,
   activeStepIndex,
   thicknessUnit,
@@ -1403,6 +1410,7 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
   const [isMultiTouchActive, setIsMultiTouchActive] = useState<boolean>(false);
   const svgRef = useRef<SVGSVGElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
+  const timelineItemRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
   const pointerScrubbingRef = useRef<boolean>(false);
   const wasMultiTouchRef = useRef<boolean>(false);
   const singleTouchPendingRef = useRef<{
@@ -1432,12 +1440,48 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
     }
   }, [simResult.nominalWaferThicknessUm, isThicknessFocused]);
 
+  // Reset playback, hover, zoom, and align snapshot when switching between project wafers/processes
+  const prevSubstrateIdRef = useRef<string | undefined>(activeSubstrateId);
+  useEffect(() => {
+    if (prevSubstrateIdRef.current === activeSubstrateId) return;
+    prevSubstrateIdRef.current = activeSubstrateId;
+    setIsPlaying(false);
+    setHoverColIdx(null);
+    setManualViewBox(null);
+    setZoomSelection(null);
+    const found = simResult.snapshots.findIndex((s) => s.stepIndex === activeStepIndex);
+    if (found >= 0) {
+      setSnapIndex(found);
+      return;
+    }
+    let prior = 0;
+    for (let i = 0; i < simResult.snapshots.length; i++) {
+      if (simResult.snapshots[i].stepIndex <= activeStepIndex) {
+        prior = i;
+      }
+    }
+    setSnapIndex(prior);
+  }, [activeSubstrateId, activeStepIndex, simResult.snapshots]);
+
   // Clamp snapshot index when steps change
   const clampedSnapIndex = Math.max(
     0,
     Math.min(simResult.snapshots.length - 1, snapIndex)
   );
   const activeSnapshot = simResult.snapshots[clampedSnapIndex];
+
+  // Keep the active step visible in the bevel simulator timeline during playback, scrubbing, or wafer switching
+  useEffect(() => {
+    const stepId = activeSnapshot?.stepId;
+    if (!stepId) return;
+    const rafId = requestAnimationFrame(() => {
+      const el = timelineItemRefs.current.get(stepId);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [clampedSnapIndex, activeSnapshot?.stepId, activeSubstrateId, mobileTab]);
 
   const handleJumpToProcessSteps = (stepIndex: number) => {
     setIsPlaying(false);
@@ -2482,6 +2526,53 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
           </div>
         </div>
 
+        {/* Quick Wafer / Process Switcher Bar (shown when project has multiple substrates) */}
+        {projectSubstrates && projectSubstrates.length > 1 && onSelectSubstrate && (
+          <div className="shrink-0 px-3 sm:px-4 py-1.5 bg-slate-950/75 border-b border-slate-800/90 flex items-center gap-2 overflow-x-auto">
+            <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 shrink-0 pr-1 border-r border-slate-800">
+              <Layers className="w-3 h-3 text-cyan-400 shrink-0" />
+              <span>Wafer / Process</span>
+            </div>
+            <div className="flex items-center gap-1.5 min-w-0">
+              {projectSubstrates.map((sub) => {
+                const isActive = sub.id === activeSubstrateId;
+                const enabledCount = sub.flow.steps.filter((s) => s.enabled).length;
+                const subColor = sub.color || '#38bdf8';
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => {
+                      if (!isActive) {
+                        onSelectSubstrate(sub.id);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                      isActive
+                        ? 'bg-cyan-500/15 border-cyan-400/60 text-cyan-100 shadow-sm'
+                        : 'bg-slate-900/90 hover:bg-slate-800 border-slate-700/80 text-slate-300 hover:text-slate-100'
+                    }`}
+                    title={`Switch bevel simulator to ${sub.name} (${enabledCount} enabled ${enabledCount === 1 ? 'step' : 'steps'})`}
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: subColor }}
+                    />
+                    <span className="max-w-[180px] truncate">{sub.name}</span>
+                    <span
+                      className={`font-mono text-[10px] tabular-nums ${
+                        isActive ? 'text-cyan-300' : 'text-slate-500'
+                      }`}
+                    >
+                      {enabledCount}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Main Asymmetric Split Console (Desktop Split / Mobile Tabbed) */}
         <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
           {/* Left Console: Wafer Edge Parameters & Interactive Step Timeline */}
@@ -2822,6 +2913,13 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                 return (
                   <div
                     key={snap.stepId}
+                    ref={(el) => {
+                      if (el) {
+                        timelineItemRefs.current.set(snap.stepId, el);
+                      } else {
+                        timelineItemRefs.current.delete(snap.stepId);
+                      }
+                    }}
                     className={`rounded-lg border transition-colors ${
                       isSelected
                         ? 'bg-slate-800/90 border-cyan-500/60'
@@ -2854,13 +2952,16 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                                 <span className="text-slate-600">·</span>
                                 <span
                                   className={
-                                    flowStep.lithography?.ebrEnabled
+                                    flowStep.lithography?.ebrEnabled ||
+                                    flowStep.lithography?.ebrBacksideRinse
                                       ? 'text-cyan-300'
                                       : 'text-amber-300'
                                   }
                                 >
                                   {flowStep.lithography?.ebrEnabled
                                     ? `EBR ${(flowStep.lithography.ebrWidthMm ?? 2.0).toFixed(1)} mm`
+                                    : flowStep.lithography?.ebrBacksideRinse
+                                    ? 'BS Rinse'
                                     : 'EBR OFF'}
                                 </span>
                               </>
@@ -2998,24 +3099,25 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                             <input
                               type="checkbox"
                               checked={Boolean(flowStep.lithography.ebrEnabled)}
-                              onChange={(e) =>
+                              onChange={(e) => {
+                                const nextEbr = e.target.checked;
                                 onUpdateStepAtIndex(snap.stepIndex, {
                                   ...flowStep,
                                   lithography: {
                                     ...flowStep.lithography!,
-                                    ebrEnabled: e.target.checked,
+                                    ebrEnabled: nextEbr,
                                     ebrWidthMm:
                                       flowStep.lithography?.ebrWidthMm ?? 2.0,
                                     ebrBacksideRinse:
                                       flowStep.lithography?.ebrBacksideRinse ??
-                                      true,
+                                      nextEbr,
                                   },
-                                })
-                              }
+                                });
+                              }}
                               className="rounded bg-slate-800 border-slate-600 text-cyan-500 focus:ring-0"
                             />
                             <Droplets className="w-3.5 h-3.5 text-cyan-400" />
-                            <span>Use Edge Bead Removal (EBR)</span>
+                            <span>Use Frontside EBR</span>
                           </label>
                         </div>
 
@@ -3046,27 +3148,30 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                                 className="w-full accent-cyan-500"
                               />
                             </div>
-                            <label className="flex items-center gap-1.5 cursor-pointer text-[10px] text-slate-300">
-                              <input
-                                type="checkbox"
-                                checked={
-                                  flowStep.lithography.ebrBacksideRinse ?? true
-                                }
-                                onChange={(e) =>
-                                  onUpdateStepAtIndex(snap.stepIndex, {
-                                    ...flowStep,
-                                    lithography: {
-                                      ...flowStep.lithography!,
-                                      ebrBacksideRinse: e.target.checked,
-                                    },
-                                  })
-                                }
-                                className="rounded bg-slate-800 border-slate-600 text-cyan-500 focus:ring-0"
-                              />
-                              <span>Backside bevel solvent rinse</span>
-                            </label>
                           </div>
                         )}
+
+                        <label className="flex items-center gap-1.5 cursor-pointer text-[10px] text-slate-300 pl-0.5">
+                          <input
+                            type="checkbox"
+                            checked={
+                              flowStep.lithography.ebrBacksideRinse !== undefined
+                                ? Boolean(flowStep.lithography.ebrBacksideRinse)
+                                : Boolean(flowStep.lithography.ebrEnabled)
+                            }
+                            onChange={(e) =>
+                              onUpdateStepAtIndex(snap.stepIndex, {
+                                ...flowStep,
+                                lithography: {
+                                  ...flowStep.lithography!,
+                                  ebrBacksideRinse: e.target.checked,
+                                },
+                              })
+                            }
+                            className="rounded bg-slate-800 border-slate-600 text-cyan-500 focus:ring-0"
+                          />
+                          <span>Backside bevel solvent rinse</span>
+                        </label>
                       </div>
                     )}
 

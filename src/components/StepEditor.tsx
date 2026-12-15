@@ -3213,23 +3213,24 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                       <input
                         type="checkbox"
                         checked={Boolean(step.lithography?.ebrEnabled)}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const nextEbr = e.target.checked;
                           handleUpdate({
                             lithography: {
                               ...step.lithography!,
-                              ebrEnabled: e.target.checked,
+                              ebrEnabled: nextEbr,
                               ebrWidthMm: step.lithography?.ebrWidthMm ?? 2.0,
                               ebrBacksideRinse:
-                                step.lithography?.ebrBacksideRinse ?? true,
+                                step.lithography?.ebrBacksideRinse ?? nextEbr,
                             },
-                          })
-                        }
+                          });
+                        }}
                         className="mt-0.5 rounded bg-slate-800 border-slate-700 text-cyan-500 focus:ring-0"
                       />
                       <div>
                         <span className="text-[10.5px] font-medium text-slate-200 flex items-center gap-1 leading-tight">
                           <Droplets className="w-3 h-3 text-cyan-400" />
-                          <span>Edge Bead Removal (EBR)</span>
+                          <span>Frontside Edge Bead Removal (EBR)</span>
                         </span>
                         <span className="text-[9.5px] text-slate-400 leading-tight block">
                           Solvent perimeter rinse strips thick spin edge bead &amp; bevel wrap.
@@ -3266,25 +3267,29 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           className="w-full accent-cyan-500"
                         />
                       </div>
-
-                      <label className="flex items-center gap-1.5 cursor-pointer text-[10px] text-slate-300">
-                        <input
-                          type="checkbox"
-                          checked={step.lithography?.ebrBacksideRinse ?? true}
-                          onChange={(e) =>
-                            handleUpdate({
-                              lithography: {
-                                ...step.lithography!,
-                                ebrBacksideRinse: e.target.checked,
-                              },
-                            })
-                          }
-                          className="rounded bg-slate-800 border-slate-700 text-cyan-500 focus:ring-0"
-                        />
-                        <span>Include backside bevel solvent rinse</span>
-                      </label>
                     </div>
                   )}
+
+                  <label className="flex items-center gap-1.5 cursor-pointer text-[10px] text-slate-300 pl-0.5">
+                    <input
+                      type="checkbox"
+                      checked={
+                        step.lithography?.ebrBacksideRinse !== undefined
+                          ? Boolean(step.lithography.ebrBacksideRinse)
+                          : Boolean(step.lithography?.ebrEnabled)
+                      }
+                      onChange={(e) =>
+                        handleUpdate({
+                          lithography: {
+                            ...step.lithography!,
+                            ebrBacksideRinse: e.target.checked,
+                          },
+                        })
+                      }
+                      className="rounded bg-slate-800 border-slate-700 text-cyan-500 focus:ring-0"
+                    />
+                    <span>Include backside bevel solvent rinse</span>
+                  </label>
 
                   {onOpenEdgeSimulator && (
                     <button

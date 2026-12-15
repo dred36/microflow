@@ -1893,7 +1893,10 @@ function simulateWaferEdgeInternal(
 
       const ebrEnabled = Boolean(litho.ebrEnabled);
       const ebrWidthMm = Math.max(0.3, Math.min(6.0, litho.ebrWidthMm ?? 2.0));
-      const ebrBacksideRinse = litho.ebrBacksideRinse ?? true;
+      const ebrBacksideRinse =
+        litho.ebrBacksideRinse !== undefined
+          ? Boolean(litho.ebrBacksideRinse)
+          : ebrEnabled;
 
       const linkedMask = litho.maskId
         ? flow.masks?.find((m) => m.id === litho.maskId)
@@ -2133,7 +2136,7 @@ function simulateWaferEdgeInternal(
 
         if (coatBack) {
           applySpinResistSide('back');
-          if (!coatFront && (!ebrEnabled || !ebrBacksideRinse)) {
+          if (!coatFront && !ebrBacksideRinse) {
             for (const col of cols) {
               if (col.isDicedThrough) continue;
               const d = col.distFromEdgeMm;
@@ -2154,7 +2157,7 @@ function simulateWaferEdgeInternal(
         }
         if (coatFront) {
           applySpinResistSide('front');
-          if (!coatBack && (!ebrEnabled || !ebrBacksideRinse)) {
+          if (!coatBack && !ebrBacksideRinse) {
             for (const col of cols) {
               if (col.isDicedThrough) continue;
               const d = col.distFromEdgeMm;
@@ -2217,6 +2220,19 @@ function simulateWaferEdgeInternal(
           detail: hasDefocusedTail
             ? `${maskToneLabel} mask exposes the wafer field, developing away ${polarityLabel.toLowerCase()} resist on the shoulder${hasDefocusedTail ? ' (a thin under-exposed lip may linger on the outer bevel slope without EBR).' : '.'}`
             : `${maskToneLabel} mask leaves the wafer field unexposed, so ${polarityLabel.toLowerCase()} resist develops away cleanly across the shoulder and bevel.`,
+          stepIndex: idx,
+        });
+      } else if (ebrBacksideRinse) {
+        lastLithoHadResidue = !isResistClearedInField;
+        stepDiags.push({
+          id: `litho_bs_rinse_only_${step.id}`,
+          severity: isResistClearedInField ? 'nominal' : 'caution',
+          title: `Backside Rinse Only — No Frontside EBR (${maskToneLabel} · ${polarityLabel})`,
+          detail:
+            side === 'back'
+              ? `Opposite-side rinse strips wrap-around resist from the frontside bevel while backside EBR remains off.`
+              : `Backside bevel solvent rinse clears wrap-around resist on the underside bevel; frontside EBR is off so the frontside edge bead remains unstripped.`,
+          zoneMm: [0, 1.8],
           stepIndex: idx,
         });
       } else {

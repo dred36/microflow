@@ -51,6 +51,10 @@ export interface FlowchartStage {
     text: string;
     kind: 'header' | 'step' | 'spec' | 'note';
   }[];
+  blockStepRefs?: {
+    stepIndex: number;
+    title: string;
+  }[];
   extraDescH: number;
   bondSourceLabel?: string;
 }

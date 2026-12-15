@@ -281,6 +281,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
 
   const stepCardRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
   const pendingScrollStepIdRef = useRef<string | null>(null);
+  const lastTrackedActiveRef = useRef<string | null>(null);
   const sidebarRootRef = useRef<HTMLDivElement | null>(null);
   const hoverPreviewTimerRef = useRef<number | null>(null);
   const [hoveredStepPreview, setHoveredStepPreview] = useState<{
@@ -414,6 +415,25 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
     });
     return () => cancelAnimationFrame(rafId);
   }, [activeStepIndex, flow.id, flow.steps, flow.blocks, showBookmarksOnly, stepSearchQuery]);
+
+  // Keep the active step visible in the process timeline when stepping, playing, or switching flows
+  useEffect(() => {
+    const key = `${flow.id}::${activeStepIndex}`;
+    const prevKey = lastTrackedActiveRef.current;
+    lastTrackedActiveRef.current = key;
+    if (prevKey === null || prevKey === key) return;
+    if (pendingScrollStepIdRef.current) return;
+    if (activeStepIndex < 0) return;
+    const activeStep = flow.steps[activeStepIndex];
+    if (!activeStep) return;
+    const rafId = requestAnimationFrame(() => {
+      const el = stepCardRefs.current.get(activeStep.id);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [activeStepIndex, flow.id, flow.steps]);
 
   const hoveredPreviewData = useMemo(() => {
     if (!hoveredStepPreview) return null;

@@ -18,6 +18,13 @@ import {
 } from '../types/microfab';
 import { simulateCrossSection, buildRenderPolygons } from '../lib/simulationEngine';
 import {
+  simulateWaferEdge,
+  resolveWaferEdgeConfig,
+  WaferEdgeSimulationResult,
+  WaferEdgeStepSnapshot,
+  EdgeFilmSegment,
+} from '../lib/waferEdgeSimulator';
+import {
   switchStepVariant,
   getActiveStepVariant,
   buildFlowWithFlowVariant,
@@ -76,6 +83,8 @@ import {
   List,
   Layers,
   ArrowLeftRight,
+  Shield,
+  AlertTriangle,
 } from 'lucide-react';
 
 interface MultiStepFlowViewProps {
@@ -106,6 +115,7 @@ interface MultiStepFlowViewProps {
   onUpdateSubstrateFlow?: (substrateId: string, updatedFlow: ProcessFlow) => void;
   onUpdateProject?: (updatedProject: ProcessProject) => void;
   onOpenBatchExport?: () => void;
+  onOpenBevelSimulator?: () => void;
   onClose: () => void;
 }
 
@@ -212,6 +222,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
   onUpdateSubstrateFlow,
   onUpdateProject,
   onOpenBatchExport,
+  onOpenBevelSimulator,
   onClose,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -284,6 +295,8 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
   const [includeBlockStepsDesc, setIncludeBlockStepsDesc] = useState<boolean>(false);
   const [renderMode, setRenderMode] = useState<'hatch' | 'solid'>(defaultRenderMode);
   const [showOutlines, setShowOutlines] = useState<boolean>(defaultShowOutlines);
+  const [chartSource, setChartSource] = useState<'slice' | 'bevel'>('slice');
+  const [showBevelWarnings, setShowBevelWarnings] = useState<boolean>(false);
 
   const [internalZScale, setInternalZScale] = useState<number>(2.0);
   const zScale = zScaleProp ?? internalZScale;
@@ -735,6 +748,13 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
           isBlockCollapsed && blockEntries.length > 0
             ? blockEntries.map(({ step: bStep }) => bStep.title).join(' → ')
             : undefined;
+        const blockStepRefs =
+          isBlockCollapsed && blockEntries.length > 0
+            ? blockEntries.map(({ step: bStep, stepIndex: bIdx }) => ({
+                stepIndex: bIdx,
+                title: bStep.title,
+              }))
+            : undefined;
 
         const blockVariantSteps = isBlockCollapsed
           ? blockEntries.filter((item) => (item.step.variants?.length || 0) > 1)
@@ -954,6 +974,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
           totalVariantCount,
           altVariants,
           blockStepLines,
+          blockStepRefs,
           extraDescH,
           bondSourceLabel,
         });
@@ -1248,6 +1269,268 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
     [baseLanes, laneZProfiles, effectiveParallelSubstrates]
   );
 
+  // Compute bevel simulator snapshots lazily only when Bevel mode is active
+  const bevelSimsByKey = useMemo(() => {
+    const map = new Map<
+      string,
+      { sim: WaferEdgeSimulationResult; filmScale: number }
+    >();
+    if (chartSource !== 'bevel') return map;
+
+    const computeFilmScale = (sim: WaferEdgeSimulationResult) => {
+      let maxNm = 400;
+      const microGap = (l: EdgeFilmSegment) => {
+        const g = l.airGapBelowNm || 0;
+        if (g <= 0) return 0;
+        if (l.macroAirGapBelowNm !== undefined) {
+          return Math.max(0, g - l.macroAirGapBelowNm);
+        }
+        return g < 15000 ? g : 0;
+      };
+      for (const snap of sim.snapshots) {
+        for (const col of snap.columns) {
+          const f =
+            col.frontLayers.reduce(
+              (a, l) => a + (l.isMacroWaferCore ? 0 : l.thicknessNm) + microGap(l),
+              0
+            ) + col.upperSubstrateLayers.reduce((a, l) => a + l.thicknessNm, 0);
+          const b = col.backLayers.reduce(
+            (a, l) => a + (l.isMacroWaferCore ? 0 : l.thicknessNm) + microGap(l),
+            0
+          );
+          if (f > maxNm) maxNm = f;
+          if (b > maxNm) maxNm = b;
+        }
+      }
+      return Math.max(1.5, Math.min(28, 16 / Math.max(0.25, maxNm / 1000)));
+    };
+
+    for (const lane of lanes) {
+      const baseSim = simulateWaferEdge(
+        lane.flow,
+        resolveWaferEdgeConfig(lane.flow),
+        projectContext
+      );
+      map.set(lane.id, { sim: baseSim, filmScale: computeFilmScale(baseSim) });
+
+      for (const stage of lane.stages) {
+        if (!stage.altVariants || stage.altVariants.length === 0) continue;
+        for (const av of stage.altVariants) {
+          const srcIdx = av.sourceStepIndex ?? stage.flowStepIndex;
+          const vKey = `${lane.id}::${srcIdx}::${av.variantId}`;
+          if (map.has(vKey)) continue;
+          const origStep = srcIdx >= 0 ? lane.flow.steps[srcIdx] : undefined;
+          if (!origStep) continue;
+          const vStep = switchStepVariant(origStep, av.variantId);
+          const vFlow: ProcessFlow = {
+            ...lane.flow,
+            steps: lane.flow.steps.map((s, si) => (si === srcIdx ? vStep : s)),
+          };
+          const vSim = simulateWaferEdge(
+            vFlow,
+            resolveWaferEdgeConfig(vFlow),
+            projectContext
+          );
+          map.set(vKey, { sim: vSim, filmScale: computeFilmScale(vSim) });
+        }
+      }
+    }
+    return map;
+  }, [chartSource, lanes, projectContext]);
+
+  const findBevelSnapshot = useCallback(
+    (
+      sim: WaferEdgeSimulationResult,
+      stepIndex: number
+    ): WaferEdgeStepSnapshot | null => {
+      if (sim.snapshots.length === 0) return null;
+      const exact = sim.snapshots.find((s) => s.stepIndex === stepIndex);
+      if (exact) return exact;
+      let prior = sim.snapshots[0];
+      for (const s of sim.snapshots) {
+        if (s.stepIndex <= stepIndex) prior = s;
+      }
+      return prior;
+    },
+    []
+  );
+
+  const collectBevelWarningsForStage = useCallback(
+    (
+      sim: WaferEdgeSimulationResult,
+      stage: FlowchartStage
+    ): {
+      overallStatus: 'nominal' | 'caution' | 'critical';
+      warnings: Array<{
+        severity: 'caution' | 'critical';
+        title: string;
+        detail?: string;
+        stepNumbers: number[];
+      }>;
+      isBlock: boolean;
+    } => {
+      const refs = stage.blockStepRefs;
+      const isBlock = Boolean(refs && refs.length > 1);
+      const byKey = new Map<
+        string,
+        {
+          severity: 'caution' | 'critical';
+          title: string;
+          detail?: string;
+          stepNumbers: number[];
+        }
+      >();
+      let overallStatus: 'nominal' | 'caution' | 'critical' = 'nominal';
+
+      const ingestSnap = (snap: WaferEdgeStepSnapshot, stepNumber?: number) => {
+        if (snap.overallStatus === 'critical') overallStatus = 'critical';
+        else if (snap.overallStatus === 'caution' && overallStatus === 'nominal') {
+          overallStatus = 'caution';
+        }
+        for (const d of snap.diagnostics) {
+          if (d.severity === 'nominal') continue;
+          const sev: 'caution' | 'critical' =
+            d.severity === 'critical' ? 'critical' : 'caution';
+          if (sev === 'critical') overallStatus = 'critical';
+          else if (overallStatus === 'nominal') overallStatus = 'caution';
+          const key = `${sev}::${d.title}::${d.detail || ''}`;
+          const existing = byKey.get(key);
+          if (existing) {
+            if (stepNumber !== undefined && !existing.stepNumbers.includes(stepNumber)) {
+              existing.stepNumbers.push(stepNumber);
+            }
+          } else {
+            byKey.set(key, {
+              severity: sev,
+              title: d.title,
+              detail: d.detail,
+              stepNumbers: stepNumber !== undefined ? [stepNumber] : [],
+            });
+          }
+        }
+      };
+
+      if (refs && refs.length > 0) {
+        for (const ref of refs) {
+          const snap = sim.snapshots.find((s) => s.stepIndex === ref.stepIndex);
+          if (snap) ingestSnap(snap, ref.stepIndex + 1);
+        }
+      } else {
+        const snap = findBevelSnapshot(sim, stage.flowStepIndex);
+        if (snap) ingestSnap(snap);
+      }
+
+      const warnings = Array.from(byKey.values()).sort((a, b) =>
+        a.severity === b.severity ? 0 : a.severity === 'critical' ? -1 : 1
+      );
+      return { overallStatus, warnings, isBlock };
+    },
+    [findBevelSnapshot]
+  );
+
+  // Wrapped bevel warning detail lines per card (computed only when Bevel + Warnings are both active)
+  const bevelWarningLinesByCardKey = useMemo(() => {
+    const map = new Map<
+      string,
+      Array<{ text: string; severity: 'nominal' | 'caution' | 'critical'; isFirst: boolean }>
+    >();
+    if (chartSource !== 'bevel' || !showBevelWarnings) return map;
+
+    const buildLines = (
+      sim: WaferEdgeSimulationResult,
+      stage: FlowchartStage
+    ): Array<{ text: string; severity: 'nominal' | 'caution' | 'critical'; isFirst: boolean }> => {
+      const { warnings, isBlock } = collectBevelWarningsForStage(sim, stage);
+      if (warnings.length === 0) {
+        return [
+          {
+            text: isBlock
+              ? '● Nominal — no edge warnings in block'
+              : '● Nominal — no edge warnings',
+            severity: 'nominal',
+            isFirst: true,
+          },
+        ];
+      }
+      const out: Array<{ text: string; severity: 'nominal' | 'caution' | 'critical'; isFirst: boolean }> = [];
+      const titleMaxChars = 39;
+      const detailMaxChars = 42;
+      const maxShown = isBlock ? 5 : 3;
+      const capped = warnings.slice(0, maxShown);
+      for (const w of capped) {
+        const prefix = w.severity === 'critical' ? '✖ ' : '▲ ';
+        const stepTag =
+          isBlock && w.stepNumbers.length > 0
+            ? `[S${w.stepNumbers.join(',')}] `
+            : '';
+        const wrappedTitle = wrapSvgTextLines(`${prefix}${stepTag}${w.title}`, titleMaxChars).slice(0, 2);
+        wrappedTitle.forEach((txt, i) => {
+          out.push({ text: txt, severity: w.severity, isFirst: i === 0 });
+        });
+        if (w.detail) {
+          const wrappedDetail = wrapSvgTextLines(`  ${w.detail}`, detailMaxChars).slice(0, 2);
+          wrappedDetail.forEach((txt) => {
+            out.push({ text: txt, severity: w.severity, isFirst: false });
+          });
+        }
+      }
+      if (warnings.length > capped.length) {
+        out.push({
+          text: `+${warnings.length - capped.length} more warning${warnings.length - capped.length === 1 ? '' : 's'}…`,
+          severity: warnings.some((w) => w.severity === 'critical') ? 'critical' : 'caution',
+          isFirst: true,
+        });
+      }
+      return out;
+    };
+
+    for (const lane of lanes) {
+      const baseEntry = bevelSimsByKey.get(lane.id);
+      if (baseEntry) {
+        for (const st of lane.stages) {
+          const lines = buildLines(baseEntry.sim, st);
+          if (lines.length > 0) {
+            map.set(`${lane.id}::${st.key}::trunk`, lines);
+          }
+          if (st.altVariants) {
+            for (const av of st.altVariants) {
+              const srcIdx = av.sourceStepIndex ?? st.flowStepIndex;
+              const vEntry = bevelSimsByKey.get(`${lane.id}::${srcIdx}::${av.variantId}`);
+              if (!vEntry) continue;
+              const vLines = buildLines(vEntry.sim, st);
+              if (vLines.length > 0) {
+                map.set(`${lane.id}::${st.key}::${av.variantId}`, vLines);
+              }
+            }
+          }
+        }
+      }
+    }
+    return map;
+  }, [chartSource, showBevelWarnings, lanes, bevelSimsByKey, collectBevelWarningsForStage]);
+
+  const displayLanes = useMemo<FlowchartLane[]>(() => {
+    if (chartSource !== 'bevel' || !showBevelWarnings) return lanes;
+    return lanes.map((lane) => ({
+      ...lane,
+      stages: lane.stages.map((st) => {
+        let maxWarnCount = bevelWarningLinesByCardKey.get(`${lane.id}::${st.key}::trunk`)?.length ?? 0;
+        if (st.altVariants) {
+          for (const av of st.altVariants) {
+            const c = bevelWarningLinesByCardKey.get(`${lane.id}::${st.key}::${av.variantId}`)?.length ?? 0;
+            if (c > maxWarnCount) maxWarnCount = c;
+          }
+        }
+        if (maxWarnCount === 0) return st;
+        const warnExtraH = maxWarnCount * 11.5 + 16;
+        return {
+          ...st,
+          extraDescH: st.extraDescH + warnExtraH,
+        };
+      }),
+    }));
+  }, [lanes, chartSource, showBevelWarnings, bevelWarningLinesByCardKey]);
+
   const targetLaneIdx = useMemo(() => {
     if (effectiveParallelSubstrates) {
       const match = lanes.findIndex((l) => l.substrateId === effectiveTargetZSubId);
@@ -1361,19 +1644,19 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
   }, [stages, mergedMaterials]);
 
   const layoutGeometry = useMemo(
-    () => computeFlowchartLayout(lanes, bondLinks, flowMode, defaultCardH),
-    [lanes, bondLinks, flowMode, defaultCardH]
+    () => computeFlowchartLayout(displayLanes, bondLinks, flowMode, defaultCardH),
+    [displayLanes, bondLinks, flowMode, defaultCardH]
   );
 
   const uniqueCardHeights = useMemo(() => {
     const set = new Set<number>([defaultCardH]);
-    lanes.forEach((lane, lIdx) => {
+    displayLanes.forEach((lane, lIdx) => {
       const lCardH = laneZProfiles[lIdx]?.cardH ?? defaultCardH;
       set.add(lCardH);
       lane.stages.forEach((st) => set.add(lCardH + st.extraDescH));
     });
     return Array.from(set);
-  }, [defaultCardH, lanes, laneZProfiles]);
+  }, [defaultCardH, displayLanes, laneZProfiles]);
 
   // Wrapped Materials Legend computation
   const legendLayout = useMemo(() => {
@@ -1879,6 +2162,62 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
               >
                 <Bookmark className={`w-3 h-3 ${milestonesOnly ? 'fill-amber-400' : ''}`} />
                 <span className="hidden md:inline">Milestones</span>
+              </button>
+            )}
+          </div>
+
+          {/* 3b. Cross-Section Source Toggle (Wafer Slice vs Bevel Simulator) */}
+          <div
+            className="inline-flex items-center h-7 bg-slate-800 rounded-lg border border-slate-700 divide-x divide-slate-700/80 overflow-hidden text-[11px] shrink-0"
+            role="group"
+            aria-label="Chart Cross-Section Source"
+          >
+            <button
+              type="button"
+              onClick={() => setChartSource('slice')}
+              aria-pressed={chartSource === 'slice'}
+              className={`flex items-center gap-1 px-2 h-full font-medium transition-colors ${
+                chartSource === 'slice'
+                  ? 'bg-sky-600/25 text-sky-200'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'
+              }`}
+              title="Display wafer slice cross-sections"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Slice</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setChartSource('bevel')}
+              aria-pressed={chartSource === 'bevel'}
+              className={`flex items-center gap-1 px-2 h-full font-medium transition-colors ${
+                chartSource === 'bevel'
+                  ? 'bg-cyan-500/25 text-cyan-200'
+                  : 'text-slate-400 hover:text-cyan-200 hover:bg-slate-700/50'
+              }`}
+              title="Display Wafer Edge & Bevel Simulator results for each step"
+            >
+              <Shield className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Bevel</span>
+            </button>
+            {chartSource === 'bevel' && (
+              <button
+                type="button"
+                onClick={() => setShowBevelWarnings((prev) => !prev)}
+                aria-pressed={showBevelWarnings}
+                className={`flex items-center gap-1 px-2 h-full font-medium transition-colors ${
+                  showBevelWarnings
+                    ? 'bg-amber-500/25 text-amber-200'
+                    : 'text-slate-400 hover:text-amber-200 hover:bg-slate-700/50'
+                }`}
+                title={
+                  showBevelWarnings
+                    ? 'Hide bevel warning details on cards'
+                    : 'Show bevel warning & risk details inside step cards'
+                }
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Warnings</span>
               </button>
             )}
           </div>
@@ -2711,7 +3050,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
 
             {/* Layer 4: Flowchart Step & Variant Cards */}
             {layoutGeometry.nodes.map((node) => {
-              const lane = lanes[node.laneIdx];
+              const lane = displayLanes[node.laneIdx];
               const laneProfile = laneZProfiles[node.laneIdx] ?? targetProfile;
               const laneZConfig = laneProfile.zConfig;
               const laneBounds = laneProfile.bounds;
@@ -2922,10 +3261,12 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                   transform={`translate(${node.x}, ${node.y})`}
                   className="cursor-pointer"
                   onClick={() => {
+                    const openBevel = chartSource === 'bevel' && Boolean(onOpenBevelSimulator);
                     if (lane.flowVariantId && onUpdateFlow) {
                       handleActivateFlowVariant(lane.flowVariantId);
                       onSelectStepIndex(stage.flowStepIndex);
-                      onClose();
+                      if (openBevel) onOpenBevelSimulator?.();
+                      else onClose();
                     } else if (altVar && (onUpdateFlow || onUpdateSubstrateFlow)) {
                       handleActivateVariantFromChart(
                         lane,
@@ -2933,12 +3274,22 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                         altVar.variantId,
                         altVar.sourceStepIndex
                       );
+                      if (openBevel) {
+                        if (lane.substrateId && onSelectSubstrateStep) {
+                          onSelectSubstrateStep(lane.substrateId, stage.flowStepIndex);
+                        } else {
+                          onSelectStepIndex(stage.flowStepIndex);
+                        }
+                        onOpenBevelSimulator?.();
+                      }
                     } else if (lane.substrateId && onSelectSubstrateStep) {
                       onSelectSubstrateStep(lane.substrateId, stage.flowStepIndex);
-                      onClose();
+                      if (openBevel) onOpenBevelSimulator?.();
+                      else onClose();
                     } else {
                       onSelectStepIndex(stage.flowStepIndex);
-                      onClose();
+                      if (openBevel) onOpenBevelSimulator?.();
+                      else onClose();
                     }
                   }}
                 >
@@ -3023,42 +3374,450 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                       </text>
                     )}
 
-                    {/* Cross-Section Polygons */}
-                    <g>
-                      {polysToRender.map((poly) => {
-                        const mat = getMaterialById(mergedMaterials, poly.materialId);
-                        const pts = poly.points;
-                        if (pts.length < 3) return null;
+                    {/* Cross-Section Polygons or Bevel Simulator Snapshot */}
+                    {chartSource === 'bevel' ? (() => {
+                      const bevelKey = altVar
+                        ? `${lane.id}::${altVar.sourceStepIndex ?? stage.flowStepIndex}::${altVar.variantId}`
+                        : lane.id;
+                      const bevelEntry = bevelSimsByKey.get(bevelKey);
+                      const snap = bevelEntry
+                        ? findBevelSnapshot(bevelEntry.sim, stage.flowStepIndex)
+                        : null;
+                      if (!bevelEntry || !snap) return null;
 
-                        const first = toScreenLocal(pts[0].x, pts[0].y);
-                        let pathD = `M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`;
-                        for (let pIdx = 1; pIdx < pts.length; pIdx++) {
-                          const pt = toScreenLocal(pts[pIdx].x, pts[pIdx].y);
-                          pathD += ` L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`;
-                        }
-                        pathD += ' Z';
-
+                      const { sim, filmScale } = bevelEntry;
+                      const spanMm = Math.max(0.5, sim.config.viewSpanMm);
+                      const nominalHalfUm = Math.max(1, sim.nominalWaferThicknessUm / 2);
+                      const visualHalfUm = 30;
+                      const boxX = PAD_X;
+                      const boxY = CARD_HEADER_H + 10;
+                      const boxW = CARD_W - PAD_X * 2;
+                      const boxH = Math.max(48, laneCardH - PAD_Y - boxY);
+                      const rightMargin = 8;
+                      const plotW = Math.max(20, boxW - rightMargin);
+                      const cols = snap.columns;
+                      const waferCompress = visualHalfUm / nominalHalfUm;
+                      const segDz = (seg: EdgeFilmSegment) =>
+                        seg.isMacroWaferCore
+                          ? (seg.thicknessNm / 1000) * waferCompress
+                          : (seg.thicknessNm / 1000) * filmScale;
+                      const segAirGapDz = (seg: EdgeFilmSegment) => {
+                        const gapNm = seg.airGapBelowNm || 0;
+                        if (gapNm <= 0) return 0;
+                        const macroNm =
+                          seg.macroAirGapBelowNm !== undefined
+                            ? Math.min(gapNm, seg.macroAirGapBelowNm)
+                            : gapNm >= 15000
+                            ? gapNm
+                            : 0;
+                        const microNm = gapNm - macroNm;
                         return (
-                          <path
-                            key={poly.id}
-                            d={pathD}
-                            fill={
-                              renderMode === 'hatch'
-                                ? `url(#pfc-mat-fill-${mat.id})`
-                                : mat.color
-                            }
-                            stroke={
-                              showOutlines
-                                ? theme === 'paper'
-                                  ? '#0f172a'
-                                  : mat.strokeColor || '#1e293b'
-                                : 'none'
-                            }
-                            strokeWidth={showOutlines ? '1.1' : '0'}
-                          />
+                          (macroNm / 1000) * waferCompress +
+                          (microNm / 1000) * filmScale
                         );
-                      })}
-                    </g>
+                      };
+
+                      // Compute true visual Z envelope across the snapshot so bonded wafers / tall stacks fit cleanly inside the card
+                      let peakTop = visualHalfUm + 10;
+                      let peakBot = -visualHalfUm - 10;
+                      const upperOffsetByCol: number[] = new Array(cols.length).fill(0);
+                      for (let ci = 0; ci < cols.length; ci++) {
+                        const c = cols[ci];
+                        if (c.isDicedThrough) continue;
+                        const subTopVis = (c.subTopUm / nominalHalfUm) * visualHalfUm;
+                        const subBotVis = (c.subBotUm / nominalHalfUm) * visualHalfUm;
+                        if (subTopVis > peakTop) peakTop = subTopVis;
+                        if (subBotVis < peakBot) peakBot = subBotVis;
+
+                        let upperAcc = 0;
+                        for (const seg of c.upperSubstrateLayers) {
+                          if (seg.thicknessNm <= 1) continue;
+                          upperAcc += segAirGapDz(seg) + Math.max(0.7, segDz(seg));
+                        }
+                        upperOffsetByCol[ci] = upperAcc;
+
+                        let frontAcc = upperAcc;
+                        for (const seg of c.frontLayers) {
+                          if (seg.thicknessNm <= 1) continue;
+                          frontAcc += segAirGapDz(seg) + Math.max(0.7, segDz(seg));
+                        }
+                        if (subTopVis + frontAcc > peakTop) peakTop = subTopVis + frontAcc;
+
+                        let backAcc = 0;
+                        for (const seg of c.backLayers) {
+                          if (seg.thicknessNm <= 1) continue;
+                          backAcc += segAirGapDz(seg) + Math.max(0.7, segDz(seg));
+                        }
+                        if (subBotVis - backAcc < peakBot) peakBot = subBotVis - backAcc;
+                      }
+
+                      const zMinVis = peakBot - 4;
+                      const zMaxVis = peakTop + 4;
+                      const zSpanVis = Math.max(1, zMaxVis - zMinVis);
+                      const plotTop = boxY + 12;
+                      const plotBot = boxY + boxH - 4;
+                      const plotH = Math.max(24, plotBot - plotTop);
+
+                      const mapX = (xMm: number) => boxX + (xMm / spanMm) * plotW;
+                      const mapY = (zUm: number) =>
+                        plotBot - ((zUm - zMinVis) / zSpanVis) * plotH;
+
+                      const clipId = `pfc-bevel-clip-${lane.id}-${stage.key}-${
+                        altVar ? altVar.variantId : 'trunk'
+                      }`.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+                      const coreMat = getMaterialById(
+                        mergedMaterials,
+                        sim.baseSubMaterialId
+                      );
+
+                      // Build contiguous non-diced core polygons
+                      const corePaths: string[] = [];
+                      let curRun: typeof cols = [];
+                      const flushRun = () => {
+                        if (curRun.length >= 2) {
+                          const top = curRun.map((c: (typeof cols)[number]) => {
+                            const z =
+                              (c.subTopUm / nominalHalfUm) * visualHalfUm;
+                            return `${mapX(c.xMm).toFixed(1)},${mapY(z).toFixed(1)}`;
+                          });
+                          const bot = [...curRun].reverse().map((c: (typeof cols)[number]) => {
+                            const z =
+                              (c.subBotUm / nominalHalfUm) * visualHalfUm;
+                            return `${mapX(c.xMm).toFixed(1)},${mapY(z).toFixed(1)}`;
+                          });
+                          corePaths.push(`M ${top.join(' L ')} L ${bot.join(' L ')} Z`);
+                        }
+                        curRun = [];
+                      };
+                      for (const c of cols) {
+                        if (c.isDicedThrough) flushRun();
+                        else curRun.push(c);
+                      }
+                      flushRun();
+
+                      // Collect simplified film bands (upper, front stacked above upper, back)
+                      const buildBands = (
+                        side: 'front' | 'upper' | 'back'
+                      ) => {
+                        const paths: { key: string; matId: string; d: string }[] = [];
+                        let maxDepth = 0;
+                        const getList = (c: (typeof cols)[number]) =>
+                          side === 'front'
+                            ? c.frontLayers
+                            : side === 'upper'
+                            ? c.upperSubstrateLayers
+                            : c.backLayers;
+                        for (const c of cols) {
+                          const l = getList(c);
+                          if (l.length > maxDepth) maxDepth = l.length;
+                        }
+
+                        for (let li = 0; li < maxDepth; li++) {
+                          let runMatId = '';
+                          let topPts: string[] = [];
+                          let botPts: string[] = [];
+                          const flushBand = (endIdx: number) => {
+                            if (topPts.length >= 2 && runMatId) {
+                              paths.push({
+                                key: `${side}_${li}_${endIdx}_${runMatId}`,
+                                matId: runMatId,
+                                d: `M ${topPts.join(' L ')} L ${[...botPts]
+                                  .reverse()
+                                  .join(' L ')} Z`,
+                              });
+                            }
+                            topPts = [];
+                            botPts = [];
+                            runMatId = '';
+                          };
+
+                          for (let ci = 0; ci < cols.length; ci++) {
+                            const c = cols[ci];
+                            const list = getList(c);
+                            const seg = list[li];
+                            if (c.isDicedThrough || !seg || seg.thicknessNm <= 1) {
+                              flushBand(ci);
+                              continue;
+                            }
+                            if (runMatId && runMatId !== seg.materialId) {
+                              flushBand(ci);
+                            }
+                            runMatId = seg.materialId;
+
+                            let acc = side === 'front' ? upperOffsetByCol[ci] : 0;
+                            for (let k = 0; k < li; k++) {
+                              const prev = list[k];
+                              if (!prev || prev.thicknessNm <= 1) continue;
+                              acc += segAirGapDz(prev) + Math.max(0.7, segDz(prev));
+                            }
+                            acc += segAirGapDz(seg);
+                            const dz = Math.max(0.7, segDz(seg));
+                            const baseZ =
+                              side === 'back'
+                                ? (c.subBotUm / nominalHalfUm) * visualHalfUm
+                                : (c.subTopUm / nominalHalfUm) * visualHalfUm;
+                            const z0 =
+                              side === 'back' ? baseZ - acc : baseZ + acc;
+                            const z1 =
+                              side === 'back' ? z0 - dz : z0 + dz;
+                            const x = mapX(c.xMm).toFixed(1);
+                            botPts.push(`${x},${mapY(z0).toFixed(1)}`);
+                            topPts.push(`${x},${mapY(z1).toFixed(1)}`);
+                          }
+                          flushBand(cols.length);
+                        }
+                        return paths;
+                      };
+
+                      const upperBands = buildBands('upper');
+                      const frontBands = buildBands('front');
+                      const backBands = buildBands('back');
+                      const statusColor =
+                        snap.overallStatus === 'critical'
+                          ? '#fb7185'
+                          : snap.overallStatus === 'caution'
+                          ? '#fbbf24'
+                          : '#34d399';
+                      const ebrX =
+                        snap.hardware.ebrActive &&
+                        snap.hardware.ebrWidthMm !== undefined
+                          ? mapX(Math.max(0, spanMm - snap.hardware.ebrWidthMm))
+                          : null;
+                      const ringMm =
+                        snap.hardware.edgeRingActive &&
+                        snap.hardware.edgeRingExclusionMm !== undefined
+                          ? snap.hardware.edgeRingExclusionMm
+                          : snap.hardware.shadowShieldActive &&
+                            snap.hardware.shadowShieldWidthMm !== undefined
+                          ? snap.hardware.shadowShieldWidthMm
+                          : null;
+                      const ringX =
+                        ringMm !== null
+                          ? mapX(Math.max(0, spanMm - ringMm))
+                          : null;
+
+                      return (
+                        <g>
+                          <defs>
+                            <clipPath id={clipId}>
+                              <rect
+                                x={boxX}
+                                y={plotTop - 2}
+                                width={boxW}
+                                height={boxH - 10}
+                              />
+                            </clipPath>
+                          </defs>
+
+                          <g clipPath={`url(#${clipId})`}>
+                            {/* Core Substrate Bevel */}
+                            {corePaths.map((d, ci) => (
+                              <path
+                                key={`bev_core_${ci}`}
+                                d={d}
+                                fill={
+                                  renderMode === 'hatch'
+                                    ? `url(#pfc-mat-fill-${coreMat.id})`
+                                    : coreMat.color
+                                }
+                                stroke={
+                                  showOutlines
+                                    ? theme === 'paper'
+                                      ? '#0f172a'
+                                      : coreMat.strokeColor || '#64748b'
+                                    : 'none'
+                                }
+                                strokeWidth={showOutlines ? '1' : '0'}
+                              />
+                            ))}
+
+                            {/* Film Bands (Upper, Front, Back) */}
+                            {[...upperBands, ...frontBands, ...backBands].map(
+                              (b) => {
+                                const mat = getMaterialById(
+                                  mergedMaterials,
+                                  b.matId
+                                );
+                                return (
+                                  <path
+                                    key={b.key}
+                                    d={b.d}
+                                    fill={
+                                      renderMode === 'hatch'
+                                        ? `url(#pfc-mat-fill-${mat.id})`
+                                        : mat.color
+                                    }
+                                    stroke={
+                                      showOutlines
+                                        ? theme === 'paper'
+                                          ? '#0f172a'
+                                          : '#0f172a'
+                                        : 'none'
+                                    }
+                                    strokeWidth={showOutlines ? '0.6' : '0'}
+                                  />
+                                );
+                              }
+                            )}
+
+                            {/* EBR Cut Marker */}
+                            {ebrX !== null && (
+                              <line
+                                x1={ebrX}
+                                y1={plotTop}
+                                x2={ebrX}
+                                y2={plotBot}
+                                stroke="#22d3ee"
+                                strokeWidth="1"
+                                strokeDasharray="3 2"
+                              />
+                            )}
+
+                            {/* Edge Ring / Shadow Shield Marker */}
+                            {ringX !== null && (
+                              <line
+                                x1={ringX}
+                                y1={plotTop}
+                                x2={ringX}
+                                y2={plotBot}
+                                stroke="#f59e0b"
+                                strokeWidth="1"
+                                strokeDasharray="2 2"
+                              />
+                            )}
+                          </g>
+
+                          {/* High-Visibility Risk Level Pill Badge & Span Tag */}
+                          {(() => {
+                            const agg = collectBevelWarningsForStage(sim, stage);
+                            const warnCount = agg.warnings.length;
+                            const isCrit = agg.overallStatus === 'critical';
+                            const isCaut = agg.overallStatus === 'caution';
+                            const badgeText = isCrit
+                              ? `✖ CRITICAL${warnCount > 1 ? ` (${warnCount})` : ''}`
+                              : isCaut
+                              ? `▲ CAUTION${warnCount > 1 ? ` (${warnCount})` : ''}`
+                              : '● NOMINAL';
+                            const badgeBg = isCrit
+                              ? theme === 'paper'
+                                ? '#ffe4e6'
+                                : '#4c0519'
+                              : isCaut
+                              ? theme === 'paper'
+                                ? '#fef3c7'
+                                : '#451a03'
+                              : theme === 'paper'
+                              ? '#d1fae5'
+                              : '#022c22';
+                            const badgeStroke = isCrit
+                              ? '#fb7185'
+                              : isCaut
+                              ? '#f59e0b'
+                              : '#10b981';
+                            const badgeTextColor = isCrit
+                              ? theme === 'paper'
+                                ? '#be123c'
+                                : '#fecdd3'
+                              : isCaut
+                              ? theme === 'paper'
+                                ? '#b45309'
+                                : '#fde68a'
+                              : theme === 'paper'
+                              ? '#047857'
+                              : '#6ee7b7';
+                            const pillW = Math.max(
+                              isCrit ? 76 : isCaut ? 74 : 58,
+                              badgeText.length * 4.9 + 12
+                            );
+                            return (
+                              <g>
+                                {(isCrit || isCaut) && (
+                                  <rect
+                                    x={boxX - 2}
+                                    y={plotTop - 2}
+                                    width={boxW + 4}
+                                    height={boxH - 10}
+                                    rx="4"
+                                    fill="none"
+                                    stroke={badgeStroke}
+                                    strokeOpacity={isCrit ? 0.65 : 0.45}
+                                    strokeWidth={isCrit ? '1.3' : '1'}
+                                  />
+                                )}
+                                <rect
+                                  x={boxX - 1}
+                                  y={boxY - 2}
+                                  width={pillW}
+                                  height={12}
+                                  rx="3"
+                                  fill={badgeBg}
+                                  stroke={badgeStroke}
+                                  strokeWidth="0.9"
+                                />
+                                <text
+                                  x={boxX + pillW / 2 - 1}
+                                  y={boxY + 7}
+                                  textAnchor="middle"
+                                  fill={badgeTextColor}
+                                  fontSize="7.4"
+                                  fontWeight="700"
+                                  fontFamily="JetBrains Mono, monospace"
+                                >
+                                  {badgeText}
+                                </text>
+                              </g>
+                            );
+                          })()}
+                          <text
+                            x={boxX + boxW}
+                            y={boxY + 7}
+                            textAnchor="end"
+                            fill={theme === 'paper' ? '#64748b' : '#94a3b8'}
+                            fontSize="8.5"
+                            fontFamily="JetBrains Mono, monospace"
+                          >
+                            {spanMm.toFixed(1)} mm bevel
+                          </text>
+                        </g>
+                      );
+                    })() : (
+                      <g>
+                        {polysToRender.map((poly) => {
+                          const mat = getMaterialById(mergedMaterials, poly.materialId);
+                          const pts = poly.points;
+                          if (pts.length < 3) return null;
+
+                          const first = toScreenLocal(pts[0].x, pts[0].y);
+                          let pathD = `M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`;
+                          for (let pIdx = 1; pIdx < pts.length; pIdx++) {
+                            const pt = toScreenLocal(pts[pIdx].x, pts[pIdx].y);
+                            pathD += ` L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`;
+                          }
+                          pathD += ' Z';
+
+                          return (
+                            <path
+                              key={poly.id}
+                              d={pathD}
+                              fill={
+                                renderMode === 'hatch'
+                                  ? `url(#pfc-mat-fill-${mat.id})`
+                                  : mat.color
+                              }
+                              stroke={
+                                showOutlines
+                                  ? theme === 'paper'
+                                    ? '#0f172a'
+                                    : mat.strokeColor || '#1e293b'
+                                  : 'none'
+                              }
+                              strokeWidth={showOutlines ? '1.1' : '0'}
+                            />
+                          );
+                        })}
+                      </g>
+                    )}
 
                     {/* Datum Line */}
                     <line
@@ -3120,6 +3879,56 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                         })}
                       </g>
                     )}
+
+                    {/* Optional Bevel Warning Details */}
+                    {chartSource === 'bevel' && showBevelWarnings && (() => {
+                      const warnCardKey = `${lane.id}::${stage.key}::${
+                        altVar ? altVar.variantId : 'trunk'
+                      }`;
+                      const warnLines = bevelWarningLinesByCardKey.get(warnCardKey);
+                      if (!warnLines || warnLines.length === 0) return null;
+                      const startY =
+                        blockStepLines && blockStepLines.length > 0
+                          ? laneCardH + 10 + blockStepLines.length * 12 + 4
+                          : laneCardH + 8;
+                      return (
+                        <g>
+                          <line
+                            x1={PAD_X - 4}
+                            y1={startY - 10}
+                            x2={CARD_W - PAD_X + 4}
+                            y2={startY - 10}
+                            stroke={theme === 'paper' ? '#e2e8f0' : '#1e293b'}
+                            strokeWidth="1"
+                          />
+                          {warnLines.map((wl, wIdx) => (
+                            <text
+                              key={`bev_warn_${wIdx}`}
+                              x={PAD_X - 2}
+                              y={startY + wIdx * 11.5}
+                              fill={
+                                wl.severity === 'critical'
+                                  ? theme === 'paper'
+                                    ? '#be123c'
+                                    : '#fda4af'
+                                  : wl.severity === 'caution'
+                                  ? theme === 'paper'
+                                    ? '#b45309'
+                                    : '#fcd34d'
+                                  : theme === 'paper'
+                                  ? '#047857'
+                                  : '#6ee7b7'
+                              }
+                              fontSize="8.2"
+                              fontWeight={wl.isFirst ? '600' : '400'}
+                              fontFamily="JetBrains Mono, monospace"
+                            >
+                              {wl.text}
+                            </text>
+                          ))}
+                        </g>
+                      );
+                    })()}
                   </g>
                 </g>
               );

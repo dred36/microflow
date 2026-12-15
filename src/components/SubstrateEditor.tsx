@@ -30,6 +30,7 @@ import {
   ArrowDown,
   Copy,
   ArrowUpRight,
+  FileText,
 } from 'lucide-react';
 
 interface SubstrateEditorProps {
@@ -160,6 +161,7 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
   onOpenWaferEdgeModal,
 }) => {
   const [waferBindOpen, setWaferBindOpen] = useState(false);
+  const [expandedNoteLayerIds, setExpandedNoteLayerIds] = useState<Record<string, boolean>>({});
   const formatWidthUm = (widthNm: number): string =>
     formatCleanDecimal(widthNm / 1000, 3);
   const [isWidthFocused, setIsWidthFocused] = useState(false);
@@ -743,12 +745,29 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
             </button>
           </div>
 
-          {/* Render in order from top layer (highest index) down to bottom bulk handle (index 0) */}
-          {[...layers].reverse().map((layer, revIdx) => {
+          {/* Render in order from top layer (highest index) down to bottom layer (index 0) */}
+          {(() => {
+            const bulkHandleIdx = resolveWaferCoreLayerIndex(
+              layers,
+              flow.materials,
+              flow.waferEdge?.coreLayerId
+            );
+            return [...layers].reverse().map((layer, revIdx) => {
             const actualIdx = layers.length - 1 - revIdx;
             const mat = getMaterialById(flow.materials, layer.materialId);
             const isTop = actualIdx === layers.length - 1;
             const isBottom = actualIdx === 0;
+            const isBulkHandle = actualIdx === bulkHandleIdx;
+            const roleLabel =
+              layers.length === 1
+                ? 'Top Surface'
+                : [
+                    isTop ? 'Top Surface' : null,
+                    isBottom ? 'Bottom Surface' : null,
+                    isBulkHandle ? 'Bulk Handle' : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
 
             return (
               <div
@@ -766,7 +785,7 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
                       #{actualIdx + 1}
                     </span>
                     <span className="text-[9.5px] font-mono text-slate-400 truncate">
-                      {isTop ? 'Top Surface' : isBottom ? 'Bulk Handle' : ''}
+                      {roleLabel}
                     </span>
                   </div>
 
@@ -794,6 +813,25 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
                       title="Duplicate layer"
                     >
                       <Copy className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedNoteLayerIds((prev) => ({
+                          ...prev,
+                          [layer.id]: !prev[layer.id],
+                        }))
+                      }
+                      className={`p-0.5 rounded transition-colors ${
+                        layer.notes?.trim()
+                          ? 'text-amber-400 hover:text-amber-300 bg-amber-500/10'
+                          : expandedNoteLayerIds[layer.id]
+                          ? 'text-sky-400 bg-slate-800'
+                          : 'text-slate-400 hover:text-slate-50 hover:bg-slate-800'
+                      }`}
+                      title={layer.notes?.trim() ? 'Edit layer notes' : 'Add layer notes / specs'}
+                    >
+                      <FileText className="w-3 h-3" />
                     </button>
                     <button
                       disabled={layers.length <= 1}
@@ -902,9 +940,51 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
                     />
                   </div>
                 </div>
+
+                {(expandedNoteLayerIds[layer.id] || Boolean(layer.notes?.trim())) && (
+                  <div>
+                    <textarea
+                      rows={2}
+                      value={layer.notes || ''}
+                      onChange={(e) =>
+                        handleUpdateLayer(actualIdx, {
+                          notes: e.target.value || undefined,
+                        })
+                      }
+                      aria-label={`Layer ${actualIdx + 1} notes or specifications`}
+                      placeholder="Layer specs or notes (e.g. orientation, resistivity, doping, uniformity)..."
+                      className="w-full px-2 py-1 rounded-md bg-slate-900 border border-slate-700/90 text-slate-200 text-[10.5px] leading-snug resize-y focus:outline-none focus:border-amber-500/70 placeholder:text-slate-500"
+                    />
+                  </div>
+                )}
               </div>
             );
-          })}
+          });
+          })()}
+
+          {/* Substrate-Level Notes / Specifications */}
+          <div className="pt-1.5">
+            <label
+              htmlFor="substrate-stack-notes"
+              className="flex items-center gap-1 text-[10px] font-medium text-slate-400 mb-1"
+            >
+              <FileText className="w-3 h-3 text-slate-500" />
+              <span>Substrate Notes / Specifications</span>
+            </label>
+            <textarea
+              id="substrate-stack-notes"
+              rows={2}
+              value={flow.substrateNotes || ''}
+              onChange={(e) =>
+                onUpdateFlow({
+                  ...flow,
+                  substrateNotes: e.target.value || undefined,
+                })
+              }
+              placeholder="Orientation, resistivity, dopant, TTV, supplier, lot ID, or other substrate specs..."
+              className="w-full px-2 py-1.5 rounded-md bg-slate-950/80 border border-slate-800 text-slate-200 text-[11px] leading-snug resize-y focus:outline-none focus:border-sky-500 placeholder:text-slate-500"
+            />
+          </div>
         </div>
 
         {/* Substrate Templates / Presets Quick Loader */}

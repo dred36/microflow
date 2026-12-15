@@ -22,6 +22,7 @@ import {
   EtchConfig,
   StripConfig,
   CmpConfig,
+  AnnealConfig,
   BondingConfig,
   DicingConfig,
   TapeFrameConfig,
@@ -1730,6 +1731,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
     const etch: EtchConfig | undefined = step.etch;
     const strip: StripConfig | undefined = step.strip;
     const cmp: CmpConfig | undefined = step.cmp;
+    const anneal: AnnealConfig | undefined = step.anneal;
     const bonding: BondingConfig | undefined = step.bonding;
     const dicing: DicingConfig | undefined = step.dicing;
     const tape: TapeFrameConfig | undefined = step.tapeFrame;
@@ -1841,6 +1843,21 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
       });
     };
 
+    const patchAnneal = (patch: Partial<AnnealConfig>) => {
+      const base: AnnealConfig = anneal || {
+        mode: 'anneal',
+        method: 'furnace',
+        temperatureC: 900,
+        durationMin: 30,
+        ambient: 'N₂',
+        targetMaterialId: 'all',
+      };
+      updateEntryStepAtIndex(entry, idx, {
+        ...step,
+        anneal: { ...base, ...patch },
+      });
+    };
+
     const linkedMask =
       step.type === 'lithography'
         ? entry.masks.find(
@@ -1941,7 +1958,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         </td>
 
         {/* 3. Step Title + Variant */}
-        <td className="px-2 py-2 align-top min-w-[180px]">
+        <td className="px-2 py-2 align-top min-w-[155px]">
           <input
             type="text"
             value={step.title}
@@ -1973,7 +1990,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         </td>
 
         {/* 4. Module */}
-        <td className="px-2 py-2 align-top min-w-[130px]">
+        <td className="px-2 py-2 align-top min-w-[115px]">
           <select
             value={step.blockId || ''}
             onChange={(e) =>
@@ -1996,7 +2013,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         </td>
 
         {/* 5. Type & Method */}
-        <td className="px-2 py-2 align-top min-w-[165px] space-y-1">
+        <td className="px-2 py-2 align-top min-w-[145px] space-y-1">
           <div className="flex items-center gap-1.5">
             <select
               value={step.type}
@@ -2311,7 +2328,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         </td>
 
         {/* 7. Material / Target / Mask */}
-        <td className="px-2 py-2 align-top min-w-[175px] space-y-1">
+        <td className="px-2 py-2 align-top min-w-[155px] space-y-1">
           {step.type === 'deposition' &&
             renderMaterialSelect(
               entry.flow.materials,
@@ -2832,70 +2849,184 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         </td>
 
         {/* 9. Secondary Parameters */}
-        <td className="px-2 py-2 align-top min-w-[210px]">
-          {step.type === 'deposition' && dep && (
-            <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-              <label className="space-y-0.5">
-                <span className="block text-slate-400">Step Cov</span>
-                <BufferedNumberCell
-                  value={
-                    dep.stepCoverage ??
-                    (dep.depositionType === 'conformal'
-                      ? 100
-                      : dep.depositionType === 'directional'
-                      ? 0
-                      : 50)
-                  }
-                  onChange={(v) => patchDep({ stepCoverage: v })}
-                  min={0}
-                  max={100}
-                  step={5}
-                  decimals={0}
-                  suffix="%"
-                />
-              </label>
-              {dep.depositionType === 'spin-coat' ? (
-                <label className="space-y-0.5">
-                  <span className="block text-slate-400">Planar %</span>
-                  <BufferedNumberCell
-                    value={dep.planarization ?? 100}
-                    onChange={(v) => patchDep({ planarization: v })}
-                    min={0}
-                    max={100}
-                    step={5}
-                    decimals={0}
-                    suffix="%"
-                  />
-                </label>
-              ) : dep.depositionType === 'dry-film' ? (
-                <label className="space-y-0.5">
-                  <span className="block text-slate-400">Sag %</span>
-                  <BufferedNumberCell
-                    value={dep.laminationSag ?? 0}
-                    onChange={(v) => patchDep({ laminationSag: v })}
-                    min={0}
-                    max={100}
-                    step={5}
-                    decimals={0}
-                    suffix="%"
-                  />
-                </label>
-              ) : (
-                <label className="space-y-0.5">
-                  <span className="block text-slate-400">Tilt Angle</span>
-                  <BufferedNumberCell
-                    value={dep.tiltAngle ?? 0}
-                    onChange={(v) => patchDep({ tiltAngle: v })}
-                    min={-75}
-                    max={75}
-                    step={5}
-                    decimals={0}
-                    suffix="°"
-                  />
-                </label>
-              )}
-            </div>
-          )}
+        <td className="px-2 py-2 align-top min-w-[175px]">
+          {step.type === 'deposition' && dep && (() => {
+            const isSpinCoat = dep.depositionType === 'spin-coat' || dep.method === 'Spin Coat';
+            const isDryFilm = dep.depositionType === 'dry-film' || dep.method === 'Dry Film Lamination';
+            const isPlating =
+              dep.depositionType === 'bottom-up' ||
+              dep.method === 'Electroplating' ||
+              dep.method === 'Electroless Plating';
+            const isPvd = dep.method === 'Sputter' || dep.method === 'E-Beam Evaporation';
+
+            if (isSpinCoat) {
+              return (
+                <div className="text-[10px]">
+                  <label className="space-y-0.5 block max-w-[95px]">
+                    <span className="block text-slate-400">Planar %</span>
+                    <BufferedNumberCell
+                      value={dep.planarization ?? 100}
+                      onChange={(v) => patchDep({ planarization: v })}
+                      min={0}
+                      max={100}
+                      step={5}
+                      decimals={0}
+                      suffix="%"
+                    />
+                  </label>
+                </div>
+              );
+            }
+
+            if (isDryFilm) {
+              return (
+                <div className="text-[10px]">
+                  <label className="space-y-0.5 block max-w-[95px]">
+                    <span className="block text-slate-400">Sag %</span>
+                    <BufferedNumberCell
+                      value={dep.laminationSag ?? 0}
+                      onChange={(v) => patchDep({ laminationSag: v })}
+                      min={0}
+                      max={100}
+                      step={5}
+                      decimals={0}
+                      suffix="%"
+                    />
+                  </label>
+                </div>
+              );
+            }
+
+            if (isPlating) {
+              return (
+                <div className="space-y-1 text-[10px]">
+                  <label className="inline-flex items-center gap-1 text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(dep.platingSelective)}
+                      onChange={(e) => patchDep({ platingSelective: e.target.checked })}
+                      className="rounded border-slate-600 bg-slate-950 text-sky-500 focus:ring-0"
+                    />
+                    <span>Selective plating</span>
+                  </label>
+                  {dep.platingSelective && (
+                    <select
+                      value={dep.platingSeedScope || 'conductive'}
+                      onChange={(e) =>
+                        patchDep({
+                          platingSeedScope: e.target.value as 'conductive' | 'metal-only',
+                        })
+                      }
+                      className="w-full px-1 py-0.5 rounded bg-slate-950 border border-slate-700/80 text-[10px] text-slate-200 focus:outline-none cursor-pointer"
+                      title="Plating seed surface scope"
+                    >
+                      <option value="conductive">Seed: Metal + Si</option>
+                      <option value="metal-only">Seed: Metal Only</option>
+                    </select>
+                  )}
+                </div>
+              );
+            }
+
+            const isSemiConformal = dep.depositionType === 'semi-conformal';
+            const isDirectional = dep.depositionType === 'directional';
+
+            return (
+              <div className="space-y-1 text-[10px]">
+                {isSemiConformal ? (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <label className="space-y-0.5">
+                      <span className="block text-slate-400">Step Cov</span>
+                      <BufferedNumberCell
+                        value={dep.stepCoverage ?? 60}
+                        onChange={(v) => patchDep({ stepCoverage: v })}
+                        min={10}
+                        max={100}
+                        step={5}
+                        decimals={0}
+                        suffix="%"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1 text-slate-300 cursor-pointer self-end pb-1">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(dep.convexCornerEffect)}
+                        onChange={(e) => patchDep({ convexCornerEffect: e.target.checked })}
+                        className="rounded border-slate-600 bg-slate-950 text-sky-500 focus:ring-0"
+                      />
+                      <span title="Enhanced deposition around convex corners (bread-loafing)">
+                        Bread-loaf
+                      </span>
+                    </label>
+                  </div>
+                ) : isDirectional ? (
+                  <label className="space-y-0.5 block max-w-[95px]">
+                    <span className="block text-slate-400">Tilt Angle</span>
+                    <BufferedNumberCell
+                      value={dep.tiltAngle ?? 0}
+                      onChange={(v) => patchDep({ tiltAngle: v })}
+                      min={-75}
+                      max={75}
+                      step={5}
+                      decimals={0}
+                      suffix="°"
+                    />
+                  </label>
+                ) : (
+                  <label className="inline-flex items-center gap-1 text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(dep.convexCornerEffect)}
+                      onChange={(e) => patchDep({ convexCornerEffect: e.target.checked })}
+                      className="rounded border-slate-600 bg-slate-950 text-sky-500 focus:ring-0"
+                    />
+                    <span title="Enhanced deposition around convex corners (bread-loafing)">
+                      Bread-loaf
+                    </span>
+                  </label>
+                )}
+                {isPvd && (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 border-t border-slate-800/80">
+                    <label
+                      className="inline-flex items-center gap-1 text-slate-300 cursor-pointer shrink-0"
+                      title="PVD shadow/clip ring shielding wafer bevel & perimeter"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={Boolean(dep.edgeShadowShieldEnabled)}
+                        onChange={(e) =>
+                          patchDep({
+                            edgeShadowShieldEnabled: e.target.checked,
+                            edgeShadowShieldMm: dep.edgeShadowShieldMm ?? 2.0,
+                          })
+                        }
+                        className="rounded border-slate-600 bg-slate-950 text-cyan-500 focus:ring-0"
+                      />
+                      <span className={dep.edgeShadowShieldEnabled ? 'text-cyan-300' : undefined}>
+                        Shadow Shield
+                      </span>
+                    </label>
+                    {dep.edgeShadowShieldEnabled && (
+                      <div className="w-[62px] shrink-0">
+                        <BufferedNumberCell
+                          value={dep.edgeShadowShieldMm ?? 2.0}
+                          onChange={(v) =>
+                            patchDep({ edgeShadowShieldMm: Math.max(0.5, Math.min(6.0, v)) })
+                          }
+                          min={0.5}
+                          max={6.0}
+                          step={0.1}
+                          decimals={1}
+                          suffix="mm"
+                          title="Shadow shield exclusion width from wafer edge (mm)"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {step.type === 'lithography' && litho && (
             <div className="space-y-1.5 text-[10px]">
@@ -2958,6 +3089,101 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   {litho.windows?.length || 0} win
                 </span>
               </div>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 border-t border-slate-800/80">
+                <div className="w-[62px] shrink-0" title={litho.coatMethod === 'dry-film' ? 'Dry-film lamination sag (%)' : 'Spin-coat planarization (%)'}>
+                  {litho.coatMethod === 'dry-film' ? (
+                    <BufferedNumberCell
+                      value={litho.laminationSag ?? 0}
+                      onChange={(v) => patchLitho({ laminationSag: v })}
+                      min={0}
+                      max={100}
+                      step={5}
+                      decimals={0}
+                      suffix="% sag"
+                    />
+                  ) : (
+                    <BufferedNumberCell
+                      value={litho.planarization ?? 100}
+                      onChange={(v) => patchLitho({ planarization: v })}
+                      min={0}
+                      max={100}
+                      step={5}
+                      decimals={0}
+                      suffix="% pln"
+                    />
+                  )}
+                </div>
+                <label
+                  className="inline-flex items-center gap-1 text-slate-300 cursor-pointer shrink-0"
+                  title={litho.coatMethod === 'dry-film' ? 'Edge pullback / exclusion from wafer edge' : 'Frontside Edge Bead Removal (EBR)'}
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(litho.ebrEnabled)}
+                    onChange={(e) => {
+                      const nextEbr = e.target.checked;
+                      patchLitho({
+                        ebrEnabled: nextEbr,
+                        ebrWidthMm: litho.ebrWidthMm ?? 2.0,
+                        ebrBacksideRinse:
+                          litho.coatMethod === 'dry-film'
+                            ? litho.ebrBacksideRinse
+                            : litho.ebrBacksideRinse ?? nextEbr,
+                      });
+                    }}
+                    className="rounded border-slate-600 bg-slate-950 text-cyan-500 focus:ring-0"
+                  />
+                  <span className={litho.ebrEnabled ? 'text-cyan-300' : undefined}>EBR</span>
+                </label>
+                {litho.ebrEnabled && (
+                  <div className="w-[62px] shrink-0">
+                    <BufferedNumberCell
+                      value={litho.ebrWidthMm ?? 2.0}
+                      onChange={(v) =>
+                        patchLitho({ ebrWidthMm: Math.max(0.5, Math.min(5.0, v)) })
+                      }
+                      min={0.5}
+                      max={5.0}
+                      step={0.1}
+                      decimals={1}
+                      suffix="mm"
+                      title="EBR Cut Width from wafer edge (mm)"
+                    />
+                  </div>
+                )}
+                {litho.coatMethod !== 'dry-film' && (
+                  <label
+                    className="inline-flex items-center gap-1 text-slate-300 cursor-pointer shrink-0"
+                    title="Include backside bevel solvent rinse (independent of frontside EBR)"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={
+                        litho.ebrBacksideRinse !== undefined
+                          ? Boolean(litho.ebrBacksideRinse)
+                          : Boolean(litho.ebrEnabled)
+                      }
+                      onChange={(e) =>
+                        patchLitho({ ebrBacksideRinse: e.target.checked })
+                      }
+                      className="rounded border-slate-600 bg-slate-950 text-cyan-500 focus:ring-0"
+                    />
+                    <span
+                      className={
+                        (
+                          litho.ebrBacksideRinse !== undefined
+                            ? litho.ebrBacksideRinse
+                            : litho.ebrEnabled
+                        )
+                          ? 'text-cyan-300'
+                          : undefined
+                      }
+                    >
+                      BS Rinse
+                    </span>
+                  </label>
+                )}
+              </div>
               {litho.coatMethod === 'lor-bilayer' && (
                 <div className="grid grid-cols-2 gap-1 pt-0.5 border-t border-slate-800/80">
                   <label className="space-y-0.5">
@@ -2985,65 +3211,160 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
             </div>
           )}
 
-          {step.type === 'etch' && etch && (
-            <div className="space-y-1 text-[10px]">
-              <div className="grid grid-cols-3 gap-1">
-                <label className="space-y-0.5">
-                  <span className="block text-slate-400">Isotropy</span>
-                  <BufferedNumberCell
-                    value={etch.isotropy ?? 0.05}
-                    onChange={(v) => patchEtch({ isotropy: v })}
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    decimals={2}
-                  />
-                </label>
-                <label className="space-y-0.5">
-                  <span className="block text-slate-400">Wall °</span>
-                  <BufferedNumberCell
-                    value={etch.sidewallAngle ?? 90}
-                    onChange={(v) => patchEtch({ sidewallAngle: v })}
-                    min={30}
-                    max={120}
-                    step={1}
-                    decimals={1}
-                    suffix="°"
-                  />
-                </label>
-                <label className="space-y-0.5">
-                  <span className="block text-slate-400">Mode</span>
-                  <select
-                    value={etch.rateMode || 'manual'}
-                    disabled={!etch.etchRecipeId}
-                    onChange={(e) =>
-                      patchEtch({
-                        rateMode: e.target.value as 'manual' | 'time-rate',
-                      })
-                    }
-                    className="w-full px-1 py-0.5 rounded bg-slate-950 border border-slate-700/80 text-[10px] text-slate-200 focus:outline-none disabled:opacity-45 cursor-pointer"
-                    title={
-                      etch.etchRecipeId
-                        ? 'Depth vs Time-Rate mode'
-                        : 'Select an Etch Recipe to enable Time-Rate mode'
-                    }
-                  >
-                    <option value="manual">Depth</option>
-                    <option value="time-rate">Time</option>
-                  </select>
-                </label>
-              </div>
-              <div className="pt-0.5">
-                {renderMaterialSelect(
-                  entry.flow.materials,
-                  etch.stopLayerMaterialId || '',
-                  (matId) =>
-                    patchEtch({ stopLayerMaterialId: matId || undefined }),
-                  { includeNoneOption: true, noneLabel: 'Stop: None' }
+          {step.type === 'etch' && etch && (() => {
+            const isWet = etch.etchType === 'wet-isotropic' || etch.etchType === 'wet-koh';
+            const isKoh = etch.etchType === 'wet-koh';
+            const isWetIso = etch.etchType === 'wet-isotropic';
+            const isAshing = etch.etchType === 'ashing';
+            const isBosch = etch.etchType === 'drie-bosch';
+            const showIsotropy = !isKoh;
+            const showWallAngle = !isWetIso && !isAshing;
+
+            return (
+              <div className="space-y-1 text-[10px]">
+                <div className={`grid gap-1 ${showIsotropy && showWallAngle ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                  {showIsotropy && (
+                    <label className="space-y-0.5">
+                      <span className="block text-slate-400">Isotropy</span>
+                      <BufferedNumberCell
+                        value={etch.isotropy ?? 0.05}
+                        onChange={(v) => patchEtch({ isotropy: v })}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        decimals={2}
+                      />
+                    </label>
+                  )}
+                  {showWallAngle && (
+                    <label className="space-y-0.5">
+                      <span className="block text-slate-400">Wall °</span>
+                      <BufferedNumberCell
+                        value={etch.sidewallAngle ?? (isKoh ? 54.7 : 90)}
+                        onChange={(v) => patchEtch({ sidewallAngle: v })}
+                        min={30}
+                        max={120}
+                        step={1}
+                        decimals={1}
+                        suffix="°"
+                      />
+                    </label>
+                  )}
+                  <label className="space-y-0.5">
+                    <span className="block text-slate-400">Mode</span>
+                    <select
+                      value={etch.rateMode || 'manual'}
+                      disabled={!etch.etchRecipeId}
+                      onChange={(e) =>
+                        patchEtch({
+                          rateMode: e.target.value as 'manual' | 'time-rate',
+                        })
+                      }
+                      className="w-full px-1 py-0.5 rounded bg-slate-950 border border-slate-700/80 text-[10px] text-slate-200 focus:outline-none disabled:opacity-45 cursor-pointer"
+                      title={
+                        etch.etchRecipeId
+                          ? 'Depth vs Time-Rate mode'
+                          : 'Select an Etch Recipe to enable Time-Rate mode'
+                      }
+                    >
+                      <option value="manual">Depth</option>
+                      <option value="time-rate">Time</option>
+                    </select>
+                  </label>
+                </div>
+                <div className="pt-0.5">
+                  {renderMaterialSelect(
+                    entry.flow.materials,
+                    etch.stopLayerMaterialId || '',
+                    (matId) =>
+                      patchEtch({ stopLayerMaterialId: matId || undefined }),
+                    { includeNoneOption: true, noneLabel: 'Stop: None' }
+                  )}
+                </div>
+                {!isWet && (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 border-t border-slate-800/80">
+                    {!isAshing && (
+                      <label
+                        className="inline-flex items-center gap-1 text-slate-300 cursor-pointer shrink-0"
+                        title="Aspect Ratio Dependent Etching (RIE lag)"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={Boolean(etch.ardeEnabled)}
+                          onChange={(e) => patchEtch({ ardeEnabled: e.target.checked })}
+                          className="rounded border-slate-600 bg-slate-950 text-sky-500 focus:ring-0"
+                        />
+                        <span>ARDE</span>
+                      </label>
+                    )}
+                    {isBosch && (
+                      <>
+                        <label
+                          className="inline-flex items-center gap-1 text-slate-300 cursor-pointer shrink-0"
+                          title="Bosch DRIE sidewall scallops"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={Boolean(etch.scallopEffect)}
+                            onChange={(e) => patchEtch({ scallopEffect: e.target.checked })}
+                            className="rounded border-slate-600 bg-slate-950 text-sky-500 focus:ring-0"
+                          />
+                          <span>Scallop</span>
+                        </label>
+                        <label
+                          className="inline-flex items-center gap-1 text-slate-300 cursor-pointer shrink-0"
+                          title="Lateral footing/notching on oxide stop"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={Boolean(etch.oxideNotchEffect)}
+                            onChange={(e) => patchEtch({ oxideNotchEffect: e.target.checked })}
+                            className="rounded border-slate-600 bg-slate-950 text-sky-500 focus:ring-0"
+                          />
+                          <span>Notch</span>
+                        </label>
+                      </>
+                    )}
+                    <label
+                      className="inline-flex items-center gap-1 text-slate-300 cursor-pointer shrink-0"
+                      title="Dry-etch hardware edge ring protecting wafer perimeter"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={Boolean(etch.edgeRingEnabled)}
+                        onChange={(e) =>
+                          patchEtch({
+                            edgeRingEnabled: e.target.checked,
+                            edgeRingExclusionMm: etch.edgeRingExclusionMm ?? 2.0,
+                          })
+                        }
+                        className="rounded border-slate-600 bg-slate-950 text-cyan-500 focus:ring-0"
+                      />
+                      <span className={etch.edgeRingEnabled ? 'text-cyan-300' : undefined}>
+                        Edge Ring
+                      </span>
+                    </label>
+                    {etch.edgeRingEnabled && (
+                      <div className="w-[62px] shrink-0">
+                        <BufferedNumberCell
+                          value={etch.edgeRingExclusionMm ?? 2.0}
+                          onChange={(v) =>
+                            patchEtch({ edgeRingExclusionMm: Math.max(0.5, Math.min(6.0, v)) })
+                          }
+                          min={0.5}
+                          max={6.0}
+                          step={0.1}
+                          decimals={1}
+                          suffix="mm"
+                          title="Edge ring exclusion width (mm)"
+                        />
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {(step.type === 'strip' || step.type === 'liftoff') && strip && (
             <div className="space-y-1 text-[10px]">
@@ -3074,32 +3395,44 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
           )}
 
           {step.type === 'cmp' && cmp && (
-            <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-              <label className="space-y-0.5">
-                <span className="block text-slate-400">Dishing</span>
-                <BufferedNumberCell
-                  value={cmp.dishing ?? 0}
-                  onChange={(v) => patchCmp({ dishing: v })}
-                  min={0}
-                  max={100}
-                  step={5}
-                  decimals={0}
-                  suffix="%"
-                />
-              </label>
-              <label className="space-y-0.5">
-                <span className="block text-slate-400">Erosion</span>
-                <BufferedNumberCell
-                  value={cmp.erosion ?? 0}
-                  onChange={(v) => patchCmp({ erosion: v })}
-                  min={0}
-                  max={100}
-                  step={5}
-                  decimals={0}
-                  suffix="%"
-                />
-              </label>
-            </div>
+            cmp.operation === 'grind' ? (
+              <input
+                type="text"
+                value={step.notes || ''}
+                onChange={(e) =>
+                  updateEntryStepAtIndex(entry, idx, { ...step, notes: e.target.value })
+                }
+                placeholder="Grind notes..."
+                className="w-full px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700/80 text-[10.5px] text-slate-300 focus:outline-none"
+              />
+            ) : (
+              <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                <label className="space-y-0.5">
+                  <span className="block text-slate-400">Dishing</span>
+                  <BufferedNumberCell
+                    value={cmp.dishing ?? 0}
+                    onChange={(v) => patchCmp({ dishing: v })}
+                    min={0}
+                    max={100}
+                    step={5}
+                    decimals={0}
+                    suffix="%"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="block text-slate-400">Erosion</span>
+                  <BufferedNumberCell
+                    value={cmp.erosion ?? 0}
+                    onChange={(v) => patchCmp({ erosion: v })}
+                    min={0}
+                    max={100}
+                    step={5}
+                    decimals={0}
+                    suffix="%"
+                  />
+                </label>
+              </div>
+            )
           )}
 
           {step.type === 'dicing' && dicing && (
@@ -3196,7 +3529,113 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
             </div>
           )}
 
-          {(step.type === 'anneal' || step.type === 'substrate') && (
+          {step.type === 'anneal' && anneal && (
+            <div className="space-y-1 text-[10px]">
+              <div className="grid grid-cols-3 gap-1">
+                <label className="space-y-0.5">
+                  <span className="block text-slate-400">Temp</span>
+                  <BufferedNumberCell
+                    value={anneal.temperatureC ?? 900}
+                    onChange={(v) => patchAnneal({ temperatureC: Math.max(0, v) })}
+                    min={0}
+                    max={1500}
+                    step={25}
+                    decimals={0}
+                    suffix="°C"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="block text-slate-400">Time</span>
+                  <BufferedNumberCell
+                    value={anneal.durationMin ?? 30}
+                    onChange={(v) => patchAnneal({ durationMin: Math.max(0.1, v) })}
+                    min={0.1}
+                    max={1440}
+                    step={5}
+                    decimals={1}
+                    suffix="m"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="block text-slate-400">Ambient</span>
+                  <input
+                    type="text"
+                    value={anneal.ambient || ''}
+                    onChange={(e) => patchAnneal({ ambient: e.target.value })}
+                    placeholder="N₂"
+                    className="w-full px-1 py-0.5 rounded bg-slate-950 border border-slate-700/80 text-[10px] text-slate-200 focus:outline-none"
+                  />
+                </label>
+              </div>
+              {anneal.mode === 'anneal' && (
+                <label className="space-y-0.5 block max-w-[90px]">
+                  <span className="block text-slate-400">Shrink %</span>
+                  <BufferedNumberCell
+                    value={anneal.shrinkagePercent ?? 0}
+                    onChange={(v) => patchAnneal({ shrinkagePercent: Math.max(0, Math.min(30, v)) })}
+                    min={0}
+                    max={30}
+                    step={1}
+                    decimals={1}
+                    suffix="%"
+                  />
+                </label>
+              )}
+              {anneal.mode === 'diffusion' && (
+                <div className="grid grid-cols-2 gap-1">
+                  <label className="space-y-0.5">
+                    <span className="block text-slate-400">Depth (nm)</span>
+                    <BufferedNumberCell
+                      value={anneal.diffusionDepth ?? 200}
+                      onChange={(v) => patchAnneal({ diffusionDepth: Math.max(5, v) })}
+                      min={5}
+                      step={25}
+                      decimals={0}
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="block text-slate-400">Lat Ratio</span>
+                    <BufferedNumberCell
+                      value={anneal.lateralFactor ?? 0.8}
+                      onChange={(v) => patchAnneal({ lateralFactor: Math.max(0.3, Math.min(1.2, v)) })}
+                      min={0.3}
+                      max={1.2}
+                      step={0.05}
+                      decimals={2}
+                    />
+                  </label>
+                </div>
+              )}
+              {anneal.mode === 'reflow' && (
+                <div className="grid grid-cols-2 gap-1">
+                  <label className="space-y-0.5">
+                    <span className="block text-slate-400">Reflow %</span>
+                    <BufferedNumberCell
+                      value={anneal.reflowStrength ?? 50}
+                      onChange={(v) => patchAnneal({ reflowStrength: Math.max(0, Math.min(100, v)) })}
+                      min={0}
+                      max={100}
+                      step={5}
+                      decimals={0}
+                      suffix="%"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="block text-slate-400">Radius (nm)</span>
+                    <BufferedNumberCell
+                      value={anneal.reflowRadiusNm ?? 200}
+                      onChange={(v) => patchAnneal({ reflowRadiusNm: Math.max(10, v) })}
+                      min={10}
+                      step={25}
+                      decimals={0}
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+          )}
+
+          {step.type === 'substrate' && (
             <input
               type="text"
               value={step.notes || ''}
@@ -3379,7 +3818,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
           </button>
         </td>
 
-        <td className="px-2 py-2 align-top min-w-[165px] space-y-1">
+        <td className="px-2 py-2 align-top min-w-[145px] space-y-1">
           <input
             type="text"
             value={step.title}
@@ -3410,7 +3849,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
           </select>
         </td>
 
-        <td className="px-2 py-2 align-top min-w-[165px]">
+        <td className="px-2 py-2 align-top min-w-[140px]">
           <select
             value={r.toolId || ''}
             onChange={(e) => {
@@ -3458,7 +3897,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
           </select>
         </td>
 
-        <td className="px-2 py-2 align-top min-w-[150px]">
+        <td className="px-2 py-2 align-top min-w-[130px]">
           <input
             type="text"
             value={r.toolName || ''}
@@ -3515,7 +3954,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
           />
         </td>
 
-        <td className="px-2 py-2 align-top min-w-[165px]">
+        <td className="px-2 py-2 align-top min-w-[140px]">
           <input
             type="text"
             value={r.gases || ''}
@@ -3525,7 +3964,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
           />
         </td>
 
-        <td className="px-2 py-2 align-top min-w-[190px] space-y-1">
+        <td className="px-2 py-2 align-top min-w-[160px] space-y-1">
           <input
             type="text"
             value={r.inspectionNotes || ''}
@@ -4047,11 +4486,11 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-2 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-1 sm:p-2"
       onClick={onClose}
     >
       <div
-        className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-7xl max-h-[92dvh] shadow-2xl flex flex-col overflow-hidden"
+        className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-[1920px] h-[94dvh] shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Header */}

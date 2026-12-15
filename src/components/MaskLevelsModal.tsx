@@ -3813,6 +3813,18 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                 onEndCrossLayerDrag={handleEndCrossLayerDrag}
                 onShiftCrossLayerWindows={handleShiftCrossLayerWindows}
                 onDeleteCrossLayerWindows={handleDeleteCrossLayerSelection}
+                onUpdateWindowWidth={selectedMask ? handleUpdateWindowWidth : undefined}
+                onDuplicateWindow={selectedMask ? handleDuplicateWindow : undefined}
+                arraySourceWinId={arraySourceWinId}
+                arrayDraftOptions={arrayDraftOptions}
+                arrayGhostPreview={arrayGhostPreview}
+                onToggleArrayPanel={toggleArraySourceWindow}
+                onChangeArrayDraftOptions={setArrayDraftOptions}
+                onApplyWindowArray={handleCreateWindowArray}
+                onCloseArrayPanel={() => {
+                  setArraySourceWinId(null);
+                  setArrayDraftOptions(null);
+                }}
               />
             ) : selectedMask ? (
               <div className="flex-1 flex flex-col min-w-0 overflow-y-auto bg-slate-950 p-2 sm:p-3 space-y-2">
