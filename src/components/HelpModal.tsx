@@ -18,6 +18,7 @@ import {
   Download,
   Keyboard,
   Info,
+  GitBranch,
 } from 'lucide-react';
 
 export type HelpTopicId =
@@ -28,6 +29,7 @@ export type HelpTopicId =
   | 'viewport'
   | 'variables'
   | 'import'
+  | 'flowchart'
   | 'exports';
 
 interface HelpEntry {
@@ -55,15 +57,15 @@ const HELP_TOPICS: HelpTopic[] = [
     entries: [
       {
         title: 'Three-Column CAD Layout',
-        where: 'Left · Center · Main Canvas',
+        where: 'Left · Center · Right',
         description:
-          'Browse and reorder operations in the Process Traveller on the left, edit parameters for the selected substrate or step in the middle inspector, and inspect the simulated wafer cross-section on the right.',
+          'Browse wafers, blocks, and steps in the Process Flow Timeline on the left; inspect the simulated wafer cross-section (plus the contextual photomask track on lithography steps) in the center viewport; and edit parameters for the selected substrate or step in the inspector on the right. On smaller screens, both sidebars become slide-over drawers controlled by the bottom navigation bar.',
       },
       {
         title: 'Step Playback & Transport',
-        where: 'Process Traveller Header',
+        where: 'Bottom of Cross-Section Viewport',
         description:
-          'Use Play/Pause, First, Previous, and Next controls—or click any step directly—to animate fabrication progress at 0.5× to 3× speed.',
+          'Use Play/Pause, First, Previous, and Next controls—or click any step directly in the timeline—to animate fabrication progress at 0.5×, 1×, 1.5×, 2×, 3×, or 5× speed.',
       },
       {
         title: 'Base Unit Switching (nm / µm)',
@@ -72,15 +74,16 @@ const HELP_TOPICS: HelpTopic[] = [
           'Switch displayed film thicknesses, depths, and wafer dimensions between nanometers (nm) and micrometers (µm) at any time without losing precision.',
       },
       {
-        title: 'Full Screen Focus Mode',
-        where: 'Top Toolbar & Viewport Toolbar',
+        title: 'Preferences, Theme & Full Screen',
+        where: 'Top Toolbar → Settings · Full Screen',
         description:
-          'Expand either the entire workspace or just the cross-section viewport for presentations and detailed inspection. Press Esc to exit.',
+          'Open Settings to configure workspace theme and display preferences (including default playback speed), or expand the workspace or cross-section viewport into Full Screen focus mode. Press Esc to exit.',
       },
     ],
     tips: [
-      'Click the process title in the top bar at any time to rename your recipe.',
+      'Use the rename button next to the project or wafer name in the left Process Flow Timeline sidebar to rename it.',
       'Your active flow, unit preference, and custom libraries are saved automatically in browser localStorage.',
+      'Top-bar actions are organized into File, Libraries, and Analysis menus alongside quick buttons for Masks, Presets, Save, and Flow Chart.',
     ],
   },
   {
@@ -88,11 +91,17 @@ const HELP_TOPICS: HelpTopic[] = [
     order: '02',
     label: 'Timeline, Blocks & Variants',
     summary:
-      'Organize complex fabrication flows into reusable modules, reorder steps individually or in bulk, bookmark milestones, and branch alternative step variants.',
+      'Manage multiple wafers in one project, organize complex fabrication flows into reusable blocks, reorder steps individually or in bulk, bookmark milestones, and branch alternative step variants.',
     entries: [
       {
+        title: 'Project & Multi-Wafer Switcher',
+        where: 'Top of Left Timeline Sidebar',
+        description:
+          'Keep multiple starting wafers/processes inside one project—add, rename, switch, or remove substrates, and link any wafer into a Bonding step.',
+      },
+      {
         title: 'Process Modules (Blocks)',
-        where: 'Process Traveller → + Block',
+        where: 'Timeline Sidebar → + Block',
         description:
           'Group related steps (e.g., Gate Stack, STI Isolation, Backside Via) into color-coded collapsible blocks. Drag blocks or steps to reorder the sequence.',
       },
@@ -104,7 +113,7 @@ const HELP_TOPICS: HelpTopic[] = [
       },
       {
         title: 'Step Variants (A/B Branching)',
-        where: 'Step Config → Variants / Top Bar → Variants',
+        where: 'Step Config → Variants · Analysis → Variant Manager',
         description:
           'Attach alternative parameter variants to any step (such as different etch chemistries, thicknesses, or forked photomask levels) and switch between them globally in the Variant Manager.',
       },
@@ -118,6 +127,7 @@ const HELP_TOPICS: HelpTopic[] = [
     tips: [
       'Temporarily uncheck Enabled on any step to skip it in the simulation without deleting its recipe parameters.',
       'Duplicate any existing step from its card action menu to iterate quickly.',
+      'Both the main Process Traveller and the Bevel Simulator timeline automatically scroll to keep the active step in view.',
     ],
   },
   {
@@ -125,25 +135,25 @@ const HELP_TOPICS: HelpTopic[] = [
     order: '03',
     label: 'Substrate & Process Steps',
     summary:
-      'Configure front-side and back-side wafer operations across ten deterministic physical process models.',
+      'Configure front-side and back-side wafer operations across eleven deterministic physical process models plus multi-layer starting substrates.',
     entries: [
       {
         title: 'Multi-Layer Starting Substrate',
         where: 'Top of Process Traveller → Substrate Stack',
         description:
-          'Define wafer width and build multi-layer starting substrates such as SOI (Si / Buried Oxide / Handle Si), epi-wafers, or sapphire carriers.',
+          'Define wafer width and build multi-layer starting substrates such as SOI, oxidized Si, or metallized wafers. Multi-layer stacks mark the Bulk Handle core and Bottom Surface, and support expandable notes per layer as well as overall substrate notes.',
       },
       {
         title: 'Deposition (Conformal & Directional)',
         where: 'Add Step → Deposition',
         description:
-          'Model LPCVD/ALD/Thermal conformal films that wrap sidewalls evenly, or directional PVD/sputter/evaporation line-of-sight coatings.',
+          'Model conformal films (with bread-loafing controls), semi-conformal coatings (with step coverage), or directional line-of-sight PVD/sputter/evaporation depositions (with tilt angle).',
       },
       {
-        title: 'Photolithography & LOR Undercut',
+        title: 'Photolithography, EBR & Backside Rinse',
         where: 'Add Step → Lithography',
         description:
-          'Coat positive or negative photoresist, choose Dark-Field or Light-Field reticles, optionally add a lift-off resist (LOR) underlayer with controlled undercut, and edit apertures inline above the canvas.',
+          'Coat positive or negative photoresist, choose Dark-Field or Light-Field reticles, optionally add a lift-off resist (LOR) underlayer with controlled undercut, and configure frontside Edge Bead Removal (EBR) width and independent Backside Rinse (BS Rinse).',
       },
       {
         title: 'Etching (RIE, Wet, Bosch DRIE, KOH)',
@@ -158,10 +168,28 @@ const HELP_TOPICS: HelpTopic[] = [
           'Strip photoresist cleanly, perform sacrificial release etching across the whole wafer or locally dragged release regions, or lift off over-coated films resting on resist/LOR.',
       },
       {
-        title: 'CMP, Anneal, Bonding, Dicing & Tape',
+        title: 'CMP, Anneal, Bonding, Dicing, Tape & Edge Trim',
         where: 'Add Step → Advanced Steps',
         description:
-          'Planarize topography via CMP/Grind/Polish, reflow/anneal layers, bond custom or other-flow wafers with X-alignment shift, dice along defined kerf streets, and mount/UV-demount tape frames for double-sided processing.',
+          'Planarize topography via CMP/Grind/Polish, reflow/anneal layers, bond custom or other-flow wafers with X-alignment shift, dice along defined kerf streets, mount/UV-demount tape frames for double-sided processing, and perform wafer edge trimming.',
+      },
+      {
+        title: 'Wafer Edge Simulator (Bevel View)',
+        where: 'Analysis → Wafer Edge Simulator',
+        description:
+          'Inspect millimeter-scale wafer edge films, EBR, independent backside solvent rinse (BS Rinse), edge trimming, bonded stacks, and edge-risk diagnostics. When multiple wafers exist, use the top wafer/process switcher bar to jump between them quickly.',
+      },
+      {
+        title: 'Process Properties Table',
+        where: 'Analysis → Process Properties Table',
+        description:
+          'Review and edit steps in a wide spreadsheet table with operation-matched key parameters—including inline EBR, EBR width, and BS Rinse for lithography, plus Step Coverage, Tilt Angle, and Bread-loafing controls where applicable.',
+      },
+      {
+        title: 'Process Specifications',
+        where: 'Analysis → Process Specifications',
+        description:
+          'Track and verify target engineering specifications, stack/film targets, and process constraints across your fabrication flow.',
       },
     ],
     tips: [
@@ -184,7 +212,7 @@ const HELP_TOPICS: HelpTopic[] = [
       },
       {
         title: 'Mask Levels Manager & Unassigned Reticles',
-        where: 'Top Toolbar → Mask Levels',
+        where: 'Libraries → Mask Levels & 2D GDS · Masks Button',
         description:
           'Manage all Assigned and Unassigned photomask levels, generate periodic aperture arrays, inspect clear-area metrics, reassign or swap reticles between steps, and preview both the step and final cross-sections side-by-side.',
       },
@@ -192,7 +220,7 @@ const HELP_TOPICS: HelpTopic[] = [
         title: 'Aligned Stack View',
         where: 'Mask Levels → Aligned Stack Tab',
         description:
-          'View every photomask level stacked vertically over a shared X-axis ruler with a composite overlay strip, live alignment guidelines when dragging or nudging, and a hover crosshair.',
+          'View every photomask level stacked vertically over a shared X-axis ruler with a composite overlay strip, live alignment guidelines, and a hover crosshair. Quickly edit aperture width, duplicate shapes, or toggle the inline Array generator with live dashed ghost previews on the selected track.',
       },
       {
         title: '2D GDS Layout & Cutline Slicing',
@@ -215,16 +243,16 @@ const HELP_TOPICS: HelpTopic[] = [
       'Inspect nanoscale thin films alongside multi-micron substrates using Z-exaggeration, piecewise compression, calipers, stack probes, and ghost overlays.',
     entries: [
       {
-        title: 'Pan, Zoom & Region Zoom',
-        where: 'Canvas Scroll / Drag · Zoom Box Button',
+        title: 'Pan, Zoom, Fit & Region Zoom',
+        where: 'Canvas Scroll / Drag · Zoom Controls (+ / - / F)',
         description:
-          'Scroll to zoom toward the cursor, drag to pan, or activate Region Zoom to draw a marquee box to zoom in (hold Ctrl while dragging to zoom out).',
+          'Scroll to zoom toward the cursor, drag to pan, press F to fit the wafer to the viewport, or activate Region Zoom to draw a marquee box to zoom in (hold Ctrl while dragging to zoom out).',
       },
       {
-        title: 'Z-Scale & Piecewise Z Compression',
-        where: 'Viewport Toolbar → Z-Scale · Piecewise Z',
+        title: 'Z-Scale & Piecewise Z-Axis Scaling',
+        where: 'Viewport Toolbar → Z-Scale · Lin / Auto / Cust',
         description:
-          'Exaggerate vertical scale (0.5×–10×) to inspect thin films, or turn on Piecewise Z to automatically compress thick substrate depths while keeping surface device layers expanded.',
+          'Exaggerate vertical scale (1.0×, 1.5×, 2.0×, 3.5×, 5.0×, or true 1:1 aspect) to inspect thin films, or switch Piecewise Z-Axis Scaling between Linear (Lin), Automatic (Auto), and Custom (Cust) bands to compress thick substrate depths while keeping surface device layers expanded.',
       },
       {
         title: 'Measurement Caliper Tool',
@@ -239,10 +267,10 @@ const HELP_TOPICS: HelpTopic[] = [
           'Click anywhere across the wafer to pin vertical stack probes showing exact layer-by-layer materials and thicknesses at multiple X positions.',
       },
       {
-        title: 'Prior-Step Ghost & Final Step Inset',
-        where: 'Viewport Toolbar → Ghost · Final Inset',
+        title: 'Final Step Inset',
+        where: 'Viewport Toolbar → Inset',
         description:
-          'Overlay the previous step’s outline behind the active cross-section to verify etch or deposition profiles, or pin the Final (or any later) step in a corner preview window.',
+          'Pin the Final (or another selected) step in a corner preview window so you can compare the active step against the end state of the flow. During Sacrificial Release picking, pre-release ghost pockets also appear directly on the canvas so you can click or drag regions to keep unetched.',
       },
     ],
     tips: [
@@ -259,7 +287,7 @@ const HELP_TOPICS: HelpTopic[] = [
     entries: [
       {
         title: 'Creating & Editing Variables',
-        where: 'Top Toolbar → Variables',
+        where: 'Libraries → Design Variables',
         description:
           'Add named variables in nm, µm, deg, sec, or scalar units (or start from built-in variable presets) with live sliders and usage tracking across the flow.',
       },
@@ -283,10 +311,16 @@ const HELP_TOPICS: HelpTopic[] = [
       'Load complete starter presets or selectively preview and merge steps and photomasks from another MicroFlow recipe without overwriting your current wafer.',
     entries: [
       {
-        title: 'Presets vs. Import Flow',
-        where: 'Top Bar → Presets vs. Import Flow / Traveller → Import',
+        title: 'Process Presets vs. Import Flow',
+        where: 'File → Process Presets... · Import Steps / Masks...',
         description:
-          'Presets replaces the active workspace with a complete reference flow (CMOS, MEMS Cantilever, Photonic Waveguide, TSV). Import Flow inspects another .json recipe or template and merges only what you select into your current flow.',
+          'Process Presets replaces the active workspace with one of six complete reference flows (CMOS Poly-Si Gate, Ti/Au Lift-Off, MEMS Cantilever, SOI Photonic Waveguide, DRIE TSV, or MEMS Pressure Diaphragm with backside KOH). Import Steps / Masks inspects another .json recipe or template and merges only what you select into your current flow.',
+      },
+      {
+        title: 'Semiconductor Preset Library',
+        where: 'Libraries → Semiconductor Preset Library · Presets Button',
+        description:
+          'Browse, search, and preview standard Unit Modules, Full Flows, and starting Substrates in one modal. In the Substrates tab, inspect a scaled top-to-bottom stack preview and click Apply Substrate Stack to swap your starting wafer while keeping all process steps.',
       },
       {
         title: 'Pre-Import Analysis & Live Preview',
@@ -313,33 +347,88 @@ const HELP_TOPICS: HelpTopic[] = [
     ],
   },
   {
-    id: 'exports',
+    id: 'flowchart',
     order: '08',
+    label: 'Process Flow Chart',
+    summary:
+      'Generate publication-ready multi-step fabrication diagrams showing either wafer slice cross-sections or bevel simulator results across parallel substrates and process variants.',
+    entries: [
+      {
+        title: 'Layout Modes',
+        where: 'Flow Chart Toolbar → Vertical · Horizontal · 2-Col · 3-Col',
+        description:
+          'Switch between top-to-bottom (Vertical), left-to-right pipeline (Horizontal), and compact 2-column or 3-column serpentine layouts to fit slides, papers, or wide screens.',
+      },
+      {
+        title: 'Parallel Substrates, Bonding & Variants',
+        where: 'Flow Chart Toolbar → Parallel Flows · Variants',
+        description:
+          'View multiple wafers side-by-side in parallel swimlanes connected by wafer-bonding links, or quickly switch between substrates when parallel view is off. Use Variants to preview saved flow variants, compare branches in parallel, or apply a variant to your active project.',
+      },
+      {
+        title: 'Step Filters & Block Grouping',
+        where: 'Flow Chart Toolbar → Start (a) · By Block · Block Steps · Milestones',
+        description:
+          'Show or hide the starting substrate card, filter to bookmarked Milestones, or activate By Block to collapse each process block into its final cross-section titled by block name. Enable Block Steps alongside By Block to list descriptions of every step inside the block card.',
+      },
+      {
+        title: 'Slice vs. Bevel Mode & Risk Warnings',
+        where: 'Flow Chart Toolbar → Slice · Bevel · Warnings',
+        description:
+          'Toggle between standard wafer Slice cross-sections and Wafer Edge & Bevel Simulator results for every card. In Bevel mode, each card displays a NOMINAL, CAUTION, or CRITICAL risk badge with warning count. Turn on Warnings to expand cards with warning titles and full details (nominal cards show a clear status message). When By Block is active, Bevel risk badges and warnings aggregate across all enabled steps inside the block and tag affected steps (e.g., [S2,4]).',
+      },
+      {
+        title: 'Card Click Navigation',
+        where: 'Click Any Step or Block Card',
+        description:
+          'In Slice mode, clicking a card selects that wafer and step in the main cross-section viewport and closes the chart. In Bevel mode, clicking a card jumps straight into the Wafer Edge Simulator at that wafer and step.',
+      },
+      {
+        title: 'Appearance, Z-Scaling & Exports',
+        where: 'Flow Chart Toolbar → Appearance · Z-Scale · Export',
+        description:
+          'Switch between Light Paper (publications/slides) and Dark Cleanroom backgrounds, toggle hatching, outlines, and recipe subtitles, and configure per-substrate Z-Scale (including 1:1 aspect), Shared Y vs. Per-Step Fit, and Piecewise Z-Axis Scaling. Export the finished figure with Copy, SVG, or PNG.',
+      },
+    ],
+    tips: [
+      'Use Light Paper mode with clean hatching or solid fills before exporting SVG or PNG for papers and presentations.',
+      'When inspecting multi-wafer projects, use the target substrate selector next to Z-Scale to tune vertical exaggeration independently for each lane.',
+    ],
+  },
+  {
+    id: 'exports',
+    order: '09',
     label: 'Libraries, SOP & Exports',
     summary:
-      'Customize material optics and etch rates, generate fabrication run sheets and multi-step figures, and export vector/raster graphics or machine-readable recipes.',
+      'Customize material optics and etch rates, generate fabrication run sheets and batch figures, and export vector/raster graphics or machine-readable recipes.',
     entries: [
       {
         title: 'Materials & Etch Rate Libraries',
-        where: 'Top Toolbar → Materials · Etch Rates',
+        where: 'Libraries → Materials Library · Etch Rate Library',
         description:
           'Add custom materials with hatch patterns and colors, and define tool etch chemistries with per-material etch rates to calculate selectivity ratios and process durations automatically.',
       },
       {
+        title: 'Cleanroom Tool Library',
+        where: 'Libraries → Cleanroom Tool Library',
+        description:
+          'Maintain reusable cleanroom equipment definitions and standard recipe baselines that can be linked across fabrication steps and surfaced in your Run Sheet SOP.',
+      },
+      {
         title: 'Run Sheet SOP & CSV Export',
-        where: 'Top Toolbar → Run Sheet SOP · CSV',
+        where: 'Analysis → Run Sheet SOP · File → Export Flow CSV',
         description:
           'Generate printable Standard Operating Procedure run sheets containing tool recipes, temperatures, gases, pressures, and inspection notes, or export structured CSVs for Excel/PLM/MES.',
       },
       {
-        title: 'Process Flow Chart & Batch Step Export',
-        where: 'Top Toolbar → Process Flow Chart · Batch Export',
+        title: 'Batch Step Export (SVG / PNG)',
+        where: 'File → Batch Export (SVG / PNG)',
         description:
-          'Compose multi-step publication flow charts with parallel multi-substrate swimlanes, wafer bonding links, process flow variant comparisons, synced Z scaling (1.0×–5.0× or 1:1 aspect), Shared Y vs. Per-Step Fit, and Piecewise Z-Map, or batch-export every step cross-section as SVG or PNG.',
+          'Export every step cross-section as individual SVG or PNG images for reports, slide decks, and archival documentation.',
       },
       {
         title: 'Save, Save As & Load Process (with Preview)',
-        where: 'Top Toolbar → Load · Save · Save As',
+        where: 'File → Load Process (.json)... · Save · Save As...',
         description:
           'Save your complete process flow directly as a .json file, use Save As to customize filename, destination, or 2D GDS inclusion, and preview any saved .json process before loading it into the workspace.',
       },
@@ -352,6 +441,7 @@ const HELP_TOPICS: HelpTopic[] = [
 
 const SHORTCUTS: { keys: string; action: string }[] = [
   { keys: 'Scroll / Drag', action: 'Zoom & pan cross-section canvas' },
+  { keys: '+ / - / F', action: 'Zoom in, zoom out, or fit wafer to viewport' },
   { keys: 'Ctrl + Drag (Zoom)', action: 'Zoom out with Region Zoom tool' },
   { keys: 'Shift (Measure)', action: 'Lock caliper angle (when Ortho is on)' },
   { keys: '← / →', action: 'Nudge selected 1D mask aperture' },
@@ -448,6 +538,8 @@ export const HelpModal: React.FC<HelpModalProps> = ({
         return <Variable className="w-3.5 h-3.5 shrink-0" />;
       case 'import':
         return <FileInput className="w-3.5 h-3.5 shrink-0" />;
+      case 'flowchart':
+        return <GitBranch className="w-3.5 h-3.5 shrink-0" />;
       case 'exports':
         return <Download className="w-3.5 h-3.5 shrink-0" />;
     }

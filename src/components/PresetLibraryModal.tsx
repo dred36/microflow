@@ -5,7 +5,7 @@
 
 import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { ProcessFlow, ProcessStep, ProcessStepType } from '../types/microfab';
+import { ProcessFlow, ProcessStep, ProcessStepType, SubstrateLayer } from '../types/microfab';
 import {
   PRESET_MODULES,
   MODULE_PRESET_CATEGORY_LABELS,
@@ -16,6 +16,7 @@ import {
 import { PRESET_PROCESS_FLOWS } from '../lib/presets';
 import { BLOCK_PALETTE } from '../lib/blockUtils';
 import { DEFAULT_MATERIALS } from '../lib/materials';
+import { SUBSTRATE_PRESETS } from './SubstrateEditor';
 import { ThicknessUnit, formatThickness } from '../lib/units';
 import {
   X,
@@ -44,7 +45,7 @@ interface PresetLibraryModalProps {
   activeStepIndex: number;
   thicknessUnit?: ThicknessUnit;
   isOpen: boolean;
-  initialTab?: 'modules' | 'flows';
+  initialTab?: 'modules' | 'flows' | 'substrates';
   onClose: () => void;
   onInsertModule: (
     preset: ModulePreset,
@@ -55,6 +56,7 @@ interface PresetLibraryModalProps {
     }
   ) => void;
   onLoadFlowPreset: (preset: ProcessFlow) => void;
+  onApplySubstratePreset?: (layers: SubstrateLayer[]) => void;
 }
 
 const STEP_TYPE_BADGE: Record<
@@ -132,12 +134,16 @@ export const PresetLibraryModal: React.FC<PresetLibraryModalProps> = ({
   onClose,
   onInsertModule,
   onLoadFlowPreset,
+  onApplySubstratePreset,
 }) => {
-  const [libraryTab, setLibraryTab] = useState<'modules' | 'flows'>(initialTab);
+  const [libraryTab, setLibraryTab] = useState<'modules' | 'flows' | 'substrates'>(initialTab);
   const [selectedCategory, setSelectedCategory] = useState<'all' | ModulePresetCategory>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedModuleId, setSelectedModuleId] = useState<string>(PRESET_MODULES[0].id);
   const [selectedFlowId, setSelectedFlowId] = useState<string>(PRESET_PROCESS_FLOWS[0].id);
+  const [selectedSubstrateName, setSelectedSubstrateName] = useState<string>(
+    SUBSTRATE_PRESETS[0].name
+  );
 
   const existingBlocksCount = (flow.blocks || []).length;
 
@@ -167,6 +173,7 @@ export const PresetLibraryModal: React.FC<PresetLibraryModalProps> = ({
     setCustomColor(defaultMod.color);
     setPlacement('end');
     setSelectedFlowId(PRESET_PROCESS_FLOWS[0].id);
+    setSelectedSubstrateName(SUBSTRATE_PRESETS[0].name);
     setSearchQuery('');
     setSelectedCategory('all');
   }, [isOpen, initialTab, existingBlocksCount]);
@@ -180,11 +187,17 @@ export const PresetLibraryModal: React.FC<PresetLibraryModalProps> = ({
     return () => window.removeEventListener('keydown', handleKey);
   }, [isOpen, onClose]);
 
+  const resolveMaterialObj = (matId?: string) => {
+    if (!matId || matId === 'all') return undefined;
+    return (
+      flow.materials.find((m) => m.id === matId) ||
+      DEFAULT_MATERIALS.find((m) => m.id === matId)
+    );
+  };
+
   const resolveMaterialName = (matId?: string): string => {
     if (!matId || matId === 'all') return 'All exposed';
-    const found =
-      flow.materials.find((m) => m.id === matId) ||
-      DEFAULT_MATERIALS.find((m) => m.id === matId);
+    const found = resolveMaterialObj(matId);
     return found?.formula || found?.name || matId;
   };
 
@@ -233,6 +246,31 @@ export const PresetLibraryModal: React.FC<PresetLibraryModalProps> = ({
       );
     });
   }, [searchQuery, flow.materials]);
+
+  const filteredSubstratePresets = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return SUBSTRATE_PRESETS;
+    return SUBSTRATE_PRESETS.filter((sp) => {
+      if (
+        sp.name.toLowerCase().includes(q) ||
+        sp.description.toLowerCase().includes(q)
+      ) {
+        return true;
+      }
+      return sp.layers.some(
+        (l) =>
+          (l.name || '').toLowerCase().includes(q) ||
+          resolveMaterialName(l.materialId).toLowerCase().includes(q)
+      );
+    });
+  }, [searchQuery, flow.materials]);
+
+  const selectedSubstratePreset = useMemo(
+    () =>
+      SUBSTRATE_PRESETS.find((s) => s.name === selectedSubstrateName) ||
+      SUBSTRATE_PRESETS[0],
+    [selectedSubstrateName]
+  );
 
   const handleSelectModule = (mod: ModulePreset) => {
     setSelectedModuleId(mod.id);
@@ -351,7 +389,7 @@ export const PresetLibraryModal: React.FC<PresetLibraryModalProps> = ({
                 Semiconductor Preset Library
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
-                Browse, search, and inspect standard semiconductor unit modules and full reference process flows
+                Browse, search, and inspect standard semiconductor unit modules, starting substrates, and full reference flows
               </p>
             </div>
           </div>
@@ -399,6 +437,27 @@ export const PresetLibraryModal: React.FC<PresetLibraryModalProps> = ({
                   }`}
                 >
                   {filteredFlowPresets.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setLibraryTab('substrates')}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md font-semibold transition-colors ${
+                  libraryTab === 'substrates'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Substrates</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded text-[10px] font-mono tabular-nums ${
+                    libraryTab === 'substrates'
+                      ? 'bg-sky-700/80 text-sky-100'
+                      : 'bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  {filteredSubstratePresets.length}
                 </span>
               </button>
             </div>
@@ -471,9 +530,13 @@ export const PresetLibraryModal: React.FC<PresetLibraryModalProps> = ({
                 }
               )}
             </div>
-          ) : (
+          ) : libraryTab === 'flows' ? (
             <span className="text-[11px] text-slate-400">
               Complete end-to-end wafer fabrication templates
+            </span>
+          ) : (
+            <span className="text-[11px] text-slate-400">
+              Standard starting wafer &amp; multi-layer substrate stacks
             </span>
           )}
         </div>
@@ -718,7 +781,7 @@ export const PresetLibraryModal: React.FC<PresetLibraryModalProps> = ({
               </div>
             </div>
           </>
-        ) : (
+        ) : libraryTab === 'flows' ? (
           <>
             <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
               {/* Left: Full Reference Flows Catalog */}
@@ -886,6 +949,226 @@ export const PresetLibraryModal: React.FC<PresetLibraryModalProps> = ({
                   <span>Load Reference Flow</span>
                   <ArrowUpRight className="w-3.5 h-3.5" />
                 </button>
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+              {/* Left: Substrate Presets Catalog */}
+              <div className="md:w-[42%] border-b md:border-b-0 md:border-r border-slate-800 overflow-y-auto p-3 space-y-1.5 max-h-[34vh] md:max-h-none">
+                {filteredSubstratePresets.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-slate-500">
+                    No substrate presets match &ldquo;{searchQuery}&rdquo;.
+                  </div>
+                ) : (
+                  filteredSubstratePresets.map((sp) => {
+                    const isSelected = sp.name === selectedSubstratePreset.name;
+                    const totalNm = sp.layers.reduce((acc, l) => acc + (l.thickness || 0), 0);
+                    return (
+                      <button
+                        key={sp.name}
+                        type="button"
+                        onClick={() => setSelectedSubstrateName(sp.name)}
+                        className={`w-full text-left p-2.5 rounded-xl border transition-all ${
+                          isSelected
+                            ? 'bg-sky-950/50 border-sky-500/70 ring-1 ring-sky-500/30 shadow-sm'
+                            : 'bg-slate-950/60 border-slate-800/90 hover:border-slate-700 hover:bg-slate-900'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-xs font-semibold text-slate-100 leading-snug">
+                            {sp.name}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] font-mono text-slate-400 shrink-0 tabular-nums">
+                            {sp.layers.length} {sp.layers.length === 1 ? 'layer' : 'layers'}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] text-slate-400 line-clamp-2 leading-snug">
+                          {sp.description}
+                        </p>
+                        <div className="mt-2 flex items-center gap-2">
+                          <div className="flex items-center gap-0.5 h-2 flex-1 rounded overflow-hidden bg-slate-900 border border-slate-800">
+                            {sp.layers.map((l, i) => {
+                              const mat = resolveMaterialObj(l.materialId);
+                              return (
+                                <span
+                                  key={`${sp.name}_sw_${i}`}
+                                  className="h-full"
+                                  style={{
+                                    backgroundColor: mat?.color || '#64748b',
+                                    flexGrow: Math.max(1, Math.log10((l.thickness || 1) + 10)),
+                                  }}
+                                />
+                              );
+                            })}
+                          </div>
+                          <span className="text-[10px] font-mono text-slate-500 shrink-0 tabular-nums">
+                            {formatThickness(totalNm, thicknessUnit)}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Right: Substrate Stack Details & Visual Preview */}
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 bg-slate-950/35">
+                {(() => {
+                  const totalNm = selectedSubstratePreset.layers.reduce(
+                    (acc, l) => acc + (l.thickness || 0),
+                    0
+                  );
+                  const topDownLayers = [...selectedSubstratePreset.layers].reverse();
+                  return (
+                    <>
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <span className="text-[10px] font-mono uppercase tracking-wider text-emerald-400">
+                              Starting Substrate Preset
+                            </span>
+                            <h3 className="text-sm font-bold text-slate-50">
+                              {selectedSubstratePreset.name}
+                            </h3>
+                          </div>
+                          <span className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-800 text-[10px] font-mono text-slate-300 shrink-0">
+                            {selectedSubstratePreset.layers.length}{' '}
+                            {selectedSubstratePreset.layers.length === 1 ? 'layer' : 'layers'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-400 leading-relaxed">
+                          {selectedSubstratePreset.description}
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-[11px]">
+                        <div>
+                          <div className="text-[10px] text-slate-500">Total Stack Thickness</div>
+                          <div className="font-mono font-semibold text-slate-200">
+                            {formatThickness(totalNm, thicknessUnit)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-500">Active Wafer Width</div>
+                          <div className="font-mono font-semibold text-slate-200">
+                            {(flow.substrateWidth / 1000).toFixed(1)} µm slice
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Visual Cross-Section Stack Preview */}
+                      <div className="space-y-1.5">
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                          Cross-Section Stack (Top Surface → Bottom)
+                        </span>
+                        <div className="rounded-xl overflow-hidden border border-slate-800 bg-slate-900/80 p-3 space-y-1">
+                          {topDownLayers.map((layer, revIdx) => {
+                            const mat = resolveMaterialObj(layer.materialId);
+                            const barHeight = Math.max(
+                              16,
+                              Math.min(54, Math.round(Math.sqrt(layer.thickness || 10) * 1.15))
+                            );
+                            const isTop = revIdx === 0;
+                            const isBottom = revIdx === topDownLayers.length - 1;
+                            return (
+                              <div
+                                key={`${selectedSubstratePreset.name}_prev_${revIdx}`}
+                                className="rounded-md px-2.5 flex items-center justify-between gap-2 border border-slate-950/40"
+                                style={{
+                                  height: `${barHeight}px`,
+                                  backgroundColor: mat?.color || '#475569',
+                                }}
+                              >
+                                <span className="text-[11px] font-semibold text-slate-950 bg-white/80 px-1.5 py-0.5 rounded truncate">
+                                  {layer.name}
+                                  {isTop && topDownLayers.length > 1 ? ' (Top)' : ''}
+                                  {isBottom && topDownLayers.length > 1 ? ' (Bottom)' : ''}
+                                </span>
+                                <span className="text-[10px] font-mono font-semibold text-slate-950 bg-white/80 px-1.5 py-0.5 rounded shrink-0 tabular-nums">
+                                  {resolveMaterialName(layer.materialId)} ·{' '}
+                                  {formatThickness(layer.thickness, thicknessUnit)}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Layer List */}
+                      <div className="space-y-1.5">
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                          Included Substrate Layers
+                        </span>
+                        <div className="space-y-1.5">
+                          {topDownLayers.map((layer, idx) => {
+                            const mat = resolveMaterialObj(layer.materialId);
+                            return (
+                              <div
+                                key={`${selectedSubstratePreset.name}_row_${idx}`}
+                                className="flex items-center justify-between gap-2.5 p-2 rounded-lg bg-slate-900/90 border border-slate-800/90"
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <span
+                                    className="w-3.5 h-3.5 rounded-sm border border-slate-700 shrink-0"
+                                    style={{ backgroundColor: mat?.color || '#64748b' }}
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-semibold text-slate-100 truncate">
+                                      {layer.name}
+                                    </div>
+                                    <div className="text-[11px] text-slate-400 truncate">
+                                      {mat?.name || resolveMaterialName(layer.materialId)}
+                                    </div>
+                                  </div>
+                                </div>
+                                <span className="text-[11px] font-mono text-slate-300 shrink-0 tabular-nums">
+                                  {formatThickness(layer.thickness, thicknessUnit)}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            </div>
+
+            {/* Footer for Substrates Tab */}
+            <div className="px-4 py-3 border-t border-slate-800 bg-slate-900 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <span className="text-[11px] text-slate-400">
+                Replaces the starting substrate stack of the active wafer while keeping all process steps.
+              </span>
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium transition-colors"
+                >
+                  Close
+                </button>
+                {onApplySubstratePreset && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const newLayers: SubstrateLayer[] = selectedSubstratePreset.layers.map(
+                        (l, i) => ({
+                          ...l,
+                          id: `sub_layer_${Date.now()}_${i}`,
+                        })
+                      );
+                      onApplySubstratePreset(newLayers);
+                      onClose();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-md transition-colors"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>Apply Substrate Stack</span>
+                  </button>
+                )}
               </div>
             </div>
           </>

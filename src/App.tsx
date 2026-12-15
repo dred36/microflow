@@ -2806,6 +2806,14 @@ export default function App() {
         onClose={() => setShowPresetLibrary(false)}
         onInsertModule={handleInsertPresetModule}
         onLoadFlowPreset={handleSelectPreset}
+        onApplySubstratePreset={(newLayers) => {
+          handleUpdateFlow({
+            ...flow,
+            substrateLayers: newLayers,
+            substrateThickness: newLayers.reduce((acc, l) => acc + (l.thickness || 0), 0),
+            substrateMaterialId: newLayers[0]?.materialId || 'mat_si_sub',
+          });
+        }}
       />
 
       {showMaterials && (
