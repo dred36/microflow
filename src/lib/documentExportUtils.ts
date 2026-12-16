@@ -20,6 +20,11 @@ import {
   slugifyFilename,
 } from './batchExportUtils';
 import { formatThickness, ThicknessUnit } from './units';
+import {
+  CustomZZonesConfig,
+  computePiecewiseZTransform,
+  subdividePolygonAtBreakpoints,
+} from './piecewiseZScale';
 
 export type DocExportFormat = 'pptx' | 'pdf';
 export type DocGraphicMode = 'png' | 'svg';
@@ -51,7 +56,7 @@ export interface DocTemplateConfig {
   showAxes: boolean;
   showLegend: boolean;
   sharedScale: boolean;
-  zScaleMode: 'linear' | 'auto-piecewise';
+  zScaleMode: 'linear' | 'auto-piecewise' | 'custom-piecewise';
   includeCover: boolean;
   includeSubstrate: boolean;
   includeSteps: boolean;
@@ -426,7 +431,8 @@ export function buildDocumentPages(
 function getBatchRenderOptions(
   template: DocTemplateConfig,
   thicknessUnit: ThicknessUnit,
-  forceSolid?: boolean
+  forceSolid?: boolean,
+  customZConfig?: CustomZZonesConfig
 ): BatchExportOptions {
   return {
     format: template.graphicMode === 'png' ? 'png' : 'svg',
@@ -441,6 +447,7 @@ function getBatchRenderOptions(
     showLegend: template.showLegend,
     sharedScale: template.sharedScale,
     zScaleMode: template.zScaleMode,
+    customZConfig,
     thicknessUnit,
   };
 }
@@ -607,7 +614,8 @@ export async function exportDocumentPptx(
   template: DocTemplateConfig,
   thicknessUnit: ThicknessUnit,
   globalBounds?: { minY: number; maxY: number },
-  onProgress?: (p: DocExportProgress) => void
+  onProgress?: (p: DocExportProgress) => void,
+  customZConfig?: CustomZZonesConfig
 ): Promise<string> {
   const { default: PptxGenJS } = await import('pptxgenjs');
   const pptx = new PptxGenJS();
@@ -626,7 +634,12 @@ export async function exportDocumentPptx(
   const textMuted = isDark ? '94A3B8' : '475569';
   const accentHex = template.accentColor.replace('#', '').toUpperCase();
 
-  const batchOpts = getBatchRenderOptions(template, thicknessUnit, template.graphicMode === 'svg');
+  const batchOpts = getBatchRenderOptions(
+    template,
+    thicknessUnit,
+    template.graphicMode === 'svg',
+    customZConfig
+  );
   const totalPages = pages.length;
 
   const headerLogo = template.logoDataUrl
@@ -1032,7 +1045,8 @@ export async function exportDocumentPdf(
   template: DocTemplateConfig,
   thicknessUnit: ThicknessUnit,
   globalBounds?: { minY: number; maxY: number },
-  onProgress?: (p: DocExportProgress) => void
+  onProgress?: (p: DocExportProgress) => void,
+  customZConfig?: CustomZZonesConfig
 ): Promise<string> {
   const { jsPDF } = await import('jspdf');
   const dims = getPageDimensionsInches(template.pageSize);
@@ -1051,7 +1065,12 @@ export async function exportDocumentPdf(
   const mutedRgb = hexToRgb(isDark ? '#94a3b8' : '#475569');
   const accentRgb = hexToRgb(template.accentColor);
 
-  const batchOpts = getBatchRenderOptions(template, thicknessUnit, template.graphicMode === 'svg');
+  const batchOpts = getBatchRenderOptions(
+    template,
+    thicknessUnit,
+    template.graphicMode === 'svg',
+    customZConfig
+  );
   const totalPages = pages.length;
 
   const headerLogo = template.logoDataUrl
@@ -1102,11 +1121,35 @@ export async function exportDocumentPdf(
     const yHi = maxY + padY;
     const totalY = yHi - yLo;
 
+    const zTransform = computePiecewiseZTransform({
+      mode:
+        template.zScaleMode === 'auto-piecewise'
+          ? 'auto'
+          : template.zScaleMode === 'custom-piecewise'
+          ? 'custom'
+          : 'linear',
+      polygons: item.polygons,
+      rawMinY: minY,
+      rawMaxY: maxY,
+      waferWidth: waferW,
+      autoCompression: 0.72,
+      customConfig: customZConfig,
+    });
+    const vectorPolys = zTransform.isActive
+      ? item.polygons.map((poly) => ({
+          ...poly,
+          points: subdividePolygonAtBreakpoints(poly.points, zTransform.breakpoints),
+        }))
+      : item.polygons;
+
     const toPdfX = (wx: number) => plotX + (wx / waferW) * plotW;
-    const toPdfY = (wy: number) => plotY + plotH - ((wy - yLo) / totalY) * plotH;
+    const toPdfY = (wy: number) => {
+      const visY = zTransform.isActive ? zTransform.mapY(wy) : wy;
+      return plotY + plotH - ((visY - yLo) / totalY) * plotH;
+    };
 
     // Draw polygons as true PDF vector paths (solid fills, crisp outlines)
-    for (const poly of item.polygons) {
+    for (const poly of vectorPolys) {
       if (!poly.points || poly.points.length < 3) continue;
       const mat = getMaterialById(flow.materials, poly.materialId);
       const fillRgb = hexToRgb(mat?.color || '#64748b');

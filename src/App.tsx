@@ -3194,6 +3194,7 @@ export default function App() {
           projectContext={projectContext}
           thicknessUnit={thicknessUnit}
           specifications={project.specifications ?? flow.specifications}
+          customZConfig={piecewiseCustomConfig}
           onClose={() => setShowDocExport(false)}
         />
       )}

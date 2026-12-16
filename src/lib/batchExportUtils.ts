@@ -18,6 +18,7 @@ import { simulateCrossSection, buildRenderPolygons } from './simulationEngine';
 import { resolveFlowParameters } from './variableUtils';
 import { formatThickness, ThicknessUnit } from './units';
 import {
+  CustomZZonesConfig,
   computePiecewiseZTransform,
   formatLocalGain,
   subdividePolygonAtBreakpoints,
@@ -38,7 +39,8 @@ export interface BatchExportOptions {
   showAxes: boolean;
   showLegend: boolean;
   sharedScale: boolean;
-  zScaleMode: 'linear' | 'auto-piecewise';
+  zScaleMode: 'linear' | 'auto-piecewise' | 'custom-piecewise';
+  customZConfig?: CustomZZonesConfig;
   thicknessUnit: ThicknessUnit;
 }
 
@@ -358,12 +360,18 @@ export function renderBatchStepSvg(
 
   // Optional piecewise Z transform per step
   const zTransform = computePiecewiseZTransform({
-    mode: options.zScaleMode === 'auto-piecewise' ? 'auto' : 'linear',
+    mode:
+      options.zScaleMode === 'auto-piecewise'
+        ? 'auto'
+        : options.zScaleMode === 'custom-piecewise'
+        ? 'custom'
+        : 'linear',
     polygons: item.polygons,
     rawMinY,
     rawMaxY,
     waferWidth,
     autoCompression: 0.72,
+    customConfig: options.customZConfig,
   });
 
   const renderPolys = zTransform.isActive

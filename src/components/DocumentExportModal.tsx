@@ -32,6 +32,7 @@ import {
   SimulationProjectContext,
 } from '../types/microfab';
 import { ThicknessUnit } from '../lib/units';
+import { CustomZZonesConfig } from '../lib/piecewiseZScale';
 import { renderBatchStepSvg } from '../lib/batchExportUtils';
 import {
   BUILTIN_DOC_TEMPLATES,
@@ -59,6 +60,7 @@ interface DocumentExportModalProps {
   thicknessUnit: ThicknessUnit;
   projectContext?: SimulationProjectContext;
   specifications?: ProcessSpecification[];
+  customZConfig?: CustomZZonesConfig;
   onClose: () => void;
 }
 
@@ -78,6 +80,7 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
   thicknessUnit,
   projectContext,
   specifications,
+  customZConfig,
   onClose,
 }) => {
   const [savedTemplates, setSavedTemplates] = useState<DocTemplateConfig[]>(() => loadSavedDocTemplates());
@@ -449,9 +452,10 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
       showLegend: template.showLegend,
       sharedScale: template.sharedScale,
       zScaleMode: template.zScaleMode,
+      customZConfig,
       thicknessUnit,
     }),
-    [template, thicknessUnit]
+    [template, thicknessUnit, customZConfig]
   );
 
   const handleExport = async () => {
@@ -472,7 +476,8 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
               template,
               thicknessUnit,
               docData.globalBounds,
-              setProgress
+              setProgress,
+              customZConfig
             )
           : await exportDocumentPdf(
               flow,
@@ -480,7 +485,8 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
               template,
               thicknessUnit,
               docData.globalBounds,
-              setProgress
+              setProgress,
+              customZConfig
             );
       setSuccessMsg(`Downloaded ${filename}`);
     } catch (err) {
@@ -947,23 +953,50 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                 <label className="flex items-center gap-1.5 cursor-pointer text-slate-300">
                   <input
                     type="checkbox"
-                    checked={template.zScaleMode === 'auto-piecewise'}
-                    onChange={(e) =>
-                      updateTemplate('zScaleMode', e.target.checked ? 'auto-piecewise' : 'linear')
-                    }
-                    className="accent-sky-500"
-                  />
-                  Auto Piecewise Z
-                </label>
-                <label className="flex items-center gap-1.5 cursor-pointer text-slate-300">
-                  <input
-                    type="checkbox"
                     checked={template.bookmarkedOnly}
                     onChange={(e) => updateTemplate('bookmarkedOnly', e.target.checked)}
                     className="accent-sky-500"
                   />
                   Bookmarked Only
                 </label>
+              </div>
+
+              <div className="pt-1.5 space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] text-slate-400">Z-Axis Scaling</span>
+                  {template.zScaleMode === 'custom-piecewise' && customZConfig && (
+                    <span className="text-[10px] text-sky-400 font-mono">
+                      From viewport ({customZConfig.zoneGains.length}z)
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { id: 'linear', label: 'Linear' },
+                      { id: 'auto-piecewise', label: 'Auto' },
+                      { id: 'custom-piecewise', label: 'Custom' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => updateTemplate('zScaleMode', opt.id)}
+                      className={`px-2 py-1 rounded border text-[11px] font-medium transition-colors ${
+                        template.zScaleMode === opt.id
+                          ? 'bg-sky-600/25 border-sky-500 text-sky-200'
+                          : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
+                      }`}
+                      title={
+                        opt.id === 'custom-piecewise'
+                          ? 'Use the custom piecewise Z-axis zones configured in the cross-section viewport'
+                          : undefined
+                      }
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </section>
 
