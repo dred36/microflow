@@ -62,6 +62,7 @@ interface HeaderProps {
   onOpenRunSheet: () => void;
   onOpenMultiStepView: () => void;
   onOpenBatchExport?: () => void;
+  onOpenDocExport?: () => void;
   onOpenAbout: () => void;
   onOpenHelp?: () => void;
   onSaveProcess: () => void;
@@ -106,6 +107,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenRunSheet,
   onOpenMultiStepView,
   onOpenBatchExport,
+  onOpenDocExport,
   onOpenAbout,
   onOpenHelp,
   onSaveProcess,
@@ -315,7 +317,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <span>Save As...</span>
               </button>
 
-              {(onExportCsv || onOpenBatchExport) && (
+              {(onExportCsv || onOpenBatchExport || onOpenDocExport) && (
                 <div className="my-1 border-t border-slate-800" />
               )}
               {onExportCsv && (
@@ -336,6 +338,16 @@ export const Header: React.FC<HeaderProps> = ({
                 >
                   <Files className="w-3.5 h-3.5 text-sky-400" />
                   <span>Batch Export (SVG / PNG)</span>
+                </button>
+              )}
+              {onOpenDocExport && (
+                <button
+                  type="button"
+                  onClick={() => runMenuAction(onOpenDocExport)}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-slate-200 hover:bg-slate-800"
+                >
+                  <FileText className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Export Report (PPTX / PDF)...</span>
                 </button>
               )}
             </div>
@@ -760,6 +772,16 @@ export const Header: React.FC<HeaderProps> = ({
                 >
                   <Files className="w-4 h-4 text-sky-400" />
                   <span>Batch Export (SVG / PNG)</span>
+                </button>
+              )}
+              {onOpenDocExport && (
+                <button
+                  type="button"
+                  onClick={() => runMenuAction(onOpenDocExport)}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-left text-amber-300 hover:bg-slate-800"
+                >
+                  <FileText className="w-4 h-4 text-amber-400" />
+                  <span>Export Report (PPTX / PDF)...</span>
                 </button>
               )}
 

@@ -458,6 +458,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
     paddingMode: 'empty' | 'extend-edges';
   } | null>(null);
   const [openStreetBindId, setOpenStreetBindId] = useState<string | null>(null);
+  const [openGeoBindKey, setOpenGeoBindKey] = useState<string | null>(null);
   const [editingVariantId, setEditingVariantId] = useState<string | null>(null);
   const [editingVariantName, setEditingVariantName] = useState<string>('');
 
@@ -732,6 +733,42 @@ export const StepEditor: React.FC<StepEditorProps> = ({
     handleUpdate({
       paramBindings: Object.keys(next).length > 0 ? next : undefined,
     });
+  };
+
+  const renderStepGeoBind = (
+    key: string,
+    currentValue: number,
+    unit: VariableUnit,
+    suggestedVarName: string,
+    targetLabel: string
+  ) => {
+    const expr = step.paramBindings?.[key];
+    const isOpen = openGeoBindKey === key;
+    return {
+      badge: (
+        <ParamBindingBadge
+          expression={expr}
+          isOpen={isOpen}
+          onToggle={() => setOpenGeoBindKey(isOpen ? null : key)}
+          compact
+        />
+      ),
+      panel: isOpen ? (
+        <ParamBindingPanel
+          expression={expr}
+          variables={variables}
+          waferWidth={waferWidth}
+          currentValue={currentValue}
+          unit={unit}
+          suggestedVarName={suggestedVarName}
+          targetLabel={targetLabel}
+          onChangeExpression={(nextExpr) => setStepParamBinding(key, nextExpr)}
+          onCreateVariable={onCreateVariable}
+          onOpenVariablesModal={onOpenVariablesModal}
+          onClose={() => setOpenGeoBindKey(null)}
+        />
+      ) : null,
+    };
   };
 
   const allTools = useMemo(() => getCleanroomTools(toolsProp), [toolsProp]);
@@ -2310,34 +2347,48 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                       </div>
                     </label>
 
-                    {step.deposition?.edgeShadowShieldEnabled && (
-                      <div className="space-y-1 pl-1">
-                        <div className="flex justify-between text-[10.5px] text-slate-400 mb-0.5">
-                          <span>Shadow Exclusion Width</span>
-                          <span className="font-mono text-violet-300 tabular-nums">
-                            {(step.deposition?.edgeShadowShieldMm ?? 2.0).toFixed(2)} mm
-                          </span>
+                    {step.deposition?.edgeShadowShieldEnabled && (() => {
+                      const shieldVal = step.deposition?.edgeShadowShieldMm ?? 2.0;
+                      const bind = renderStepGeoBind(
+                        'deposition.edgeShadowShieldMm',
+                        shieldVal,
+                        'none',
+                        'shadow_shield_mm',
+                        `${step.title} · Shadow Exclusion (mm)`
+                      );
+                      return (
+                        <div className="space-y-1 pl-1">
+                          <div className="flex items-center justify-between gap-1 text-[10.5px] text-slate-400 mb-0.5">
+                            <span>Shadow Exclusion Width</span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <span className="font-mono text-violet-300 tabular-nums">
+                                {shieldVal.toFixed(2)} mm
+                              </span>
+                              {bind.badge}
+                            </div>
+                          </div>
+                          <input
+                            type="range"
+                            min="0.5"
+                            max="5.0"
+                            step="0.1"
+                            value={shieldVal}
+                            onChange={(e) =>
+                              handleContinuousUpdate({
+                                deposition: {
+                                  ...step.deposition!,
+                                  edgeShadowShieldMm: parseFloat(e.target.value),
+                                },
+                              })
+                            }
+                            onPointerUp={flushContinuousUpdate}
+                            onBlur={flushContinuousUpdate}
+                            className="w-full accent-violet-500"
+                          />
+                          {bind.panel}
                         </div>
-                        <input
-                          type="range"
-                          min="0.5"
-                          max="5.0"
-                          step="0.1"
-                          value={step.deposition?.edgeShadowShieldMm ?? 2.0}
-                          onChange={(e) =>
-                            handleContinuousUpdate({
-                              deposition: {
-                                ...step.deposition!,
-                                edgeShadowShieldMm: parseFloat(e.target.value),
-                              },
-                            })
-                          }
-                          onPointerUp={flushContinuousUpdate}
-                          onBlur={flushContinuousUpdate}
-                          className="w-full accent-violet-500"
-                        />
-                      </div>
-                    )}
+                      );
+                    })()}
 
                     {onOpenEdgeSimulator && (
                       <button
@@ -3239,36 +3290,50 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                     </label>
                   </div>
 
-                  {step.lithography?.ebrEnabled && (
-                    <div className="space-y-1.5 pl-1">
-                      <div>
-                        <div className="flex justify-between text-[10.5px] text-slate-400 mb-0.5">
-                          <span>EBR Cut Width (from wafer edge)</span>
-                          <span className="font-mono text-cyan-300 tabular-nums">
-                            {(step.lithography?.ebrWidthMm ?? 2.0).toFixed(2)} mm
-                          </span>
+                  {step.lithography?.ebrEnabled && (() => {
+                    const ebrVal = step.lithography?.ebrWidthMm ?? 2.0;
+                    const bind = renderStepGeoBind(
+                      'lithography.ebrWidthMm',
+                      ebrVal,
+                      'none',
+                      'ebr_width_mm',
+                      `${step.title} · EBR Width (mm)`
+                    );
+                    return (
+                      <div className="space-y-1.5 pl-1">
+                        <div>
+                          <div className="flex items-center justify-between gap-1 text-[10.5px] text-slate-400 mb-0.5">
+                            <span>EBR Cut Width (from wafer edge)</span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <span className="font-mono text-cyan-300 tabular-nums">
+                                {ebrVal.toFixed(2)} mm
+                              </span>
+                              {bind.badge}
+                            </div>
+                          </div>
+                          <input
+                            type="range"
+                            min="0.5"
+                            max="5.0"
+                            step="0.1"
+                            value={ebrVal}
+                            onChange={(e) =>
+                              handleContinuousUpdate({
+                                lithography: {
+                                  ...step.lithography!,
+                                  ebrWidthMm: parseFloat(e.target.value),
+                                },
+                              })
+                            }
+                            onPointerUp={flushContinuousUpdate}
+                            onBlur={flushContinuousUpdate}
+                            className="w-full accent-cyan-500"
+                          />
+                          {bind.panel}
                         </div>
-                        <input
-                          type="range"
-                          min="0.5"
-                          max="5.0"
-                          step="0.1"
-                          value={step.lithography?.ebrWidthMm ?? 2.0}
-                          onChange={(e) =>
-                            handleContinuousUpdate({
-                              lithography: {
-                                ...step.lithography!,
-                                ebrWidthMm: parseFloat(e.target.value),
-                              },
-                            })
-                          }
-                          onPointerUp={flushContinuousUpdate}
-                          onBlur={flushContinuousUpdate}
-                          className="w-full accent-cyan-500"
-                        />
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   <label className="flex items-center gap-1.5 cursor-pointer text-[10px] text-slate-300 pl-0.5">
                     <input
@@ -4048,79 +4113,105 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                       </div>
                     </label>
 
-                    {step.etch?.scallopEffect && (
-                      <div className="space-y-1.5 pl-1">
-                        <div>
-                          <div className="flex justify-between text-[10.5px] text-slate-400 mb-0.5">
-                            <span>Scallop Depth</span>
-                            <span className="font-mono text-amber-400 tabular-nums">
-                              {formatThickness(step.etch?.scallopDepth ?? 45, thicknessUnit)}
-                            </span>
-                          </div>
-                          <input
-                            type="range"
-                            min="10"
-                            max="250"
-                            step="5"
-                            value={step.etch?.scallopDepth ?? 45}
-                            onChange={(e) =>
-                              handleContinuousUpdate({
-                                etch: {
-                                  ...step.etch!,
-                                  scallopDepth: parseInt(e.target.value, 10),
-                                },
-                              })
-                            }
-                            onPointerUp={flushContinuousUpdate}
-                            onBlur={flushContinuousUpdate}
-                            className="w-full accent-amber-500"
-                          />
-                        </div>
-
-                        <div>
-                          <div className="flex justify-between text-[10.5px] text-slate-400 mb-0.5">
-                            <span>Scallop Pitch</span>
-                            {(() => {
-                              const effCycleDepth =
-                                linkedRecipe && rateMode === 'time-rate' && refRate > 0
-                                  ? Math.round((refRate * etchTimeSec) / 60)
-                                  : step.etch?.depth ?? step.thickness ?? 300;
-                              const pitchNm = Math.max(20, step.etch?.scallopPitch ?? 200);
-                              return (
+                    {step.etch?.scallopEffect && (() => {
+                      const sdVal = step.etch?.scallopDepth ?? 45;
+                      const spVal = step.etch?.scallopPitch ?? 200;
+                      const sdBind = renderStepGeoBind(
+                        'etch.scallopDepth',
+                        sdVal,
+                        'nm',
+                        'scallop_depth',
+                        `${step.title} · Scallop Depth`
+                      );
+                      const spBind = renderStepGeoBind(
+                        'etch.scallopPitch',
+                        spVal,
+                        'nm',
+                        'scallop_pitch',
+                        `${step.title} · Scallop Pitch`
+                      );
+                      return (
+                        <div className="space-y-1.5 pl-1">
+                          <div>
+                            <div className="flex items-center justify-between gap-1 text-[10.5px] text-slate-400 mb-0.5">
+                              <span>Scallop Depth</span>
+                              <div className="flex items-center gap-1 shrink-0">
                                 <span className="font-mono text-amber-400 tabular-nums">
-                                  {formatThickness(step.etch?.scallopPitch ?? 200, thicknessUnit)} (~
-                                  {Math.max(1, Math.round(effCycleDepth / pitchNm))}{' '}
-                                  cyc)
+                                  {formatThickness(sdVal, thicknessUnit)}
                                 </span>
-                              );
-                            })()}
+                                {sdBind.badge}
+                              </div>
+                            </div>
+                            <input
+                              type="range"
+                              min="10"
+                              max="250"
+                              step="5"
+                              value={sdVal}
+                              onChange={(e) =>
+                                handleContinuousUpdate({
+                                  etch: {
+                                    ...step.etch!,
+                                    scallopDepth: parseInt(e.target.value, 10),
+                                  },
+                                })
+                              }
+                              onPointerUp={flushContinuousUpdate}
+                              onBlur={flushContinuousUpdate}
+                              className="w-full accent-amber-500"
+                            />
+                            {sdBind.panel}
                           </div>
-                          <input
-                            type="range"
-                            min="60"
-                            max="600"
-                            step="10"
-                            value={step.etch?.scallopPitch ?? 200}
-                            onChange={(e) =>
-                              handleContinuousUpdate({
-                                etch: {
-                                  ...step.etch!,
-                                  scallopPitch: parseInt(e.target.value, 10),
-                                },
-                              })
-                            }
-                            onPointerUp={flushContinuousUpdate}
-                            onBlur={flushContinuousUpdate}
-                            className="w-full accent-amber-500"
-                          />
+
+                          <div>
+                            <div className="flex items-center justify-between gap-1 text-[10.5px] text-slate-400 mb-0.5">
+                              <span>Scallop Pitch</span>
+                              {(() => {
+                                const effCycleDepth =
+                                  linkedRecipe && rateMode === 'time-rate' && refRate > 0
+                                    ? Math.round((refRate * etchTimeSec) / 60)
+                                    : step.etch?.depth ?? step.thickness ?? 300;
+                                const pitchNm = Math.max(20, spVal);
+                                return (
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <span className="font-mono text-amber-400 tabular-nums">
+                                      {formatThickness(spVal, thicknessUnit)} (~
+                                      {Math.max(1, Math.round(effCycleDepth / pitchNm))}{' '}
+                                      cyc)
+                                    </span>
+                                    {spBind.badge}
+                                  </div>
+                                );
+                              })()}
+                            </div>
+                            <input
+                              type="range"
+                              min="60"
+                              max="600"
+                              step="10"
+                              value={spVal}
+                              onChange={(e) =>
+                                handleContinuousUpdate({
+                                  etch: {
+                                    ...step.etch!,
+                                    scallopPitch: parseInt(e.target.value, 10),
+                                  },
+                                })
+                              }
+                              onPointerUp={flushContinuousUpdate}
+                              onBlur={flushContinuousUpdate}
+                              className="w-full accent-amber-500"
+                            />
+                            {spBind.panel}
+                          </div>
+                          {step.etch?.ardeEnabled && (
+                            <p className="text-[9.5px] text-slate-400 leading-tight">
+                              Knudsen ARDE transport preserves total cycle count across narrow &amp; wide trenches while compressing local pitch.
+                            </p>
+                          )}
                         </div>
-                        {step.etch?.ardeEnabled && (
-                          <p className="text-[9.5px] text-slate-400 leading-tight">
-                            Knudsen ARDE transport preserves total cycle count across narrow &amp; wide trenches while compressing local pitch.
-                          </p>
-                        )}
-                      </div>
-                    )}
+                      );
+                    })()}
 
                     {/* Silicon Oxide Interface Side Notching (Footing) for Bosch DRIE */}
                     <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
@@ -4157,14 +4248,31 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         );
                         const notchW = step.etch?.oxideNotchWidth ?? 150;
                         const notchH = step.etch?.oxideNotchHeight ?? 150;
+                        const nwBind = renderStepGeoBind(
+                          'etch.oxideNotchWidth',
+                          notchW,
+                          'nm',
+                          'oxide_notch_w',
+                          `${step.title} · Notch Width`
+                        );
+                        const nhBind = renderStepGeoBind(
+                          'etch.oxideNotchHeight',
+                          notchH,
+                          'nm',
+                          'oxide_notch_h',
+                          `${step.title} · Notch Height`
+                        );
                         return (
                           <div className="space-y-1.5 pl-1">
                             <div>
-                              <div className="flex justify-between text-[10.5px] text-slate-400 mb-0.5">
+                              <div className="flex items-center justify-between gap-1 text-[10.5px] text-slate-400 mb-0.5">
                                 <span>Notch Width (Lateral)</span>
-                                <span className="font-mono text-amber-400 tabular-nums">
-                                  {formatThickness(notchW, thicknessUnit)}
-                                </span>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <span className="font-mono text-amber-400 tabular-nums">
+                                    {formatThickness(notchW, thicknessUnit)}
+                                  </span>
+                                  {nwBind.badge}
+                                </div>
                               </div>
                               <input
                                 type="range"
@@ -4184,14 +4292,18 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                 onBlur={flushContinuousUpdate}
                                 className="w-full accent-amber-500"
                               />
+                              {nwBind.panel}
                             </div>
 
                             <div>
-                              <div className="flex justify-between text-[10.5px] text-slate-400 mb-0.5">
+                              <div className="flex items-center justify-between gap-1 text-[10.5px] text-slate-400 mb-0.5">
                                 <span>Notch Height (Vertical)</span>
-                                <span className="font-mono text-amber-400 tabular-nums">
-                                  {formatThickness(notchH, thicknessUnit)}
-                                </span>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <span className="font-mono text-amber-400 tabular-nums">
+                                    {formatThickness(notchH, thicknessUnit)}
+                                  </span>
+                                  {nhBind.badge}
+                                </div>
                               </div>
                               <input
                                 type="range"
@@ -4211,6 +4323,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                 onBlur={flushContinuousUpdate}
                                 className="w-full accent-amber-500"
                               />
+                              {nhBind.panel}
                             </div>
 
                             <p className="text-[9.5px] text-slate-400 leading-tight">
@@ -4440,32 +4553,48 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                             </select>
                           </div>
 
-                          <div>
-                            <div className="flex justify-between text-[10.5px] text-slate-400 mb-0.5">
-                              <span>Shield Exclusion Width</span>
-                              <span className="font-mono text-amber-400 tabular-nums">
-                                {(step.etch?.edgeRingExclusionMm ?? 2.0).toFixed(2)} mm
-                              </span>
-                            </div>
-                            <input
-                              type="range"
-                              min="0.5"
-                              max="5.0"
-                              step="0.1"
-                              value={step.etch?.edgeRingExclusionMm ?? 2.0}
-                              onChange={(e) =>
-                                handleContinuousUpdate({
-                                  etch: {
-                                    ...step.etch!,
-                                    edgeRingExclusionMm: parseFloat(e.target.value),
-                                  },
-                                })
-                              }
-                              onPointerUp={flushContinuousUpdate}
-                              onBlur={flushContinuousUpdate}
-                              className="w-full accent-amber-500"
-                            />
-                          </div>
+                          {(() => {
+                            const erVal = step.etch?.edgeRingExclusionMm ?? 2.0;
+                            const erBind = renderStepGeoBind(
+                              'etch.edgeRingExclusionMm',
+                              erVal,
+                              'none',
+                              'edge_ring_mm',
+                              `${step.title} · Edge Ring Exclusion (mm)`
+                            );
+                            return (
+                              <div>
+                                <div className="flex items-center justify-between gap-1 text-[10.5px] text-slate-400 mb-0.5">
+                                  <span>Shield Exclusion Width</span>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <span className="font-mono text-amber-400 tabular-nums">
+                                      {erVal.toFixed(2)} mm
+                                    </span>
+                                    {erBind.badge}
+                                  </div>
+                                </div>
+                                <input
+                                  type="range"
+                                  min="0.5"
+                                  max="5.0"
+                                  step="0.1"
+                                  value={erVal}
+                                  onChange={(e) =>
+                                    handleContinuousUpdate({
+                                      etch: {
+                                        ...step.etch!,
+                                        edgeRingExclusionMm: parseFloat(e.target.value),
+                                      },
+                                    })
+                                  }
+                                  onPointerUp={flushContinuousUpdate}
+                                  onBlur={flushContinuousUpdate}
+                                  className="w-full accent-amber-500"
+                                />
+                                {erBind.panel}
+                              </div>
+                            );
+                          })()}
                         </div>
                       )}
                     </>
@@ -4824,60 +4953,130 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                         </div>
                                       </div>
 
-                                      {hasZBand && (
-                                        <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-800/70">
-                                          <div>
-                                            <label className="block text-[9px] text-cyan-300/90 mb-0.5">
-                                              Z Min (µm)
-                                            </label>
-                                            <RegionUmInput
-                                              valueNm={zLo!}
-                                              minNm={zBoundFloor}
-                                              maxNm={zHi! - 10}
-                                              decimals={3}
-                                              ariaLabel={`Region ${rIdx + 1} Z Min in micrometers`}
-                                              onCommitNm={(valNm) => {
-                                                const nextYMin = Math.max(
-                                                  zBoundFloor,
-                                                  Math.min(zHi! - 10, valNm)
-                                                );
-                                                updateStripPatch({
-                                                  releaseRegions: regions.map((r) =>
-                                                    r.id === reg.id
-                                                      ? { ...r, yMin: nextYMin, yMax: zHi }
-                                                      : r
-                                                  ),
-                                                });
-                                              }}
-                                            />
+                                      {hasZBand && (() => {
+                                        const yMinKey = `release_${reg.id}_yMin`;
+                                        const yMaxKey = `release_${reg.id}_yMax`;
+                                        const yMinExpr = reg.paramBindings?.yMin;
+                                        const yMaxExpr = reg.paramBindings?.yMax;
+                                        const yMinOpen = openGeoBindKey === yMinKey;
+                                        const yMaxOpen = openGeoBindKey === yMaxKey;
+                                        const setRegBinding = (field: 'yMin' | 'yMax', nextExpr: string | undefined) => {
+                                          updateStripPatch({
+                                            releaseRegions: regions.map((r) => {
+                                              if (r.id !== reg.id) return r;
+                                              const nextB = { ...(r.paramBindings || {}) };
+                                              if (nextExpr && nextExpr.trim()) nextB[field] = nextExpr.trim();
+                                              else delete nextB[field];
+                                              return {
+                                                ...r,
+                                                paramBindings: Object.keys(nextB).length > 0 ? nextB : undefined,
+                                              };
+                                            }),
+                                          });
+                                        };
+                                        return (
+                                          <div className="space-y-1.5 pt-1 border-t border-slate-800/70">
+                                            <div className="grid grid-cols-2 gap-1.5">
+                                              <div>
+                                                <div className="flex items-center justify-between mb-0.5">
+                                                  <label className="text-[9px] text-cyan-300/90">
+                                                    Z Min (µm)
+                                                  </label>
+                                                  <ParamBindingBadge
+                                                    expression={yMinExpr}
+                                                    isOpen={yMinOpen}
+                                                    onToggle={() => setOpenGeoBindKey(yMinOpen ? null : yMinKey)}
+                                                    compact
+                                                  />
+                                                </div>
+                                                <RegionUmInput
+                                                  valueNm={zLo!}
+                                                  minNm={zBoundFloor}
+                                                  maxNm={zHi! - 10}
+                                                  decimals={3}
+                                                  ariaLabel={`Region ${rIdx + 1} Z Min in micrometers`}
+                                                  onCommitNm={(valNm) => {
+                                                    const nextYMin = Math.max(
+                                                      zBoundFloor,
+                                                      Math.min(zHi! - 10, valNm)
+                                                    );
+                                                    updateStripPatch({
+                                                      releaseRegions: regions.map((r) =>
+                                                        r.id === reg.id
+                                                          ? { ...r, yMin: nextYMin, yMax: zHi }
+                                                          : r
+                                                      ),
+                                                    });
+                                                  }}
+                                                />
+                                              </div>
+                                              <div>
+                                                <div className="flex items-center justify-between mb-0.5">
+                                                  <label className="text-[9px] text-cyan-300/90">
+                                                    Z Max (µm)
+                                                  </label>
+                                                  <ParamBindingBadge
+                                                    expression={yMaxExpr}
+                                                    isOpen={yMaxOpen}
+                                                    onToggle={() => setOpenGeoBindKey(yMaxOpen ? null : yMaxKey)}
+                                                    compact
+                                                  />
+                                                </div>
+                                                <RegionUmInput
+                                                  valueNm={zHi!}
+                                                  minNm={zLo! + 10}
+                                                  maxNm={zBoundCeil}
+                                                  decimals={3}
+                                                  ariaLabel={`Region ${rIdx + 1} Z Max in micrometers`}
+                                                  onCommitNm={(valNm) => {
+                                                    const nextYMax = Math.min(
+                                                      zBoundCeil,
+                                                      Math.max(zLo! + 10, valNm)
+                                                    );
+                                                    updateStripPatch({
+                                                      releaseRegions: regions.map((r) =>
+                                                        r.id === reg.id
+                                                          ? { ...r, yMin: zLo, yMax: nextYMax }
+                                                          : r
+                                                      ),
+                                                    });
+                                                  }}
+                                                />
+                                              </div>
+                                            </div>
+                                            {yMinOpen && (
+                                              <ParamBindingPanel
+                                                expression={yMinExpr}
+                                                variables={variables}
+                                                waferWidth={waferWidth}
+                                                currentValue={zLo!}
+                                                unit="um"
+                                                suggestedVarName={`rel_zmin_${rIdx + 1}`}
+                                                targetLabel={`Region #${rIdx + 1} Z Min`}
+                                                onChangeExpression={(expr) => setRegBinding('yMin', expr)}
+                                                onCreateVariable={onCreateVariable}
+                                                onOpenVariablesModal={onOpenVariablesModal}
+                                                onClose={() => setOpenGeoBindKey(null)}
+                                              />
+                                            )}
+                                            {yMaxOpen && (
+                                              <ParamBindingPanel
+                                                expression={yMaxExpr}
+                                                variables={variables}
+                                                waferWidth={waferWidth}
+                                                currentValue={zHi!}
+                                                unit="um"
+                                                suggestedVarName={`rel_zmax_${rIdx + 1}`}
+                                                targetLabel={`Region #${rIdx + 1} Z Max`}
+                                                onChangeExpression={(expr) => setRegBinding('yMax', expr)}
+                                                onCreateVariable={onCreateVariable}
+                                                onOpenVariablesModal={onOpenVariablesModal}
+                                                onClose={() => setOpenGeoBindKey(null)}
+                                              />
+                                            )}
                                           </div>
-                                          <div>
-                                            <label className="block text-[9px] text-cyan-300/90 mb-0.5">
-                                              Z Max (µm)
-                                            </label>
-                                            <RegionUmInput
-                                              valueNm={zHi!}
-                                              minNm={zLo! + 10}
-                                              maxNm={zBoundCeil}
-                                              decimals={3}
-                                              ariaLabel={`Region ${rIdx + 1} Z Max in micrometers`}
-                                              onCommitNm={(valNm) => {
-                                                const nextYMax = Math.min(
-                                                  zBoundCeil,
-                                                  Math.max(zLo! + 10, valNm)
-                                                );
-                                                updateStripPatch({
-                                                  releaseRegions: regions.map((r) =>
-                                                    r.id === reg.id
-                                                      ? { ...r, yMin: zLo, yMax: nextYMax }
-                                                      : r
-                                                  ),
-                                                });
-                                              }}
-                                            />
-                                          </div>
-                                        </div>
-                                      )}
+                                        );
+                                      })()}
                                     </div>
                                   );
                                 })}
@@ -7042,31 +7241,58 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                   </div>
 
                   {/* Radial Trim Width */}
-                  <div className="space-y-0.5">
-                    <div className="flex items-center justify-between text-[10px]">
-                      <span className="text-slate-400">Radial Trim Width</span>
-                      <span className="font-mono text-lime-300 tabular-nums">
-                        {etCfg.trimWidthMm.toFixed(2)} mm
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.2}
-                      max={4.5}
-                      step={0.05}
-                      value={etCfg.trimWidthMm}
-                      onChange={(e) =>
-                        updateEt({ trimWidthMm: parseFloat(e.target.value) })
-                      }
-                      className="w-full h-1.5 accent-lime-500 cursor-pointer"
-                    />
-                  </div>
+                  {(() => {
+                    const twBind = renderStepGeoBind(
+                      'edgeTrim.trimWidthMm',
+                      etCfg.trimWidthMm,
+                      'none',
+                      'trim_width_mm',
+                      `${step.title} · Trim Width (mm)`
+                    );
+                    return (
+                      <div className="space-y-0.5">
+                        <div className="flex items-center justify-between gap-1 text-[10px]">
+                          <span className="text-slate-400">Radial Trim Width</span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className="font-mono text-lime-300 tabular-nums">
+                              {etCfg.trimWidthMm.toFixed(2)} mm
+                            </span>
+                            {twBind.badge}
+                          </div>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.2}
+                          max={4.5}
+                          step={0.05}
+                          value={etCfg.trimWidthMm}
+                          onChange={(e) =>
+                            updateEt({ trimWidthMm: parseFloat(e.target.value) })
+                          }
+                          className="w-full h-1.5 accent-lime-500 cursor-pointer"
+                        />
+                        {twBind.panel}
+                      </div>
+                    );
+                  })()}
 
                   {/* Partial Depth Controls */}
-                  {etCfg.depthMode === 'partial-depth' && (
+                  {etCfg.depthMode === 'partial-depth' && (() => {
+                    const tdBind = renderStepGeoBind(
+                      'edgeTrim.trimDepthUm',
+                      (etCfg.trimDepthUm ?? 100) * 1000,
+                      'um',
+                      'trim_depth',
+                      `${step.title} · Trim Depth`
+                    );
+                    return (
+                    <div className="space-y-1.5">
                     <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-                      <label className="flex flex-col gap-0.5">
-                        <span className="text-slate-400">Trim Depth (µm)</span>
+                      <div className="flex flex-col gap-0.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-400">Trim Depth (µm)</span>
+                          {tdBind.badge}
+                        </div>
                         <input
                           type="number"
                           min={0.5}
@@ -7081,7 +7307,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           }}
                           className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-slate-100 font-mono text-[11px] tabular-nums focus:outline-none focus:border-lime-500"
                         />
-                      </label>
+                      </div>
                       <label className="flex flex-col gap-0.5">
                         <span className="text-slate-400">Sidewall Angle (°)</span>
                         <input
@@ -7100,7 +7326,10 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         />
                       </label>
                     </div>
-                  )}
+                    {tdBind.panel}
+                    </div>
+                    );
+                  })()}
 
                   {/* Edge Finish & Target Material */}
                   <div className="grid grid-cols-2 gap-1.5 text-[10px]">

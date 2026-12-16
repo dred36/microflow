@@ -686,12 +686,46 @@ export function resolveVariables(
 function evalBoundValue(
   bindings: Record<string, string> | undefined,
   key: string,
-  scope: Record<string, number>
+  scope: Record<string, number>,
+  options?: EvalExpressionOptions
 ): number | null {
   const expr = bindings?.[key];
   if (!expr || !expr.trim()) return null;
-  const res = evaluateParamExpression(expr, scope);
+  const res = evaluateParamExpression(expr, scope, options);
   return res.ok ? res.value : null;
+}
+
+function evalBoundLengthMm(
+  bindings: Record<string, string> | undefined,
+  key: string,
+  scope: Record<string, number>,
+  lengthVarNames: Set<string>
+): number | null {
+  const expr = bindings?.[key];
+  if (!expr || !expr.trim()) return null;
+  const res = evaluateParamExpression(expr, scope, { lengthVarNames });
+  if (!res.ok) return null;
+  const hasExplicitLengthUnit = /(nm|um|µm|mm)(?![a-zA-Z0-9_(])/.test(expr);
+  const hasLengthVarRef = extractReferencedVariables(expr).some((name) =>
+    lengthVarNames.has(name)
+  );
+  if (hasExplicitLengthUnit || hasLengthVarRef) {
+    return res.value / 1_000_000;
+  }
+  return res.value;
+}
+
+function evalBoundLengthUm(
+  bindings: Record<string, string> | undefined,
+  key: string,
+  scope: Record<string, number>,
+  lengthVarNames: Set<string>
+): number | null {
+  const valNm = evalBoundValue(bindings, key, scope, {
+    targetUnit: 'um',
+    lengthVarNames,
+  });
+  return valNm !== null ? valNm / 1000 : null;
 }
 
 function clampWindowPair(
@@ -759,11 +793,22 @@ function resolveReleaseRegion(
   if (!b) return region;
   const xStartVal = evalBoundValue(b, 'xStart', scope);
   const xEndVal = evalBoundValue(b, 'xEnd', scope);
-  if (xStartVal === null && xEndVal === null) return region;
+  const yMinVal = evalBoundValue(b, 'yMin', scope);
+  const yMaxVal = evalBoundValue(b, 'yMax', scope);
+  if (xStartVal === null && xEndVal === null && yMinVal === null && yMaxVal === null) {
+    return region;
+  }
   const nextStart = xStartVal !== null ? xStartVal : region.xStart;
   const nextEnd = xEndVal !== null ? xEndVal : region.xEnd;
   const pair = clampWindowPair(nextStart, nextEnd, waferWidth);
-  return { ...region, ...pair };
+  const nextYMin = yMinVal !== null ? Math.round(yMinVal) : region.yMin;
+  const nextYMax = yMaxVal !== null ? Math.round(yMaxVal) : region.yMax;
+  return {
+    ...region,
+    ...pair,
+    ...(nextYMin !== undefined ? { yMin: nextYMin } : {}),
+    ...(nextYMax !== undefined ? { yMax: nextYMax } : {}),
+  };
 }
 
 function resolveGdsShape(shape: GdsShape, scope: Record<string, number>): GdsShape {
@@ -870,13 +915,15 @@ export function resolveFlowParameters(flow: ProcessFlow): ProcessFlow {
           s.lithography?.windows?.some((w) => w.paramBindings && Object.keys(w.paramBindings).length > 0) ||
           s.dicing?.streets?.some((st) => st.paramBindings && Object.keys(st.paramBindings).length > 0) ||
           s.strip?.releaseRegions?.some((r) => r.paramBindings && Object.keys(r.paramBindings).length > 0) ||
+          s.bonding?.customLayers?.some((l) => l.paramBindings && Object.keys(l.paramBindings).length > 0) ||
           Boolean(
             s.variants?.some(
               (v) =>
                 (v.paramBindings && Object.keys(v.paramBindings).length > 0) ||
                 v.lithography?.windows?.some((w) => w.paramBindings && Object.keys(w.paramBindings).length > 0) ||
                 v.dicing?.streets?.some((st) => st.paramBindings && Object.keys(st.paramBindings).length > 0) ||
-                v.strip?.releaseRegions?.some((r) => r.paramBindings && Object.keys(r.paramBindings).length > 0)
+                v.strip?.releaseRegions?.some((r) => r.paramBindings && Object.keys(r.paramBindings).length > 0) ||
+                v.bonding?.customLayers?.some((l) => l.paramBindings && Object.keys(l.paramBindings).length > 0)
             )
           )
       ) ||
@@ -887,6 +934,10 @@ export function resolveFlowParameters(flow: ProcessFlow): ProcessFlow {
   }
 
   let { variables: resolvedVars, scope } = resolveVariables(vars, flow.substrateWidth || 10000);
+  const lengthVarNames = new Set<string>(['WAFER_W']);
+  for (const v of resolvedVars) {
+    if (isLengthUnit(v.unit)) lengthVarNames.add(v.name);
+  }
 
   // Update wafer width if bound
   let nextSubstrateWidth = flow.substrateWidth || 10000;
@@ -916,12 +967,19 @@ export function resolveFlowParameters(flow: ProcessFlow): ProcessFlow {
 
     if (step.type === 'deposition' && step.deposition) {
       const t = evalBoundValue(b, 'deposition.thickness', scope);
-      if (t !== null) {
-        const clamped = Math.max(5, Math.round(t));
+      const shieldMm = evalBoundLengthMm(b, 'deposition.edgeShadowShieldMm', scope, lengthVarNames);
+      if (t !== null || shieldMm !== null) {
+        const clamped = t !== null ? Math.max(5, Math.round(t)) : undefined;
         updated = {
           ...updated,
-          thickness: clamped,
-          deposition: { ...step.deposition, thickness: clamped },
+          ...(clamped !== undefined ? { thickness: clamped } : {}),
+          deposition: {
+            ...step.deposition,
+            ...(clamped !== undefined ? { thickness: clamped } : {}),
+            ...(shieldMm !== null
+              ? { edgeShadowShieldMm: Math.max(0.1, Math.min(20, Math.round(shieldMm * 1000) / 1000)) }
+              : {}),
+          },
         };
       }
     } else if (step.type === 'lithography' && step.lithography) {
@@ -929,6 +987,7 @@ export function resolveFlowParameters(flow: ProcessFlow): ProcessFlow {
       const sw = evalBoundValue(b, 'lithography.sidewallAngle', scope);
       const lt = evalBoundValue(b, 'lithography.lorThickness', scope);
       const lu = evalBoundValue(b, 'lithography.lorUndercut', scope);
+      const ebrMm = evalBoundLengthMm(b, 'lithography.ebrWidthMm', scope, lengthVarNames);
       const nextWindows = (step.lithography.windows || []).map((w) =>
         resolveMaskWindow(w, scope, nextSubstrateWidth)
       );
@@ -940,6 +999,9 @@ export function resolveFlowParameters(flow: ProcessFlow): ProcessFlow {
           ...(sw !== null ? { sidewallAngle: Math.max(75, Math.min(105, Math.round(sw))) } : {}),
           ...(lt !== null ? { lorThickness: Math.max(50, Math.round(lt)) } : {}),
           ...(lu !== null ? { lorUndercut: Math.max(0, Math.round(lu)) } : {}),
+          ...(ebrMm !== null
+            ? { ebrWidthMm: Math.max(0.1, Math.min(20, Math.round(ebrMm * 1000) / 1000)) }
+            : {}),
           windows: nextWindows,
         },
       };
@@ -951,6 +1013,7 @@ export function resolveFlowParameters(flow: ProcessFlow): ProcessFlow {
       const sp = evalBoundValue(b, 'etch.scallopPitch', scope);
       const onw = evalBoundValue(b, 'etch.oxideNotchWidth', scope);
       const onh = evalBoundValue(b, 'etch.oxideNotchHeight', scope);
+      const erMm = evalBoundLengthMm(b, 'etch.edgeRingExclusionMm', scope, lengthVarNames);
       const clampedD = d !== null ? Math.max(10, Math.round(d)) : undefined;
       updated = {
         ...updated,
@@ -964,6 +1027,9 @@ export function resolveFlowParameters(flow: ProcessFlow): ProcessFlow {
           ...(sp !== null ? { scallopPitch: Math.max(20, Math.round(sp)) } : {}),
           ...(onw !== null ? { oxideNotchWidth: Math.max(10, Math.round(onw)) } : {}),
           ...(onh !== null ? { oxideNotchHeight: Math.max(10, Math.round(onh)) } : {}),
+          ...(erMm !== null
+            ? { edgeRingExclusionMm: Math.max(0.1, Math.min(20, Math.round(erMm * 1000) / 1000)) }
+            : {}),
         },
       };
     } else if (step.type === 'cmp' && step.cmp) {
@@ -1009,17 +1075,65 @@ export function resolveFlowParameters(flow: ProcessFlow): ProcessFlow {
           tapeFrame: { ...step.tapeFrame, thickness: Math.max(25, Math.round(t)) },
         };
       }
-    } else if (step.type === 'bonding' && step.bonding?.interfaceLayer) {
-      const t = evalBoundValue(b, 'bonding.interfaceLayer.thickness', scope);
-      if (t !== null) {
+    } else if (step.type === 'anneal' && step.anneal) {
+      const dd = evalBoundValue(b, 'anneal.diffusionDepth', scope);
+      const rr = evalBoundValue(b, 'anneal.reflowRadiusNm', scope);
+      if (dd !== null || rr !== null) {
         updated = {
           ...updated,
-          bonding: {
-            ...step.bonding,
-            interfaceLayer: {
-              ...step.bonding.interfaceLayer,
-              thickness: Math.max(5, Math.round(t)),
-            },
+          anneal: {
+            ...step.anneal,
+            ...(dd !== null ? { diffusionDepth: Math.max(10, Math.round(dd)) } : {}),
+            ...(rr !== null ? { reflowRadiusNm: Math.max(10, Math.round(rr)) } : {}),
+          },
+        };
+      }
+    } else if (step.type === 'bonding' && step.bonding) {
+      const t = step.bonding.interfaceLayer
+        ? evalBoundValue(b, 'bonding.interfaceLayer.thickness', scope)
+        : null;
+      const offsetNm = evalBoundValue(b, 'bonding.widthOffsetNm', scope);
+      const nextCustomLayers = step.bonding.customLayers
+        ? step.bonding.customLayers.map((layer) => {
+            const lt = evalBoundValue(layer.paramBindings, 'thickness', scope);
+            if (lt === null) return layer;
+            return { ...layer, thickness: Math.max(5, Math.round(lt)) };
+          })
+        : undefined;
+      updated = {
+        ...updated,
+        bonding: {
+          ...step.bonding,
+          ...(offsetNm !== null ? { widthOffsetNm: Math.round(offsetNm) } : {}),
+          ...(nextCustomLayers ? { customLayers: nextCustomLayers } : {}),
+          ...(t !== null && step.bonding.interfaceLayer
+            ? {
+                interfaceLayer: {
+                  ...step.bonding.interfaceLayer,
+                  thickness: Math.max(5, Math.round(t)),
+                },
+              }
+            : {}),
+        },
+      };
+    } else if (step.type === 'edge-trim' && step.edgeTrim) {
+      const tw = evalBoundLengthMm(b, 'edgeTrim.trimWidthMm', scope, lengthVarNames);
+      const td = evalBoundLengthUm(b, 'edgeTrim.trimDepthUm', scope, lengthVarNames);
+      const kt = evalBoundLengthMm(b, 'edgeTrim.kerfTaperMm', scope, lengthVarNames);
+      if (tw !== null || td !== null || kt !== null) {
+        updated = {
+          ...updated,
+          edgeTrim: {
+            ...step.edgeTrim,
+            ...(tw !== null
+              ? { trimWidthMm: Math.max(0.05, Math.min(20, Math.round(tw * 1000) / 1000)) }
+              : {}),
+            ...(td !== null
+              ? { trimDepthUm: Math.max(0.1, Math.min(2000, Math.round(td * 100) / 100)) }
+              : {}),
+            ...(kt !== null
+              ? { kerfTaperMm: Math.max(0, Math.min(10, Math.round(kt * 1000) / 1000)) }
+              : {}),
           },
         };
       }
@@ -1042,12 +1156,19 @@ export function resolveFlowParameters(flow: ProcessFlow): ProcessFlow {
         let nextV = v;
         if (v.type === 'deposition' && v.deposition) {
           const t = evalBoundValue(vb, 'deposition.thickness', scope);
-          if (t !== null) {
-            const clamped = Math.max(5, Math.round(t));
+          const shieldMm = evalBoundLengthMm(vb, 'deposition.edgeShadowShieldMm', scope, lengthVarNames);
+          if (t !== null || shieldMm !== null) {
+            const clamped = t !== null ? Math.max(5, Math.round(t)) : undefined;
             nextV = {
               ...nextV,
-              thickness: clamped,
-              deposition: { ...v.deposition, thickness: clamped },
+              ...(clamped !== undefined ? { thickness: clamped } : {}),
+              deposition: {
+                ...v.deposition,
+                ...(clamped !== undefined ? { thickness: clamped } : {}),
+                ...(shieldMm !== null
+                  ? { edgeShadowShieldMm: Math.max(0.1, Math.min(20, Math.round(shieldMm * 1000) / 1000)) }
+                  : {}),
+              },
             };
           }
         } else if (v.type === 'lithography' && v.lithography) {
@@ -1055,6 +1176,7 @@ export function resolveFlowParameters(flow: ProcessFlow): ProcessFlow {
           const sw = evalBoundValue(vb, 'lithography.sidewallAngle', scope);
           const lt = evalBoundValue(vb, 'lithography.lorThickness', scope);
           const lu = evalBoundValue(vb, 'lithography.lorUndercut', scope);
+          const ebrMm = evalBoundLengthMm(vb, 'lithography.ebrWidthMm', scope, lengthVarNames);
           const nextWindows = (v.lithography.windows || []).map((w) =>
             resolveMaskWindow(w, scope, nextSubstrateWidth)
           );
@@ -1066,6 +1188,9 @@ export function resolveFlowParameters(flow: ProcessFlow): ProcessFlow {
               ...(sw !== null ? { sidewallAngle: Math.max(75, Math.min(105, Math.round(sw))) } : {}),
               ...(lt !== null ? { lorThickness: Math.max(50, Math.round(lt)) } : {}),
               ...(lu !== null ? { lorUndercut: Math.max(0, Math.round(lu)) } : {}),
+              ...(ebrMm !== null
+                ? { ebrWidthMm: Math.max(0.1, Math.min(20, Math.round(ebrMm * 1000) / 1000)) }
+                : {}),
               windows: nextWindows,
             },
           };
@@ -1077,6 +1202,7 @@ export function resolveFlowParameters(flow: ProcessFlow): ProcessFlow {
           const sp = evalBoundValue(vb, 'etch.scallopPitch', scope);
           const onw = evalBoundValue(vb, 'etch.oxideNotchWidth', scope);
           const onh = evalBoundValue(vb, 'etch.oxideNotchHeight', scope);
+          const erMm = evalBoundLengthMm(vb, 'etch.edgeRingExclusionMm', scope, lengthVarNames);
           const clampedD = d !== null ? Math.max(10, Math.round(d)) : undefined;
           nextV = {
             ...nextV,
@@ -1090,6 +1216,9 @@ export function resolveFlowParameters(flow: ProcessFlow): ProcessFlow {
               ...(sp !== null ? { scallopPitch: Math.max(20, Math.round(sp)) } : {}),
               ...(onw !== null ? { oxideNotchWidth: Math.max(10, Math.round(onw)) } : {}),
               ...(onh !== null ? { oxideNotchHeight: Math.max(10, Math.round(onh)) } : {}),
+              ...(erMm !== null
+                ? { edgeRingExclusionMm: Math.max(0.1, Math.min(20, Math.round(erMm * 1000) / 1000)) }
+                : {}),
             },
           };
         } else if (v.type === 'cmp' && v.cmp) {
@@ -1135,17 +1264,65 @@ export function resolveFlowParameters(flow: ProcessFlow): ProcessFlow {
               tapeFrame: { ...v.tapeFrame, thickness: Math.max(25, Math.round(t)) },
             };
           }
-        } else if (v.type === 'bonding' && v.bonding?.interfaceLayer) {
-          const t = evalBoundValue(vb, 'bonding.interfaceLayer.thickness', scope);
-          if (t !== null) {
+        } else if (v.type === 'anneal' && v.anneal) {
+          const dd = evalBoundValue(vb, 'anneal.diffusionDepth', scope);
+          const rr = evalBoundValue(vb, 'anneal.reflowRadiusNm', scope);
+          if (dd !== null || rr !== null) {
             nextV = {
               ...nextV,
-              bonding: {
-                ...v.bonding,
-                interfaceLayer: {
-                  ...v.bonding.interfaceLayer,
-                  thickness: Math.max(5, Math.round(t)),
-                },
+              anneal: {
+                ...v.anneal,
+                ...(dd !== null ? { diffusionDepth: Math.max(10, Math.round(dd)) } : {}),
+                ...(rr !== null ? { reflowRadiusNm: Math.max(10, Math.round(rr)) } : {}),
+              },
+            };
+          }
+        } else if (v.type === 'bonding' && v.bonding) {
+          const t = v.bonding.interfaceLayer
+            ? evalBoundValue(vb, 'bonding.interfaceLayer.thickness', scope)
+            : null;
+          const offsetNm = evalBoundValue(vb, 'bonding.widthOffsetNm', scope);
+          const nextCustomLayers = v.bonding.customLayers
+            ? v.bonding.customLayers.map((layer) => {
+                const lt = evalBoundValue(layer.paramBindings, 'thickness', scope);
+                if (lt === null) return layer;
+                return { ...layer, thickness: Math.max(5, Math.round(lt)) };
+              })
+            : undefined;
+          nextV = {
+            ...nextV,
+            bonding: {
+              ...v.bonding,
+              ...(offsetNm !== null ? { widthOffsetNm: Math.round(offsetNm) } : {}),
+              ...(nextCustomLayers ? { customLayers: nextCustomLayers } : {}),
+              ...(t !== null && v.bonding.interfaceLayer
+                ? {
+                    interfaceLayer: {
+                      ...v.bonding.interfaceLayer,
+                      thickness: Math.max(5, Math.round(t)),
+                    },
+                  }
+                : {}),
+            },
+          };
+        } else if (v.type === 'edge-trim' && v.edgeTrim) {
+          const tw = evalBoundLengthMm(vb, 'edgeTrim.trimWidthMm', scope, lengthVarNames);
+          const td = evalBoundLengthUm(vb, 'edgeTrim.trimDepthUm', scope, lengthVarNames);
+          const kt = evalBoundLengthMm(vb, 'edgeTrim.kerfTaperMm', scope, lengthVarNames);
+          if (tw !== null || td !== null || kt !== null) {
+            nextV = {
+              ...nextV,
+              edgeTrim: {
+                ...v.edgeTrim,
+                ...(tw !== null
+                  ? { trimWidthMm: Math.max(0.05, Math.min(20, Math.round(tw * 1000) / 1000)) }
+                  : {}),
+                ...(td !== null
+                  ? { trimDepthUm: Math.max(0.1, Math.min(2000, Math.round(td * 100) / 100)) }
+                  : {}),
+                ...(kt !== null
+                  ? { kerfTaperMm: Math.max(0, Math.min(10, Math.round(kt * 1000) / 1000)) }
+                  : {}),
               },
             };
           }

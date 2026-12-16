@@ -1860,8 +1860,8 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/45 dark:bg-black/75 backdrop-blur-sm animate-in fade-in duration-100">
-      <div className="w-full max-w-[90rem] h-[90vh] flex flex-col rounded-2xl bg-slate-900 border border-slate-700/90 shadow-2xl overflow-hidden text-slate-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-1 sm:p-2 bg-black/45 dark:bg-black/75 backdrop-blur-sm animate-in fade-in duration-100">
+      <div className="w-full max-w-[1920px] h-[94dvh] flex flex-col rounded-2xl bg-slate-900 border border-slate-700/90 shadow-2xl overflow-hidden text-slate-200">
         {/* Top Modal Header */}
         <div className="px-4 sm:px-5 py-3 bg-slate-950/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">

@@ -55,6 +55,7 @@ import { VariablesModal } from './components/VariablesModal';
 import { VariantManagerModal } from './components/VariantManagerModal';
 import { AboutModal } from './components/AboutModal';
 import { BatchExportModal } from './components/BatchExportModal';
+import { DocumentExportModal } from './components/DocumentExportModal';
 import { ExportProcessModal } from './components/ExportProcessModal';
 import { LoadProcessModal } from './components/LoadProcessModal';
 import { ImportFromFlowModal } from './components/ImportFromFlowModal';
@@ -336,6 +337,7 @@ export default function App() {
   const [showRunSheet, setShowRunSheet] = useState<boolean>(false);
   const [showMultiStep, setShowMultiStep] = useState<boolean>(false);
   const [showBatchExport, setShowBatchExport] = useState<boolean>(false);
+  const [showDocExport, setShowDocExport] = useState<boolean>(false);
   const [showExportProcess, setShowExportProcess] = useState<boolean>(false);
   const [saveSession, setSaveSession] = useState<{
     filename?: string;
@@ -2146,6 +2148,7 @@ export default function App() {
         showRunSheet ||
         showMultiStep ||
         showBatchExport ||
+        showDocExport ||
         showExportProcess ||
         loadProcessModal.open ||
         showSettings ||
@@ -2196,6 +2199,7 @@ export default function App() {
     showRunSheet,
     showMultiStep,
     showBatchExport,
+    showDocExport,
     showExportProcess,
     loadProcessModal.open,
     showSettings,
@@ -2240,6 +2244,7 @@ export default function App() {
           onOpenRunSheet={() => setShowRunSheet(true)}
           onOpenMultiStepView={() => setShowMultiStep(true)}
           onOpenBatchExport={() => setShowBatchExport(true)}
+          onOpenDocExport={() => setShowDocExport(true)}
           onOpenAbout={() => setShowAbout(true)}
           onOpenSettings={() => setShowSettings(true)}
           onSaveProcess={handleSaveProcess}
@@ -3180,6 +3185,16 @@ export default function App() {
           initialRenderMode={canvasRenderMode}
           initialShowOutlines={canvasShowOutlines}
           onClose={() => setShowBatchExport(false)}
+        />
+      )}
+
+      {showDocExport && (
+        <DocumentExportModal
+          flow={flow}
+          projectContext={projectContext}
+          thicknessUnit={thicknessUnit}
+          specifications={project.specifications ?? flow.specifications}
+          onClose={() => setShowDocExport(false)}
         />
       )}
 
