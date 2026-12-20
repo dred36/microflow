@@ -3191,10 +3191,18 @@ export default function App() {
       {showDocExport && (
         <DocumentExportModal
           flow={flow}
+          project={project}
+          activeSubstrateId={activeSubstrateId}
           projectContext={projectContext}
           thicknessUnit={thicknessUnit}
           specifications={project.specifications ?? flow.specifications}
           customZConfig={piecewiseCustomConfig}
+          onSaveDocExportSettings={(nextSettings) => {
+            setProjectRaw((prev) => ({
+              ...prev,
+              docExportSettings: nextSettings,
+            }));
+          }}
           onClose={() => setShowDocExport(false)}
         />
       )}

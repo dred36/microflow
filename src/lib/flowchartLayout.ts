@@ -239,7 +239,8 @@ export function computeFlowchartLayout(
   lanes: FlowchartLane[],
   bondLinks: BondLink[],
   flowMode: FlowchartMode,
-  cardH: number
+  cardH: number,
+  snakeCols?: number
 ): FlowchartLayoutResult {
   const nodes: PlacedNode[] = [];
   const connectors: FlowConnector[] = [];
@@ -843,8 +844,12 @@ export function computeFlowchartLayout(
       isMultiLane ? curLaneY - LANE_GAP_Y + 24 : curLaneY + 12
     );
   } else {
-    // Serpentine Flowchart (2-Col or 3-Col Snake) — stacks multiple lanes sequentially
-    const cols = flowMode === 'snake-2' ? 2 : 3;
+    // Serpentine Flowchart (configurable column count) — stacks multiple lanes sequentially
+    const defaultCols = flowMode === 'snake-2' ? 2 : 3;
+    const cols =
+      typeof snakeCols === 'number' && Number.isFinite(snakeCols)
+        ? Math.max(2, Math.min(12, Math.round(snakeCols)))
+        : defaultCols;
     const COL_GAP = 54;
     const ROW_GAP = 54;
     const VAR_STACK_GAP = 24;

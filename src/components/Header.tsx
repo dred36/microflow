@@ -5,8 +5,8 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { ThicknessUnit } from '../lib/units';
+import { MicroFlowLogo } from './MicroFlowLogo';
 import {
-  Layers,
   FolderOpen,
   FolderInput,
   Save,
@@ -202,9 +202,7 @@ export const Header: React.FC<HeaderProps> = ({
         )}
 
         <div className="flex items-center gap-2 shrink-0">
-          <span className="w-7 h-7 rounded-lg bg-gradient-to-tr from-sky-600 to-indigo-500 flex items-center justify-center text-white shadow-sm">
-            <Layers className="w-3.5 h-3.5" />
-          </span>
+          <MicroFlowLogo className="w-7 h-7 shrink-0 drop-shadow-sm" />
           <span className="hidden sm:inline font-bold text-sm text-slate-50 tracking-tight whitespace-nowrap">
             MicroFlow
           </span>

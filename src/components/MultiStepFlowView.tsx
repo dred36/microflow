@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useRef, useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useRef, useState, useMemo, useEffect, useLayoutEffect, useCallback } from 'react';
 import {
   ProcessFlow,
   ProcessFlowVariant,
@@ -85,6 +85,10 @@ import {
   ArrowLeftRight,
   Shield,
   AlertTriangle,
+  Maximize2,
+  ZoomIn,
+  ZoomOut,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 interface MultiStepFlowViewProps {
@@ -226,6 +230,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
   onClose,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const chartCardRef = useRef<HTMLDivElement>(null);
   const substratesList = useMemo(
     () =>
       project?.substrates && project.substrates.length > 0
@@ -280,6 +285,14 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
   const activeFlowVariantId = effectiveProject.activeFlowVariantId;
 
   const [flowMode, setFlowMode] = useState<FlowchartMode>('vertical');
+  const [snakeCols, setSnakeCols] = useState<number>(3);
+  const [viewScaleMode, setViewScaleMode] = useState<'fit' | 'fit-width' | 'manual'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'fit-width' : 'manual'
+  );
+  const [manualScale, setManualScale] = useState<number>(1);
+  const [showMobileControls, setShowMobileControls] = useState<boolean>(false);
+  const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 1200, h: 800 });
+  const [chartCardHeight, setChartCardHeight] = useState<number>(0);
   const [theme, setTheme] = useState<'dark' | 'paper'>('paper');
   const [showParallelFlows, setShowParallelFlows] = useState<boolean>(
     () => hasMultipleSubstrates
@@ -1644,8 +1657,15 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
   }, [stages, mergedMaterials]);
 
   const layoutGeometry = useMemo(
-    () => computeFlowchartLayout(displayLanes, bondLinks, flowMode, defaultCardH),
-    [displayLanes, bondLinks, flowMode, defaultCardH]
+    () =>
+      computeFlowchartLayout(
+        displayLanes,
+        bondLinks,
+        flowMode,
+        defaultCardH,
+        flowMode === 'snake-2' || flowMode === 'snake-3' ? snakeCols : undefined
+      ),
+    [displayLanes, bondLinks, flowMode, defaultCardH, snakeCols]
   );
 
   const uniqueCardHeights = useMemo(() => {
@@ -1678,6 +1698,181 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
 
   const masterSvgWidth = layoutGeometry.contentWidth;
   const masterSvgHeight = layoutGeometry.contentHeight + legendLayout.height;
+
+  const cardNaturalW = masterSvgWidth + 64;
+  const cardNaturalH = chartCardHeight > 0 ? chartCardHeight : masterSvgHeight + 132;
+
+  useEffect(() => {
+    const vp = containerRef.current;
+    if (!vp) return;
+    const measure = () => {
+      setViewportSize({
+        w: vp.clientWidth || window.innerWidth,
+        h: vp.clientHeight || window.innerHeight,
+      });
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const ro = new ResizeObserver(measure);
+    ro.observe(vp);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const card = chartCardRef.current;
+    if (!card) return;
+    const measure = () => {
+      const h = card.offsetHeight;
+      if (h > 0) setChartCardHeight(h);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(card);
+    return () => ro.disconnect();
+  }, [masterSvgWidth, masterSvgHeight, flowMode, snakeCols, flow.description]);
+
+  const vpPad = viewportSize.w < 768 ? 16 : 48;
+  const availW = Math.max(200, viewportSize.w - vpPad);
+  const availH = Math.max(200, viewportSize.h - vpPad);
+  const fitWidthScale = Math.min(1.5, Math.max(0.08, availW / Math.max(1, cardNaturalW)));
+  const fitBothScale = Math.min(
+    1.5,
+    Math.max(0.08, Math.min(availW / Math.max(1, cardNaturalW), availH / Math.max(1, cardNaturalH)))
+  );
+  const effectiveScale =
+    viewScaleMode === 'fit'
+      ? fitBothScale
+      : viewScaleMode === 'fit-width'
+      ? fitWidthScale
+      : manualScale;
+  const clampZoom = (s: number) => Math.max(0.1, Math.min(2.5, Math.round(s * 100) / 100));
+
+  const effectiveScaleRef = useRef(effectiveScale);
+  effectiveScaleRef.current = effectiveScale;
+  const pendingZoomAnchorRef = useRef<{
+    contentX: number;
+    contentY: number;
+    midX: number;
+    midY: number;
+    targetScale: number;
+  } | null>(null);
+  const pinchStateRef = useRef<{
+    startDist: number;
+    startScale: number;
+    contentX: number;
+    contentY: number;
+  } | null>(null);
+
+  useLayoutEffect(() => {
+    const anchor = pendingZoomAnchorRef.current;
+    if (!anchor) return;
+    pendingZoomAnchorRef.current = null;
+    const vp = containerRef.current;
+    const card = chartCardRef.current;
+    if (!vp || !card) return;
+    const vpRect = vp.getBoundingClientRect();
+    const cardRect = card.getBoundingClientRect();
+    const dx = cardRect.left - vpRect.left + anchor.contentX * anchor.targetScale - anchor.midX;
+    const dy = cardRect.top - vpRect.top + anchor.contentY * anchor.targetScale - anchor.midY;
+    vp.scrollLeft += dx;
+    vp.scrollTop += dy;
+  }, [effectiveScale]);
+
+  useEffect(() => {
+    const vp = containerRef.current;
+    if (!vp) return;
+
+    const getTouchDist = (a: Touch, b: Touch) =>
+      Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 2) return;
+      const card = chartCardRef.current;
+      if (!card) return;
+      const dist = getTouchDist(e.touches[0], e.touches[1]);
+      if (dist < 10) return;
+      const vpRect = vp.getBoundingClientRect();
+      const cardRect = card.getBoundingClientRect();
+      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2 - vpRect.left;
+      const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2 - vpRect.top;
+      const curScale = effectiveScaleRef.current || 1;
+      pinchStateRef.current = {
+        startDist: dist,
+        startScale: curScale,
+        contentX: (midX - (cardRect.left - vpRect.left)) / curScale,
+        contentY: (midY - (cardRect.top - vpRect.top)) / curScale,
+      };
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 2 || !pinchStateRef.current) return;
+      e.preventDefault();
+      const dist = getTouchDist(e.touches[0], e.touches[1]);
+      if (dist < 10) return;
+      const vpRect = vp.getBoundingClientRect();
+      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2 - vpRect.left;
+      const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2 - vpRect.top;
+      const nextScale = clampZoom(
+        pinchStateRef.current.startScale * (dist / pinchStateRef.current.startDist)
+      );
+      pendingZoomAnchorRef.current = {
+        contentX: pinchStateRef.current.contentX,
+        contentY: pinchStateRef.current.contentY,
+        midX,
+        midY,
+        targetScale: nextScale,
+      };
+      setViewScaleMode('manual');
+      setManualScale(nextScale);
+    };
+
+    const handleTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) {
+        pinchStateRef.current = null;
+      }
+    };
+
+    const handleWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      const card = chartCardRef.current;
+      if (!card) return;
+      e.preventDefault();
+      const vpRect = vp.getBoundingClientRect();
+      const cardRect = card.getBoundingClientRect();
+      const midX = e.clientX - vpRect.left;
+      const midY = e.clientY - vpRect.top;
+      const curScale = effectiveScaleRef.current || 1;
+      const factor = Math.exp(-e.deltaY * 0.0025);
+      const nextScale = clampZoom(curScale * factor);
+      if (nextScale === curScale) return;
+      pendingZoomAnchorRef.current = {
+        contentX: (midX - (cardRect.left - vpRect.left)) / curScale,
+        contentY: (midY - (cardRect.top - vpRect.top)) / curScale,
+        midX,
+        midY,
+        targetScale: nextScale,
+      };
+      setViewScaleMode('manual');
+      setManualScale(nextScale);
+    };
+
+    vp.addEventListener('touchstart', handleTouchStart, { passive: true });
+    vp.addEventListener('touchmove', handleTouchMove, { passive: false });
+    vp.addEventListener('touchend', handleTouchEnd, { passive: true });
+    vp.addEventListener('touchcancel', handleTouchEnd, { passive: true });
+    vp.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      vp.removeEventListener('touchstart', handleTouchStart);
+      vp.removeEventListener('touchmove', handleTouchMove);
+      vp.removeEventListener('touchend', handleTouchEnd);
+      vp.removeEventListener('touchcancel', handleTouchEnd);
+      vp.removeEventListener('wheel', handleWheel);
+    };
+  }, []);
 
   const handleActivateFlowVariant = (fvId: string) => {
     const fv = flowVariants.find((item) => item.id === fvId);
@@ -1860,21 +2055,68 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-slate-950/95 backdrop-blur-md text-slate-100">
       {/* Top Header Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-6 py-2.5 sm:py-3.5 bg-slate-900 border-b border-slate-800 shadow-md shrink-0">
-        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-          <Workflow className="w-5 h-5 text-sky-400 shrink-0" />
-          <div className="min-w-0">
-            <h2 className="text-xs sm:text-sm font-bold text-slate-50 tracking-wide truncate">
-              Process Flow Chart
-            </h2>
-            <span className="hidden sm:block text-xs text-slate-400 font-mono">
-              Fabrication Flow Chart with Cross-Sections, Parallel Substrates &amp; Variants
-            </span>
+      <div className="flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between gap-2 px-3 sm:px-6 py-2 md:py-3 bg-slate-900 border-b border-slate-800 shadow-md shrink-0">
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <Workflow className="w-4 h-4 sm:w-5 sm:h-5 text-sky-400 shrink-0" />
+            <div className="min-w-0">
+              <h2 className="text-xs sm:text-sm font-bold text-slate-50 tracking-wide truncate">
+                Process Flow Chart
+              </h2>
+              <span className="hidden md:block text-xs text-slate-400 font-mono">
+                Fabrication Flow Chart with Cross-Sections, Parallel Substrates &amp; Variants
+              </span>
+            </div>
+          </div>
+
+          {/* Compact Mobile Quick Actions */}
+          <div className="flex md:hidden items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                setViewScaleMode((prev) => (prev === 'fit' ? 'fit-width' : 'fit'))
+              }
+              className={`flex items-center gap-1 h-7 px-2 rounded-lg border text-[11px] font-medium transition-colors ${
+                viewScaleMode === 'fit' || viewScaleMode === 'fit-width'
+                  ? 'bg-sky-600/25 border-sky-500 text-sky-200'
+                  : 'bg-slate-800 border-slate-700 text-slate-200'
+              }`}
+              title="Toggle Fit / Fit Width"
+            >
+              <Maximize2 className="w-3 h-3" />
+              <span>{Math.round(effectiveScale * 100)}%</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowMobileControls((v) => !v)}
+              className={`flex items-center gap-1 h-7 px-2 rounded-lg border text-[11px] font-medium transition-colors ${
+                showMobileControls
+                  ? 'bg-sky-600 border-sky-500 text-white'
+                  : 'bg-slate-800 border-slate-700 text-slate-200'
+              }`}
+              aria-expanded={showMobileControls}
+              aria-label="Toggle flow chart settings"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Settings</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex items-center justify-center w-7 h-7 rounded-lg bg-slate-800 border border-slate-700 text-slate-300 hover:text-white"
+              aria-label="Close flow chart"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
 
         {/* Flowchart Controls Grouped by Commonality */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div
+          className={`${
+            showMobileControls ? 'flex max-h-[38dvh] overflow-y-auto pt-2 border-t border-slate-800/80' : 'hidden'
+          } md:flex md:max-h-none md:overflow-visible md:pt-0 md:border-t-0 flex-wrap items-center gap-1.5 md:gap-2`}
+        >
           {/* 1. Layout / Orientation Group */}
           <div
             className="inline-flex items-center h-7 bg-slate-800 rounded-lg border border-slate-700 divide-x divide-slate-700/80 overflow-hidden text-[11px] shrink-0"
@@ -1909,29 +2151,67 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setFlowMode('snake-2')}
-              className={`px-2 h-full font-mono transition-colors ${
-                flowMode === 'snake-2'
+              onClick={() => {
+                if (flowMode !== 'snake-2' && flowMode !== 'snake-3') {
+                  setFlowMode(snakeCols === 2 ? 'snake-2' : 'snake-3');
+                }
+              }}
+              className={`px-2 h-full font-medium transition-colors ${
+                flowMode === 'snake-2' || flowMode === 'snake-3'
                   ? 'bg-sky-600 text-white'
                   : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'
               }`}
-              title="Compact 2-column serpentine flow chart"
+              title="Compact serpentine grid flow chart with configurable columns"
             >
-              2-Col
-            </button>
-            <button
-              type="button"
-              onClick={() => setFlowMode('snake-3')}
-              className={`px-2 h-full font-mono transition-colors ${
-                flowMode === 'snake-3'
-                  ? 'bg-sky-600 text-white'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'
-              }`}
-              title="Compact 3-column serpentine flow chart"
-            >
-              3-Col
+              Snake
             </button>
           </div>
+
+          {(flowMode === 'snake-2' || flowMode === 'snake-3') && (
+            <div
+              className="inline-flex items-center h-7 bg-slate-800 rounded-lg border border-slate-700 px-1.5 gap-1 text-[11px] shrink-0"
+              role="group"
+              aria-label="Snake grid column count"
+            >
+              <span className="text-slate-400 text-[10.5px] pr-0.5">Cols</span>
+              {[2, 3, 4, 5, 6].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => {
+                    setSnakeCols(n);
+                    setFlowMode(n === 2 ? 'snake-2' : 'snake-3');
+                  }}
+                  className={`w-5 h-5 rounded font-mono text-[10.5px] transition-colors ${
+                    snakeCols === n
+                      ? 'bg-sky-600 text-white'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/70'
+                  }`}
+                  title={`${n}-column serpentine flow chart`}
+                >
+                  {n}
+                </button>
+              ))}
+              <input
+                type="number"
+                min={2}
+                max={12}
+                step={1}
+                value={snakeCols}
+                onChange={(e) => {
+                  const parsed = parseInt(e.target.value, 10);
+                  if (Number.isFinite(parsed)) {
+                    const clamped = Math.max(2, Math.min(12, Math.round(parsed)));
+                    setSnakeCols(clamped);
+                    setFlowMode(clamped === 2 ? 'snake-2' : 'snake-3');
+                  }
+                }}
+                aria-label="Custom flowchart columns"
+                title="Custom column count (2–12)"
+                className="w-10 h-5 bg-slate-900 border border-slate-600 rounded px-1 text-[10.5px] font-mono text-center text-slate-100 focus:outline-none focus:border-sky-500"
+              />
+            </div>
+          )}
 
           {/* 2. Multi-Substrate & Process Variants Controls */}
           <div
@@ -2466,6 +2746,74 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
             </div>
           </div>
 
+          {/* View Scale / Fit-to-Screen Controls */}
+          <div
+            className="inline-flex items-center h-7 bg-slate-800 rounded-lg border border-slate-700 divide-x divide-slate-700/80 overflow-hidden text-[11px] shrink-0"
+            role="group"
+            aria-label="Flow Chart Zoom and Fit"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setViewScaleMode('manual');
+                setManualScale(clampZoom(effectiveScale - (effectiveScale <= 0.5 ? 0.1 : 0.15)));
+              }}
+              className="flex items-center justify-center w-6 h-full text-slate-300 hover:text-white hover:bg-slate-700/60 transition-colors"
+              title="Zoom out"
+              aria-label="Zoom out"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setViewScaleMode('manual');
+                setManualScale(1);
+              }}
+              className="px-2 h-full font-mono text-[10.5px] text-slate-200 hover:bg-slate-700/60 transition-colors min-w-[44px] text-center"
+              title="Reset zoom to 100%"
+            >
+              {Math.round(effectiveScale * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setViewScaleMode('manual');
+                setManualScale(clampZoom(effectiveScale + (effectiveScale < 0.5 ? 0.1 : 0.15)));
+              }}
+              className="flex items-center justify-center w-6 h-full text-slate-300 hover:text-white hover:bg-slate-700/60 transition-colors"
+              title="Zoom in"
+              aria-label="Zoom in"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewScaleMode('fit-width')}
+              className={`px-2 h-full font-medium transition-colors ${
+                viewScaleMode === 'fit-width'
+                  ? 'bg-sky-600 text-white'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-700/60'
+              }`}
+              title="Scale flowchart width to fit the screen"
+            >
+              Fit W
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewScaleMode('fit')}
+              className={`flex items-center gap-1 px-2 h-full font-medium transition-colors ${
+                viewScaleMode === 'fit'
+                  ? 'bg-sky-600 text-white'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-700/60'
+              }`}
+              title="Scale entire flowchart to fit the screen"
+            >
+              <Maximize2 className="w-3 h-3" />
+              <span>Fit</span>
+            </button>
+          </div>
+
           {/* 6. Export & Clipboard Group */}
           <div
             className="inline-flex items-center h-7 bg-slate-800 rounded-lg border border-slate-700 divide-x divide-slate-700/80 overflow-hidden text-[11px] shrink-0"
@@ -2530,11 +2878,11 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
             )}
           </div>
 
-          {/* Close Modal */}
+          {/* Close Modal (desktop — mobile uses header X button) */}
           <button
             type="button"
             onClick={onClose}
-            className="flex items-center gap-1 h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-slate-50 text-[11px] font-medium transition-colors shrink-0"
+            className="hidden md:flex items-center gap-1 h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-slate-50 text-[11px] font-medium transition-colors shrink-0"
           >
             <X className="w-3.5 h-3.5" />
             <span>Close</span>
@@ -2545,18 +2893,31 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
       {/* Main Flow Chart Canvas Viewport */}
       <div
         ref={containerRef}
-        className={`flex-1 overflow-auto p-3 sm:p-8 ${
+        style={{ touchAction: 'pan-x pan-y' }}
+        className={`flex-1 min-h-0 overflow-auto p-2 md:p-8 ${
           theme === 'paper' ? 'bg-slate-200' : 'bg-slate-950'
         }`}
       >
         <div
-          className={`mx-auto p-4 sm:p-8 rounded-xl shadow-2xl transition-all shrink-0 ${
-            theme === 'paper'
-              ? 'bg-white text-[#0f172a] border border-slate-300'
-              : 'bg-[#060a12] text-slate-100 border border-slate-800'
-          }`}
-          style={{ width: `${masterSvgWidth + 64}px` }}
+          className="mx-auto shrink-0 relative"
+          style={{
+            width: `${Math.round(cardNaturalW * effectiveScale)}px`,
+            height: `${Math.round(cardNaturalH * effectiveScale)}px`,
+          }}
         >
+          <div
+            ref={chartCardRef}
+            className={`p-4 sm:p-8 rounded-xl shadow-2xl transition-colors ${
+              theme === 'paper'
+                ? 'bg-white text-[#0f172a] border border-slate-300'
+                : 'bg-[#060a12] text-slate-100 border border-slate-800'
+            }`}
+            style={{
+              width: `${cardNaturalW}px`,
+              transform: effectiveScale === 1 ? undefined : `scale(${effectiveScale})`,
+              transformOrigin: 'top left',
+            }}
+          >
           {/* Flow Title Header on Chart */}
           <div
             className={`mb-4 pb-3 border-b flex flex-wrap items-end justify-between gap-3 ${
@@ -4005,6 +4366,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
               </g>
             )}
           </svg>
+          </div>
         </div>
       </div>
     </div>

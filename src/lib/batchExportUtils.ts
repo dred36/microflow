@@ -38,6 +38,7 @@ export interface BatchExportOptions {
   showHeader: boolean;
   showAxes: boolean;
   showLegend: boolean;
+  fixedLegendRows?: number;
   sharedScale: boolean;
   zScaleMode: 'linear' | 'auto-piecewise' | 'custom-piecewise';
   customZConfig?: CustomZZonesConfig;
@@ -53,6 +54,8 @@ export interface BatchStepItem {
   side?: ProcessSide;
   stepType: string;
   bookmarked: boolean;
+  variantBadge?: string;
+  isAltVariant?: boolean;
   filenameBase: string;
   mesh: CrossSectionMesh;
   polygons: RenderedPolygon[];
@@ -256,7 +259,7 @@ export function computeGlobalVerticalBounds(
   return { minY, maxY };
 }
 
-function buildPatternDefsXml(materials: Material[]): string {
+export function buildPatternDefsXml(materials: Material[]): string {
   const materialIds = new Set(materials.map((m) => m.id));
   const patternMaterials = [
     ...materials,
@@ -313,6 +316,22 @@ const STEP_ACCENT_COLORS: Record<string, string> = {
   anneal: '#9333ea',
 };
 
+export function computeFixedLegendRows(
+  items: BatchStepItem[],
+  legendCols = 4
+): number {
+  let maxRows = 0;
+  for (const item of items) {
+    const usedMatIds = new Set<string>();
+    for (const poly of item.polygons) {
+      usedMatIds.add(poly.materialId);
+    }
+    const rows = usedMatIds.size > 0 ? Math.ceil(usedMatIds.size / legendCols) : 0;
+    if (rows > maxRows) maxRows = rows;
+  }
+  return maxRows;
+}
+
 export function renderBatchStepSvg(
   item: BatchStepItem,
   flow: ProcessFlow,
@@ -338,11 +357,16 @@ export function renderBatchStepSvg(
   );
 
   const legendCols = 4;
-  const legendRows =
+  const naturalLegendRows =
     options.showLegend && legendMaterials.length > 0
       ? Math.ceil(legendMaterials.length / legendCols)
       : 0;
-  const legendBlockH = legendRows > 0 ? 34 + legendRows * 22 : 0;
+  const effectiveLegendRows = options.showLegend
+    ? options.fixedLegendRows !== undefined
+      ? Math.max(0, options.fixedLegendRows, naturalLegendRows)
+      : naturalLegendRows
+    : 0;
+  const legendBlockH = effectiveLegendRows > 0 ? 34 + effectiveLegendRows * 22 : 0;
   const svgHeight = viewportTop + viewportH + axesPadBottom + legendBlockH + 10;
 
   // Determine vertical bounds
@@ -422,16 +446,48 @@ export function renderBatchStepSvg(
 
   // Header Banner
   if (options.showHeader) {
+    const rightMetaX = svgWidth - 20;
+    const badgeFill = item.isAltVariant
+      ? isPaper
+        ? '#ede9fe'
+        : '#2e1065'
+      : isPaper
+      ? '#e0f2fe'
+      : '#0c4a6e';
+    const badgeStroke = item.isAltVariant ? '#7c3aed' : accentColor;
+    const badgeText = item.isAltVariant
+      ? isPaper
+        ? '#6d28d9'
+        : '#ddd6fe'
+      : isPaper
+      ? '#0369a1'
+      : '#bae6fd';
+    const varBadgeXml = item.variantBadge
+      ? (() => {
+          const clipped =
+            item.variantBadge.length > 26
+              ? `${item.variantBadge.slice(0, 24)}…`
+              : item.variantBadge;
+          const bw = Math.min(210, Math.max(72, clipped.length * 6.4 + 16));
+          const bx = rightMetaX - 135 - bw;
+          return (
+            `<rect x="${bx.toFixed(1)}" y="13" width="${bw.toFixed(1)}" height="20" rx="5" fill="${badgeFill}" stroke="${badgeStroke}" stroke-width="0.9" />` +
+            `<text x="${(bx + bw / 2).toFixed(1)}" y="26.5" text-anchor="middle" fill="${badgeText}" font-size="10" font-weight="700" font-family="JetBrains Mono, ui-monospace, monospace">${escapeXml(clipped)}</text>`
+          );
+        })()
+      : '';
+
     parts.push(
       `<rect x="0" y="0" width="${svgWidth}" height="${headerH}" fill="${bgHeader}" />`,
       `<line x1="0" y1="${headerH}" x2="${svgWidth}" y2="${headerH}" stroke="${borderCol}" stroke-width="1" />`,
-      `<rect x="0" y="0" width="6" height="${headerH}" fill="${accentColor}" />`,
-      `<rect x="20" y="13" width="68" height="20" rx="5" fill="${isPaper ? '#e0f2fe' : '#0c4a6e'}" stroke="${accentColor}" stroke-width="0.8" />`,
-      `<text x="54" y="26.5" text-anchor="middle" fill="${isPaper ? '#0369a1' : '#bae6fd'}" font-size="11" font-weight="700" font-family="JetBrains Mono, ui-monospace, monospace">${item.stepNumber === 0 ? 'INIT' : `STEP ${item.indexLabel}`}</text>`,
+      `<rect x="0" y="0" width="6" height="${headerH}" fill="${item.isAltVariant ? '#7c3aed' : accentColor}" />`,
+      `<rect x="20" y="13" width="68" height="20" rx="5" fill="${badgeFill}" stroke="${badgeStroke}" stroke-width="0.8" />`,
+      `<text x="54" y="26.5" text-anchor="middle" fill="${badgeText}" font-size="11" font-weight="700" font-family="JetBrains Mono, ui-monospace, monospace">${item.stepNumber === 0 ? 'INIT' : `STEP ${item.indexLabel}`}</text>`,
       `<text x="100" y="27" fill="${titleColor}" font-size="15" font-weight="700" font-family="Plus Jakarta Sans, system-ui, sans-serif">${escapeXml(item.title)}</text>`,
       `<text x="100" y="45" fill="${subColor}" font-size="11" font-family="JetBrains Mono, ui-monospace, monospace">${escapeXml(item.subtitle)}</text>`,
-      `<text x="${svgWidth - 20}" y="27" text-anchor="end" fill="${subColor}" font-size="10.5" font-family="JetBrains Mono, ui-monospace, monospace">W: ${(waferWidth / 1000).toFixed(2)} µm</text>`,
-      `<text x="${svgWidth - 20}" y="45" text-anchor="end" fill="${subColor}" font-size="10.5" font-family="JetBrains Mono, ui-monospace, monospace">H: ${escapeXml(formatThickness(item.mesh.maxY - item.mesh.minY, options.thicknessUnit))}</text>`
+      varBadgeXml,
+      `<text x="${rightMetaX}" y="27" text-anchor="end" fill="${subColor}" font-size="10.5" font-family="JetBrains Mono, ui-monospace, monospace">W: ${(waferWidth / 1000).toFixed(2)} µm</text>`,
+      `<text x="${rightMetaX}" y="45" text-anchor="end" fill="${subColor}" font-size="10.5" font-family="JetBrains Mono, ui-monospace, monospace">H: ${escapeXml(formatThickness(item.mesh.maxY - item.mesh.minY, options.thicknessUnit))}</text>`
     );
   }
 
@@ -568,7 +624,7 @@ export function renderBatchStepSvg(
   }
 
   // Materials Legend
-  if (options.showLegend && legendMaterials.length > 0) {
+  if (options.showLegend && effectiveLegendRows > 0) {
     const legendY = viewportTop + viewportH + axesPadBottom + 4;
     const colW = (svgWidth - 40) / legendCols;
     parts.push(

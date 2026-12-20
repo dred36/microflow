@@ -208,6 +208,9 @@ export function wrapFlowAsProject(
     ...(normalizedFlow.activeFlowVariantId
       ? { activeFlowVariantId: normalizedFlow.activeFlowVariantId }
       : {}),
+    ...(normalizedFlow.docExportSettings
+      ? { docExportSettings: normalizedFlow.docExportSettings }
+      : {}),
   };
 }
 
@@ -767,6 +770,9 @@ export function flattenFlowForStandaloneExport(
     ...(project.activeFlowVariantId
       ? { activeFlowVariantId: project.activeFlowVariantId }
       : {}),
+    ...(project.docExportSettings
+      ? { docExportSettings: project.docExportSettings }
+      : {}),
   });
   return sanitizeFlowVariants(baseExportFlow);
 }
@@ -960,6 +966,9 @@ export function normalizeLoadedProjectOrFlow(
         ...(mergedSpecs.length > 0 ? { specifications: mergedSpecs } : {}),
         ...(mergedFlowVariants.length > 0 ? { flowVariants: mergedFlowVariants } : {}),
         ...(resolvedActiveFvId ? { activeFlowVariantId: resolvedActiveFvId } : {}),
+        ...(rawProj.docExportSettings && typeof rawProj.docExportSettings === 'object'
+          ? { docExportSettings: rawProj.docExportSettings }
+          : {}),
       })
     );
 

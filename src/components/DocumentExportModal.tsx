@@ -25,15 +25,29 @@ import {
   Layers,
   Move,
   RotateCcw,
+  GitBranch,
+  GitMerge,
 } from 'lucide-react';
 import {
   ProcessFlow,
+  ProcessProject,
   ProcessSpecification,
+  ProjectDocExportSettings,
   SimulationProjectContext,
 } from '../types/microfab';
 import { ThicknessUnit } from '../lib/units';
 import { CustomZZonesConfig } from '../lib/piecewiseZScale';
-import { renderBatchStepSvg } from '../lib/batchExportUtils';
+import { computeFixedLegendRows, renderBatchStepSvg } from '../lib/batchExportUtils';
+import { renderFlowchartSvg } from '../lib/flowchartExportRenderer';
+import {
+  buildSimulationProjectContext,
+  getSubstrateRoleLabel,
+  wrapFlowAsProject,
+} from '../lib/projectUtils';
+import {
+  doesProjectMatchFlowVariant,
+  getEffectiveProjectFlowVariants,
+} from '../lib/variantUtils';
 import {
   BUILTIN_DOC_TEMPLATES,
   DEFAULT_DOC_TEMPLATE,
@@ -45,6 +59,7 @@ import {
   DocRect,
   DocStepsPerPage,
   DocTemplateConfig,
+  buildFlowchartExportOptions,
   exportDocumentPdf,
   exportDocumentPptx,
   buildDocumentPages,
@@ -57,10 +72,13 @@ import {
 
 interface DocumentExportModalProps {
   flow: ProcessFlow;
+  project?: ProcessProject;
+  activeSubstrateId?: string;
   thicknessUnit: ThicknessUnit;
   projectContext?: SimulationProjectContext;
   specifications?: ProcessSpecification[];
   customZConfig?: CustomZZonesConfig;
+  onSaveDocExportSettings?: (settings: ProjectDocExportSettings) => void;
   onClose: () => void;
 }
 
@@ -77,17 +95,153 @@ const PAGE_SIZE_OPTIONS: Array<{ value: DocPageSize; label: string }> = [
 
 export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
   flow,
+  project,
+  activeSubstrateId,
   thicknessUnit,
   projectContext,
   specifications,
   customZConfig,
+  onSaveDocExportSettings,
   onClose,
 }) => {
+  const initialSavedConfig = project?.docExportSettings;
   const [savedTemplates, setSavedTemplates] = useState<DocTemplateConfig[]>(() => loadSavedDocTemplates());
-  const [template, setTemplate] = useState<DocTemplateConfig>(() => ({ ...DEFAULT_DOC_TEMPLATE }));
+  const [template, setTemplate] = useState<DocTemplateConfig>(() => {
+    const savedTpl = initialSavedConfig?.template;
+    if (!savedTpl) return { ...DEFAULT_DOC_TEMPLATE };
+    return {
+      ...DEFAULT_DOC_TEMPLATE,
+      ...savedTpl,
+      layoutOverrides: savedTpl.layoutOverrides
+        ? { ...savedTpl.layoutOverrides }
+        : undefined,
+    };
+  });
   const [newTemplateName, setNewTemplateName] = useState('');
   const [showSaveTemplateInput, setShowSaveTemplateInput] = useState(false);
   const [templateSavedToast, setTemplateSavedToast] = useState<string | null>(null);
+
+  const effectiveProject = useMemo<ProcessProject>(() => {
+    if (!project || project.substrates.length === 0) {
+      return wrapFlowAsProject(flow);
+    }
+    const targetActId = activeSubstrateId || project.activeSubstrateId;
+    return {
+      ...project,
+      substrates: project.substrates.map((s) =>
+        s.id === targetActId ? { ...s, flow } : s
+      ),
+    };
+  }, [project, flow, activeSubstrateId]);
+
+  const effectiveProjectContext = useMemo<SimulationProjectContext>(
+    () => projectContext || buildSimulationProjectContext(effectiveProject),
+    [projectContext, effectiveProject]
+  );
+
+  const [selectedSubstrateIds, setSelectedSubstrateIds] = useState<string[]>(() => {
+    const allIds = effectiveProject.substrates.map((s) => s.id);
+    const savedIds = initialSavedConfig?.selectedSubstrateIds;
+    if (Array.isArray(savedIds) && savedIds.length > 0) {
+      const validSet = new Set(allIds);
+      const kept = savedIds.filter((id) => validSet.has(id));
+      if (kept.length > 0) return kept;
+    }
+    return allIds;
+  });
+
+  useEffect(() => {
+    const validIds = new Set(effectiveProject.substrates.map((s) => s.id));
+    setSelectedSubstrateIds((prev) => {
+      const kept = prev.filter((id) => validIds.has(id));
+      if (kept.length > 0) return kept;
+      return effectiveProject.substrates.map((s) => s.id);
+    });
+  }, [effectiveProject.substrates]);
+
+  const selectedSubstrates = useMemo(() => {
+    const picked = effectiveProject.substrates.filter((s) =>
+      selectedSubstrateIds.includes(s.id)
+    );
+    if (picked.length > 0) return picked;
+    const actId = activeSubstrateId || effectiveProject.activeSubstrateId;
+    const fallback =
+      effectiveProject.substrates.find((s) => s.id === actId) ||
+      effectiveProject.substrates[0];
+    return fallback ? [fallback] : [];
+  }, [effectiveProject, selectedSubstrateIds, activeSubstrateId]);
+
+  const flowVariants = useMemo(
+    () => getEffectiveProjectFlowVariants(effectiveProject),
+    [effectiveProject]
+  );
+
+  const hasStepVariants = useMemo(
+    () =>
+      effectiveProject.substrates.some((s) =>
+        s.flow.steps.some((st) => st.enabled && (st.variants?.length || 0) > 1)
+      ),
+    [effectiveProject]
+  );
+
+  const liveFlowVariantId = useMemo(() => {
+    if (flowVariants.length === 0) return null;
+    if (effectiveProject.activeFlowVariantId) {
+      const active = flowVariants.find((fv) => fv.id === effectiveProject.activeFlowVariantId);
+      if (active && doesProjectMatchFlowVariant(effectiveProject, active)) {
+        return active.id;
+      }
+    }
+    const matching = flowVariants.find((fv) => doesProjectMatchFlowVariant(effectiveProject, fv));
+    return matching?.id || null;
+  }, [effectiveProject, flowVariants]);
+
+  const [selectedFlowVariantIds, setSelectedFlowVariantIds] = useState<string[]>(() => {
+    const initVariants = getEffectiveProjectFlowVariants(effectiveProject);
+    if (initVariants.length === 0) return [];
+    const savedIds = initialSavedConfig?.selectedFlowVariantIds;
+    if (Array.isArray(savedIds) && savedIds.length > 0) {
+      const validSet = new Set(initVariants.map((fv) => fv.id));
+      const kept = savedIds.filter((id) => validSet.has(id));
+      if (kept.length > 0) return kept;
+    }
+    const activeMatch = initVariants.find(
+      (fv) =>
+        fv.id === effectiveProject.activeFlowVariantId &&
+        doesProjectMatchFlowVariant(effectiveProject, fv)
+    );
+    if (activeMatch) return [activeMatch.id];
+    const anyMatch = initVariants.find((fv) => doesProjectMatchFlowVariant(effectiveProject, fv));
+    return [anyMatch?.id || initVariants[0].id];
+  });
+
+  useEffect(() => {
+    if (flowVariants.length === 0) {
+      setSelectedFlowVariantIds((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    const validIds = new Set(flowVariants.map((fv) => fv.id));
+    setSelectedFlowVariantIds((prev) => {
+      const kept = prev.filter((id) => validIds.has(id));
+      if (kept.length > 0) return kept;
+      return [liveFlowVariantId || effectiveProject.activeFlowVariantId || flowVariants[0].id].filter((id) =>
+        validIds.has(id)
+      );
+    });
+  }, [flowVariants, liveFlowVariantId, effectiveProject.activeFlowVariantId]);
+
+  const selectedFlowVariants = useMemo(
+    () => flowVariants.filter((fv) => selectedFlowVariantIds.includes(fv.id)),
+    [flowVariants, selectedFlowVariantIds]
+  );
+
+  const documentTitle = useMemo(
+    () =>
+      selectedSubstrates.length > 1
+        ? effectiveProject.title || flow.title
+        : selectedSubstrates[0]?.flow.title || flow.title,
+    [selectedSubstrates, effectiveProject.title, flow.title]
+  );
 
   const [previewIndex, setPreviewIndex] = useState(0);
   const [mobileTab, setMobileTab] = useState<'settings' | 'preview'>('settings');
@@ -101,9 +255,52 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 800, h: 520 });
 
   const [editLayout, setEditLayout] = useState(false);
-  const [syncSameSlideType, setSyncSameSlideType] = useState(true);
+  const [syncSameSlideType, setSyncSameSlideType] = useState<boolean>(
+    () => initialSavedConfig?.syncSameSlideType ?? true
+  );
   const [selectedObjKey, setSelectedObjKey] = useState<string | null>(null);
   const [logoNaturalSize, setLogoNaturalSize] = useState<{ w: number; h: number } | null>(null);
+
+  // Persist current export configuration back into the project (debounced + flushed on close)
+  const onSaveDocExportSettingsRef = useRef(onSaveDocExportSettings);
+  onSaveDocExportSettingsRef.current = onSaveDocExportSettings;
+  const latestExportSettingsRef = useRef<ProjectDocExportSettings>({
+    template,
+    selectedSubstrateIds,
+    selectedFlowVariantIds,
+    syncSameSlideType,
+  });
+  latestExportSettingsRef.current = {
+    template,
+    selectedSubstrateIds,
+    selectedFlowVariantIds,
+    syncSameSlideType,
+  };
+  const didMountPersistRef = useRef(false);
+  const hasPendingPersistRef = useRef(false);
+
+  useEffect(() => {
+    if (!didMountPersistRef.current) {
+      didMountPersistRef.current = true;
+      return;
+    }
+    if (!onSaveDocExportSettingsRef.current) return;
+    hasPendingPersistRef.current = true;
+    const timer = window.setTimeout(() => {
+      hasPendingPersistRef.current = false;
+      onSaveDocExportSettingsRef.current?.(latestExportSettingsRef.current);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [template, selectedSubstrateIds, selectedFlowVariantIds, syncSameSlideType]);
+
+  useEffect(() => {
+    return () => {
+      if (hasPendingPersistRef.current && onSaveDocExportSettingsRef.current) {
+        hasPendingPersistRef.current = false;
+        onSaveDocExportSettingsRef.current(latestExportSettingsRef.current);
+      }
+    };
+  }, []);
 
   const allTemplates = useMemo(
     () => [...BUILTIN_DOC_TEMPLATES, ...savedTemplates],
@@ -170,11 +367,57 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
   };
 
   const docData = useMemo(
-    () => buildDocumentPages(flow, template, thicknessUnit, projectContext, specifications),
-    [flow, template, thicknessUnit, projectContext, specifications]
+    () =>
+      buildDocumentPages(
+        flow,
+        template,
+        thicknessUnit,
+        effectiveProjectContext,
+        specifications ?? effectiveProject.specifications,
+        selectedSubstrates,
+        {
+          title: effectiveProject.title,
+          description: effectiveProject.description,
+        },
+        {
+          project: effectiveProject,
+          selectedFlowVariants,
+        }
+      ),
+    [
+      flow,
+      template,
+      thicknessUnit,
+      effectiveProjectContext,
+      specifications,
+      effectiveProject,
+      selectedSubstrates,
+      selectedFlowVariants,
+    ]
   );
 
   const pages = docData.pages;
+  const currentPage: DocPage | undefined = pages[previewIndex];
+
+  const flowchartPreviewSvg = useMemo(() => {
+    if (!currentPage || currentPage.kind !== 'flowchart' || currentPage.substrates.length === 0) {
+      return null;
+    }
+    const fcOpts = buildFlowchartExportOptions(
+      currentPage.substrates,
+      template,
+      thicknessUnit,
+      currentPage.projectContext ?? effectiveProjectContext,
+      customZConfig,
+      template.graphicMode === 'svg',
+      {
+        includeAltVariants: currentPage.includeAltVariants,
+        compareFlowVariants: currentPage.compareFlowVariants,
+      }
+    );
+    return renderFlowchartSvg(fcOpts).svg;
+  }, [currentPage, template, thicknessUnit, effectiveProjectContext, customZConfig]);
+
   const dims = getPageDimensionsInches(template.pageSize);
 
   const INCH = 96;
@@ -437,7 +680,11 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
     );
   };
 
-  const currentPage: DocPage | undefined = pages[previewIndex];
+  const fixedLegendRows = useMemo(
+    () =>
+      template.showLegend ? computeFixedLegendRows(docData.stepItems) : 0,
+    [template.showLegend, docData.stepItems]
+  );
 
   const batchPreviewOpts = useMemo(
     () => ({
@@ -450,12 +697,13 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
       showHeader: true,
       showAxes: template.showAxes,
       showLegend: template.showLegend,
+      fixedLegendRows,
       sharedScale: template.sharedScale,
       zScaleMode: template.zScaleMode,
       customZConfig,
       thicknessUnit,
     }),
-    [template, thicknessUnit, customZConfig]
+    [template, thicknessUnit, customZConfig, fixedLegendRows]
   );
 
   const handleExport = async () => {
@@ -477,7 +725,9 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
               thicknessUnit,
               docData.globalBounds,
               setProgress,
-              customZConfig
+              customZConfig,
+              effectiveProjectContext,
+              documentTitle
             )
           : await exportDocumentPdf(
               flow,
@@ -486,7 +736,9 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
               thicknessUnit,
               docData.globalBounds,
               setProgress,
-              customZConfig
+              customZConfig,
+              effectiveProjectContext,
+              documentTitle
             );
       setSuccessMsg(`Downloaded ${filename}`);
     } catch (err) {
@@ -507,8 +759,14 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
     switch (p.kind) {
       case 'cover':
         return 'Cover';
-      case 'steps':
-        return p.items.length === 1 ? `${p.items[0].indexLabel}` : p.pageIndexLabel;
+      case 'flowchart': {
+        const suffix = p.titleLabel.includes(' · ') ? p.titleLabel.split(' · ').slice(1).join(' · ') : '';
+        return suffix && selectedFlowVariants.length > 1 ? `Flow Chart · ${suffix}` : 'Flow Chart';
+      }
+      case 'steps': {
+        const subTag = p.substrateName ? `${p.substrateName} · ` : '';
+        return p.items.length === 1 ? `${subTag}${p.items[0].indexLabel}` : p.pageIndexLabel;
+      }
       case 'params':
         return p.chunkLabel;
       case 'specs':
@@ -539,7 +797,9 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                 Export Report Studio (PPTX / PDF)
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
-                {flow.title} · Live preview &amp; reusable templates
+                {documentTitle}
+                {selectedSubstrates.length > 1 ? ` · ${selectedSubstrates.length} wafers` : ''}
+                {selectedFlowVariants.length > 1 ? ` · ${selectedFlowVariants.length} variants` : ''} · Live preview &amp; reusable templates
               </p>
             </div>
           </div>
@@ -620,6 +880,11 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                           {t.name}
                         </option>
                       ))}
+                    </optgroup>
+                  )}
+                  {!allTemplates.some((t) => t.id === template.id) && (
+                    <optgroup label="Project Saved Template">
+                      <option value={template.id}>{template.name || 'Saved Template'}</option>
                     </optgroup>
                   )}
                 </select>
@@ -1000,15 +1265,350 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
               </div>
             </section>
 
+            {/* Multi-Wafer Substrates Selection */}
+            {effectiveProject.substrates.length > 1 && (
+              <section className="space-y-2 pt-3 border-t border-slate-800">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    <Layers className="w-3.5 h-3.5 text-sky-400" />
+                    Wafers ({selectedSubstrates.length}/{effectiveProject.substrates.length})
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedSubstrateIds(effectiveProject.substrates.map((s) => s.id));
+                        setErrorMsg(null);
+                        setSuccessMsg(null);
+                      }}
+                      className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300 border border-slate-700"
+                    >
+                      All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const actId = activeSubstrateId || effectiveProject.activeSubstrateId;
+                        if (actId) {
+                          setSelectedSubstrateIds([actId]);
+                          setErrorMsg(null);
+                          setSuccessMsg(null);
+                        }
+                      }}
+                      className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300 border border-slate-700"
+                    >
+                      Active
+                    </button>
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  {effectiveProject.substrates.map((sub) => {
+                    const checked = selectedSubstrateIds.includes(sub.id);
+                    const isOnlyChecked = checked && selectedSubstrateIds.length <= 1;
+                    const enabledCount = sub.flow.steps.filter((s) => s.enabled).length;
+                    return (
+                      <label
+                        key={sub.id}
+                        className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border text-[11.5px] cursor-pointer transition-colors ${
+                          checked
+                            ? 'bg-slate-950/90 border-slate-700 text-slate-100'
+                            : 'bg-slate-950/30 border-slate-800/70 text-slate-500'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={isOnlyChecked}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedSubstrateIds((prev) =>
+                                  prev.includes(sub.id) ? prev : [...prev, sub.id]
+                                );
+                              } else if (selectedSubstrateIds.length > 1) {
+                                setSelectedSubstrateIds((prev) =>
+                                  prev.filter((id) => id !== sub.id)
+                                );
+                              }
+                              setErrorMsg(null);
+                              setSuccessMsg(null);
+                            }}
+                            className="accent-sky-500 shrink-0"
+                          />
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: sub.color || '#38bdf8' }}
+                          />
+                          <span className="truncate font-medium">{sub.name}</span>
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                          {getSubstrateRoleLabel(sub.role)} · {enabledCount}s
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* Process Flow Variants Selection */}
+            {flowVariants.length > 0 && (
+              <section className="space-y-2 pt-3 border-t border-slate-800">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    <GitMerge className="w-3.5 h-3.5 text-purple-400" />
+                    Process Variants ({selectedFlowVariants.length}/{flowVariants.length})
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedFlowVariantIds(flowVariants.map((fv) => fv.id));
+                        setErrorMsg(null);
+                        setSuccessMsg(null);
+                      }}
+                      className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300 border border-slate-700"
+                    >
+                      All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetId =
+                          liveFlowVariantId ||
+                          effectiveProject.activeFlowVariantId ||
+                          flowVariants[0]?.id;
+                        if (targetId) {
+                          setSelectedFlowVariantIds([targetId]);
+                          setErrorMsg(null);
+                          setSuccessMsg(null);
+                        }
+                      }}
+                      className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300 border border-slate-700"
+                    >
+                      Active
+                    </button>
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  {flowVariants.map((fv) => {
+                    const checked = selectedFlowVariantIds.includes(fv.id);
+                    const isOnlyChecked = checked && selectedFlowVariantIds.length <= 1;
+                    const isLive = fv.id === liveFlowVariantId;
+                    const isActive = fv.id === effectiveProject.activeFlowVariantId;
+                    return (
+                      <label
+                        key={fv.id}
+                        className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border text-[11.5px] cursor-pointer transition-colors ${
+                          checked
+                            ? 'bg-slate-950/90 border-slate-700 text-slate-100'
+                            : 'bg-slate-950/30 border-slate-800/70 text-slate-500'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={isOnlyChecked}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedFlowVariantIds((prev) =>
+                                  prev.includes(fv.id) ? prev : [...prev, fv.id]
+                                );
+                              } else if (selectedFlowVariantIds.length > 1) {
+                                setSelectedFlowVariantIds((prev) =>
+                                  prev.filter((id) => id !== fv.id)
+                                );
+                              }
+                              setErrorMsg(null);
+                              setSuccessMsg(null);
+                            }}
+                            className="accent-purple-500 shrink-0"
+                          />
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: fv.color || '#9333ea' }}
+                          />
+                          <span className="truncate font-medium">{fv.name}</span>
+                        </div>
+                        {(isLive || isActive) && (
+                          <span
+                            className={`text-[9.5px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded shrink-0 ${
+                              isLive
+                                ? 'bg-emerald-950/80 text-emerald-300 border border-emerald-700/60'
+                                : 'bg-purple-950/80 text-purple-300 border border-purple-700/60'
+                            }`}
+                          >
+                            {isLive ? 'Live' : 'Active'}
+                          </span>
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+                {selectedFlowVariants.length > 1 && (
+                  <p className="text-[10.5px] leading-snug text-purple-300/90 bg-purple-950/30 border border-purple-800/40 rounded-lg px-2 py-1">
+                    {selectedSubstrates.length === 1
+                      ? 'Flowchart compares all selected routes side-by-side, followed by cross-sections and parameter tables per route.'
+                      : 'Exports a flowchart, cross-sections, and parameter table for each selected route across your chosen wafers.'}
+                  </p>
+                )}
+              </section>
+            )}
+
             {/* Included Sections */}
             <section className="space-y-1.5 pt-3 border-t border-slate-800">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 pb-1">
                 <ListChecks className="w-3.5 h-3.5 text-sky-400" />
                 Included Sections
               </div>
+              <label className="flex items-center justify-between cursor-pointer py-0.5 text-slate-300">
+                <span>Cover Slide / Page</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(template.includeCover)}
+                  onChange={(e) => updateTemplate('includeCover', e.target.checked)}
+                  className="accent-sky-500"
+                />
+              </label>
+
+              <label className="flex items-center justify-between cursor-pointer py-0.5 text-slate-300">
+                <span className="flex items-center gap-1.5">
+                  <GitBranch className="w-3.5 h-3.5 text-sky-400" />
+                  Process Flow Chart Overview
+                </span>
+                <input
+                  type="checkbox"
+                  checked={template.includeFlowchart !== false}
+                  onChange={(e) => updateTemplate('includeFlowchart', e.target.checked)}
+                  className="accent-sky-500"
+                />
+              </label>
+
+              {template.includeFlowchart !== false && (() => {
+                const fcMode = template.flowchartMode || 'horizontal';
+                const isSnake = fcMode === 'snake-2' || fcMode === 'snake-3';
+                const currentCols = Math.max(
+                  2,
+                  Math.min(12, template.flowchartCols ?? (fcMode === 'snake-2' ? 2 : 3))
+                );
+                const applySnakeCols = (raw: number) => {
+                  const clamped = Math.max(2, Math.min(12, Math.round(raw)));
+                  setTemplate((prev) => ({
+                    ...prev,
+                    flowchartMode: clamped === 2 ? 'snake-2' : 'snake-3',
+                    flowchartCols: clamped,
+                  }));
+                  setErrorMsg(null);
+                  setSuccessMsg(null);
+                };
+                return (
+                  <div className="ml-2 pl-2.5 border-l border-slate-800 space-y-2 py-1">
+                    <div className="grid grid-cols-3 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => updateTemplate('flowchartMode', 'horizontal')}
+                        className={`px-2 py-1 rounded border text-[10.5px] font-medium transition-colors ${
+                          fcMode === 'horizontal'
+                            ? 'bg-sky-600/25 border-sky-500 text-sky-200'
+                            : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Horizontal
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateTemplate('flowchartMode', 'vertical')}
+                        className={`px-2 py-1 rounded border text-[10.5px] font-medium transition-colors ${
+                          fcMode === 'vertical'
+                            ? 'bg-sky-600/25 border-sky-500 text-sky-200'
+                            : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Vertical
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!isSnake) {
+                            applySnakeCols(currentCols);
+                          }
+                        }}
+                        className={`px-2 py-1 rounded border text-[10.5px] font-medium transition-colors ${
+                          isSnake
+                            ? 'bg-sky-600/25 border-sky-500 text-sky-200'
+                            : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Snake Grid
+                      </button>
+                    </div>
+
+                    {isSnake && (
+                      <div className="flex items-center justify-between gap-2 bg-slate-950/60 border border-slate-800 rounded-lg px-2 py-1.5">
+                        <span className="text-[11px] text-slate-400 shrink-0">Columns</span>
+                        <div className="flex items-center gap-1 min-w-0">
+                          {[2, 3, 4, 5, 6].map((n) => (
+                            <button
+                              key={n}
+                              type="button"
+                              onClick={() => applySnakeCols(n)}
+                              className={`w-5 h-5 rounded text-[10.5px] font-mono border transition-colors ${
+                                currentCols === n
+                                  ? 'bg-sky-600/30 border-sky-500 text-sky-200'
+                                  : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              {n}
+                            </button>
+                          ))}
+                          <input
+                            type="number"
+                            min={2}
+                            max={12}
+                            step={1}
+                            value={currentCols}
+                            onChange={(e) => {
+                              const parsed = parseInt(e.target.value, 10);
+                              if (Number.isFinite(parsed)) {
+                                applySnakeCols(parsed);
+                              }
+                            }}
+                            aria-label="Flowchart columns"
+                            className="w-11 ml-0.5 bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-[10.5px] font-mono text-center text-slate-100 focus:outline-none focus:border-sky-500"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <label className="flex items-center justify-between cursor-pointer text-[11px] text-slate-400">
+                      <span>Group steps by Process Block</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(template.flowchartGroupByBlock)}
+                        onChange={(e) => updateTemplate('flowchartGroupByBlock', e.target.checked)}
+                        className="accent-sky-500"
+                      />
+                    </label>
+                    {template.flowchartGroupByBlock && (
+                      <label className="flex items-center justify-between cursor-pointer text-[11px] text-slate-400 pl-3">
+                        <span>Hide step list inside blocks</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(template.flowchartHideBlockSteps)}
+                          onChange={(e) =>
+                            updateTemplate('flowchartHideBlockSteps', e.target.checked)
+                          }
+                          className="accent-sky-500"
+                        />
+                      </label>
+                    )}
+                  </div>
+                );
+              })()}
+
               {(
                 [
-                  ['includeCover', 'Cover Slide / Page'],
                   ['includeSubstrate', 'Initial Substrate Cross-Section'],
                   ['includeSteps', 'Process Step Cross-Sections'],
                   ['includeParamsTable', 'Process Parameters Table'],
@@ -1026,6 +1626,36 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                   />
                 </label>
               ))}
+
+              <label
+                className={`flex items-center justify-between py-0.5 ${
+                  hasStepVariants ? 'cursor-pointer text-slate-300' : 'cursor-not-allowed text-slate-500'
+                }`}
+                title={
+                  !hasStepVariants
+                    ? 'No steps define alternate variants in this project'
+                    : selectedFlowVariants.length > 1
+                    ? 'When comparing multiple process variants, alternate branch expansion is disabled on individual route slides'
+                    : 'Show alternate step variant branches on flowcharts, extra cross-section slides, and table rows'
+                }
+              >
+                <span className="flex items-center gap-1.5">
+                  <GitBranch className="w-3.5 h-3.5 text-purple-400" />
+                  <span>Include Step Variant Branches</span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={template.includeStepVariants !== false}
+                  disabled={!hasStepVariants}
+                  onChange={(e) => updateTemplate('includeStepVariants', e.target.checked)}
+                  className="accent-purple-500"
+                />
+              </label>
+              {hasStepVariants && selectedFlowVariants.length > 1 && (
+                <p className="text-[10.5px] leading-snug text-slate-400 pl-5">
+                  Alt-step expansion is skipped while comparing multiple process variants; active variant badges remain shown.
+                </p>
+              )}
             </section>
           </aside>
 
@@ -1135,6 +1765,8 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                         case 'table:params':
                         case 'table:specs':
                           return { x: 0.45, y: 0.85, w: dims.width - 0.9, h: Math.max(1.2, dims.height - 1.4) };
+                        case 'flowchart:canvas':
+                          return { x: 0.45, y: 0.82, w: dims.width - 0.9, h: dims.height - 1.38 };
                         default: {
                           if (selectedObjKey.startsWith('step:') && currentPage.kind === 'steps') {
                             const idx = Number(selectedObjKey.split(':')[2]) || 0;
@@ -1338,7 +1970,7 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                               style={{ gap: 0.2 * INCH }}
                             >
                               {[
-                                { label: 'SUBSTRATE', value: currentPage.waferLabel },
+                                { label: currentPage.waferCardLabel || 'SUBSTRATE', value: currentPage.waferLabel },
                                 { label: 'ENABLED STEPS', value: String(currentPage.stepCount) },
                                 { label: 'PHOTOMASKS', value: String(currentPage.maskCount) },
                                 { label: 'PROCESS SPECS', value: String(currentPage.specCount) },
@@ -1422,9 +2054,11 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                         h: 0.24,
                       });
                       const sectionLabel =
-                        currentPage.kind === 'steps'
+                        currentPage.kind === 'flowchart'
+                          ? currentPage.titleLabel
+                          : currentPage.kind === 'steps'
                           ? currentPage.items.length === 1
-                            ? `${currentPage.items[0].indexLabel} · ${currentPage.items[0].title}`
+                            ? `${currentPage.substrateName ? `${currentPage.substrateName} · ` : ''}${currentPage.items[0].indexLabel} · ${currentPage.items[0].title}`
                             : currentPage.pageIndexLabel
                           : currentPage.chunkLabel;
 
@@ -1461,7 +2095,7 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                                 fontSize: (template.format === 'pptx' ? 9 : 8.5) * (96 / 72),
                               }}
                             >
-                              {template.headerText || flow.title}
+                              {template.headerText || documentTitle}
                             </div>
                           )}
                           {renderEditableBox(
@@ -1479,6 +2113,29 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                           )}
 
                           {/* Page Content */}
+                          {currentPage.kind === 'flowchart' && flowchartPreviewSvg && (() => {
+                            const r = resolveDocElementRect(ov, 'flowchart:canvas', {
+                              x: 0.45,
+                              y: 0.82,
+                              w: dims.width - 0.9,
+                              h: dims.height - 1.38,
+                            });
+                            return renderEditableBox(
+                              'flowchart:canvas',
+                              'Process Flow Chart',
+                              r,
+                              <div
+                                className="w-full h-full flex items-center justify-center overflow-hidden pointer-events-none"
+                                dangerouslySetInnerHTML={{
+                                  __html: flowchartPreviewSvg.replace(
+                                    '<svg ',
+                                    '<svg style="width:100%;height:100%;object-fit:contain;" '
+                                  ),
+                                }}
+                              />
+                            );
+                          })()}
+
                           {currentPage.kind === 'steps' && (() => {
                             const rects = getGridRects(
                               0.45,
@@ -1493,9 +2150,9 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                               const r = resolveDocElementRect(ov, key, rects[i]);
                               const rendered = renderBatchStepSvg(
                                 item,
-                                flow,
+                                currentPage.flow || flow,
                                 batchPreviewOpts,
-                                docData.globalBounds
+                                currentPage.globalBounds ?? docData.globalBounds
                               );
                               return renderEditableBox(
                                 key,
@@ -1563,11 +2220,17 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                                     </tr>
                                   </thead>
                                   <tbody>
-                                    {currentPage.rows.map((row, idx) => (
+                                    {currentPage.rows.map((row, idx) => {
+                                      const isAltRow = row.title.includes('[Alt:');
+                                      return (
                                       <tr
                                         key={idx}
                                         className={`border-t ${pageBorder} ${
-                                          idx % 2 === 1
+                                          isAltRow
+                                            ? isDark
+                                              ? 'bg-purple-950/35'
+                                              : 'bg-purple-50/75'
+                                            : idx % 2 === 1
                                             ? isDark
                                               ? 'bg-slate-800/60'
                                               : 'bg-slate-50'
@@ -1599,7 +2262,8 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                                           </td>
                                         )}
                                       </tr>
-                                    ))}
+                                      );
+                                    })}
                                   </tbody>
                                 </table>
                               </div>

@@ -4,6 +4,7 @@
  */
 
 import React from 'react';
+import { MicroFlowLogo } from './MicroFlowLogo';
 import {
   X,
   ShieldCheck,
@@ -12,7 +13,6 @@ import {
   Package,
   Globe,
   Wrench,
-  Layers,
   AlertCircle,
   HelpCircle,
 } from 'lucide-react';
@@ -29,9 +29,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose, onOpenHelp }) =
         {/* Header */}
         <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6 sm:py-4 border-b border-slate-800 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="w-9 h-9 rounded-xl bg-gradient-to-tr from-sky-600 to-indigo-500 flex items-center justify-center text-white shadow-md shrink-0">
-              <Layers className="w-4 h-4" />
-            </span>
+            <MicroFlowLogo className="w-9 h-9 shrink-0 drop-shadow-md" />
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-bold text-slate-50 truncate">
                 About MicroFlow CAD

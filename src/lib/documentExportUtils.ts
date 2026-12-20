@@ -6,8 +6,11 @@
 import {
   Material,
   ProcessFlow,
+  ProcessFlowVariant,
+  ProcessProject,
   ProcessSpecification,
   ProcessStep,
+  ProjectSubstrate,
   SimulationProjectContext,
 } from '../types/microfab';
 import { getMaterialById } from './materials';
@@ -15,6 +18,7 @@ import {
   BatchExportOptions,
   BatchStepItem,
   buildBatchStepItems,
+  computeFixedLegendRows,
   computeGlobalVerticalBounds,
   renderBatchStepSvg,
   slugifyFilename,
@@ -25,6 +29,16 @@ import {
   computePiecewiseZTransform,
   subdividePolygonAtBreakpoints,
 } from './piecewiseZScale';
+import { FlowchartMode } from './flowchartLayout';
+import {
+  FlowchartExportOptions,
+  drawFlowchartToPdf,
+  renderFlowchartSvg,
+} from './flowchartExportRenderer';
+import { buildSimulationProjectContext } from './projectUtils';
+import { buildRenderPolygons, simulateCrossSection } from './simulationEngine';
+import { resolveFlowParameters } from './variableUtils';
+import { buildProjectWithFlowVariant, getActiveStepVariant, switchStepVariant } from './variantUtils';
 
 export type DocExportFormat = 'pptx' | 'pdf';
 export type DocGraphicMode = 'png' | 'svg';
@@ -58,6 +72,12 @@ export interface DocTemplateConfig {
   sharedScale: boolean;
   zScaleMode: 'linear' | 'auto-piecewise' | 'custom-piecewise';
   includeCover: boolean;
+  includeFlowchart?: boolean;
+  flowchartMode?: FlowchartMode;
+  flowchartCols?: number;
+  flowchartGroupByBlock?: boolean;
+  flowchartHideBlockSteps?: boolean;
+  includeStepVariants?: boolean;
   includeSubstrate: boolean;
   includeSteps: boolean;
   includeParamsTable: boolean;
@@ -116,6 +136,10 @@ export const DEFAULT_DOC_TEMPLATE: DocTemplateConfig = {
   sharedScale: true,
   zScaleMode: 'linear',
   includeCover: true,
+  includeFlowchart: true,
+  flowchartMode: 'horizontal',
+  flowchartGroupByBlock: false,
+  includeStepVariants: true,
   includeSubstrate: true,
   includeSteps: true,
   includeParamsTable: true,
@@ -231,19 +255,42 @@ export type DocPage =
       title: string;
       subtitle: string;
       waferLabel: string;
+      waferCardLabel?: string;
       stepCount: number;
       maskCount: number;
       specCount: number;
     }
   | {
+      kind: 'flowchart';
+      titleLabel: string;
+      substrates: ProjectSubstrate[];
+      projectContext?: SimulationProjectContext;
+      includeAltVariants?: boolean;
+      compareFlowVariants?: {
+        project: ProcessProject;
+        substrateId: string;
+        variants: ProcessFlowVariant[];
+      };
+    }
+  | {
       kind: 'steps';
       items: BatchStepItem[];
       pageIndexLabel: string;
+      flow: ProcessFlow;
+      globalBounds?: { minY: number; maxY: number };
+      substrateId?: string;
+      substrateName?: string;
+      substrateColor?: string;
+      variantName?: string;
     }
   | {
       kind: 'params';
       rows: DocParamRow[];
       chunkLabel: string;
+      substrateId?: string;
+      substrateName?: string;
+      substrateColor?: string;
+      variantName?: string;
     }
   | {
       kind: 'specs';
@@ -329,110 +376,407 @@ function summarizeStepForTable(
   }
 }
 
+function buildStepItemsWithVariants(
+  rawFlow: ProcessFlow,
+  includeSubstrate: boolean,
+  bookmarkedOnly: boolean,
+  includeAltStepVariants: boolean,
+  thicknessUnit: ThicknessUnit,
+  projectContext?: SimulationProjectContext
+): BatchStepItem[] {
+  const baseItems = buildBatchStepItems(
+    rawFlow,
+    includeSubstrate,
+    bookmarkedOnly,
+    thicknessUnit,
+    projectContext
+  );
+  const resolvedFlow = resolveFlowParameters(rawFlow);
+  const enabledEntries: Array<{ step: ProcessStep; enabledIdx: number }> = [];
+  resolvedFlow.steps.forEach((step) => {
+    if (step.enabled) {
+      enabledEntries.push({ step, enabledIdx: enabledEntries.length });
+    }
+  });
+  const entryByStepId = new Map(enabledEntries.map((e) => [e.step.id, e]));
+
+  const expanded: BatchStepItem[] = [];
+  for (const item of baseItems) {
+    const entry = entryByStepId.get(item.key);
+    const step = entry?.step;
+    const hasVariants = Boolean(step?.variants && step.variants.length > 1);
+    const activeVar = step && hasVariants ? getActiveStepVariant(step) : null;
+
+    if (hasVariants && activeVar) {
+      expanded.push({
+        ...item,
+        variantBadge: `ACTIVE · ${activeVar.name}`,
+      });
+    } else {
+      expanded.push(item);
+    }
+
+    if (includeAltStepVariants && step && entry && hasVariants && step.variants) {
+      const altVars = step.variants.filter((v) => !activeVar || v.id !== activeVar.id);
+      altVars.forEach((variant, vIdx) => {
+        const suffix = vIdx < 26 ? String.fromCharCode(98 + vIdx) : `v${vIdx + 2}`;
+        const variantStep: ProcessStep = {
+          ...switchStepVariant(step, variant.id),
+          enabled: true,
+        };
+        const variantFlow: ProcessFlow = {
+          ...resolvedFlow,
+          steps: resolvedFlow.steps.map((s) => (s.id === step.id ? variantStep : s)),
+        };
+        const vMesh = simulateCrossSection(variantFlow, entry.enabledIdx, projectContext);
+        const vPolys = buildRenderPolygons(vMesh, resolvedFlow.materials);
+        expanded.push({
+          ...item,
+          key: `${item.key}__var_${variant.id}`,
+          indexLabel: `${item.indexLabel}${suffix}`,
+          title: `${variantStep.title || item.title} (${variant.name})`,
+          subtitle: summarizeStepForTable(variantStep, resolvedFlow.materials, thicknessUnit),
+          stepType: variantStep.type,
+          variantBadge: `ALT · ${variant.name}`,
+          isAltVariant: true,
+          filenameBase: `${item.filenameBase}-${slugifyFilename(variant.name, `var-${vIdx + 2}`)}`,
+          mesh: vMesh,
+          polygons: vPolys,
+        });
+      });
+    }
+  }
+  return expanded;
+}
+
 export function buildDocumentPages(
   flow: ProcessFlow,
   template: DocTemplateConfig,
   thicknessUnit: ThicknessUnit,
   projectContext?: SimulationProjectContext,
-  specifications?: ProcessSpecification[]
+  specifications?: ProcessSpecification[],
+  selectedSubstrates?: ProjectSubstrate[],
+  projectMeta?: { title?: string; description?: string },
+  variantOptions?: {
+    project?: ProcessProject;
+    selectedFlowVariants?: ProcessFlowVariant[];
+  }
 ): {
   pages: DocPage[];
   stepItems: BatchStepItem[];
   globalBounds?: { minY: number; maxY: number };
+  substrates: ProjectSubstrate[];
 } {
-  const stepItems = buildBatchStepItems(
-    flow,
-    template.includeSubstrate,
-    template.bookmarkedOnly,
-    thicknessUnit,
-    projectContext
+  const substrates: ProjectSubstrate[] =
+    selectedSubstrates && selectedSubstrates.length > 0
+      ? selectedSubstrates
+      : [
+          {
+            id: flow.id || 'wafer_1',
+            name: flow.title || 'Wafer 1',
+            role: 'primary',
+            color: '#0284c7',
+            flow,
+          },
+        ];
+
+  const isMultiWafer = substrates.length > 1;
+  const subNameById = new Map(substrates.map((s) => [s.id, s.name]));
+  const selectedSubIds = new Set(substrates.map((s) => s.id));
+  const selectedFlowVariants = variantOptions?.selectedFlowVariants || [];
+  const baseProject = variantOptions?.project;
+  const isMultiFlowVariant = Boolean(baseProject && selectedFlowVariants.length > 1);
+  const includeStepVariants = template.includeStepVariants !== false;
+
+  const variantContexts =
+    baseProject && selectedFlowVariants.length > 0
+      ? selectedFlowVariants.map((fv) => {
+          const fvProject = buildProjectWithFlowVariant(baseProject, fv);
+          const fvSubstrates = fvProject.substrates.filter((s) => selectedSubIds.has(s.id));
+          return {
+            fv,
+            fvProject,
+            fvContext: buildSimulationProjectContext(fvProject),
+            fvSubstrates: fvSubstrates.length > 0 ? fvSubstrates : substrates,
+          };
+        })
+      : [
+          {
+            fv: undefined as ProcessFlowVariant | undefined,
+            fvProject: baseProject,
+            fvContext: projectContext,
+            fvSubstrates: substrates,
+          },
+        ];
+
+  const allStepItems: BatchStepItem[] = [];
+  const perVariantData = variantContexts.map(({ fv, fvContext, fvSubstrates }) => {
+    const perSubstrateData = fvSubstrates.map((sub) => {
+      const items = buildStepItemsWithVariants(
+        sub.flow,
+        template.includeSubstrate,
+        template.bookmarkedOnly,
+        includeStepVariants && !isMultiFlowVariant,
+        thicknessUnit,
+        fvContext
+      );
+      allStepItems.push(...items);
+      const bounds = template.sharedScale ? computeGlobalVerticalBounds(items) : undefined;
+      const enabledSteps = sub.flow.steps.filter((s) => s.enabled);
+      return { sub, items, bounds, enabledSteps };
+    });
+    return { fv, fvContext, fvSubstrates, perSubstrateData };
+  });
+
+  const globalBounds =
+    perVariantData.length === 1 && perVariantData[0].perSubstrateData.length === 1
+      ? perVariantData[0].perSubstrateData[0].bounds
+      : undefined;
+
+  const rawSpecs = specifications ?? flow.specifications ?? [];
+  const specs = rawSpecs.filter(
+    (sp) => sp.enabled && (!sp.substrateId || selectedSubIds.has(sp.substrateId))
   );
-  const globalBounds = template.sharedScale
-    ? computeGlobalVerticalBounds(stepItems)
-    : undefined;
+
+  const primaryVariantSubs = perVariantData[0].perSubstrateData;
+  const totalEnabledSteps = primaryVariantSubs.reduce(
+    (acc, d) => acc + d.enabledSteps.length,
+    0
+  );
+  const totalMasks = primaryVariantSubs.reduce(
+    (acc, d) =>
+      acc +
+      (d.sub.flow.masks?.length ??
+        d.enabledSteps.filter((s) => s.type === 'lithography').length),
+    0
+  );
 
   const pages: DocPage[] = [];
-  const enabledSteps = flow.steps.filter((s) => s.enabled);
-  const specs = (specifications ?? flow.specifications ?? []).filter((sp) => sp.enabled);
 
   if (template.includeCover) {
+    const primarySub = substrates[0];
+    const singleFlow = primarySub.flow;
+    const waferSummary = isMultiFlowVariant
+      ? `${selectedFlowVariants.length} routes · ${selectedFlowVariants
+          .slice(0, 2)
+          .map((v) => v.name)
+          .join(', ')}${selectedFlowVariants.length > 2 ? ` +${selectedFlowVariants.length - 2}` : ''}`
+      : isMultiWafer
+      ? `${substrates.length} wafers · ${substrates
+          .slice(0, 2)
+          .map((s) => s.name)
+          .join(', ')}${substrates.length > 2 ? ` +${substrates.length - 2}` : ''}`
+      : `${formatThickness(singleFlow.substrateWidth, thicknessUnit)} slice · ${
+          singleFlow.substrateLayers.length
+        } substrate layer${singleFlow.substrateLayers.length === 1 ? '' : 's'}`;
+
+    const subtitleText = isMultiFlowVariant
+      ? `Process variants comparison: ${selectedFlowVariants.map((v) => v.name).join(' · ')}${
+          isMultiWafer ? ` (${substrates.map((s) => s.name).join(', ')})` : ''
+        }`
+      : isMultiWafer
+      ? projectMeta?.description ||
+        `Multi-wafer process documentation (${substrates.map((s) => s.name).join(' · ')})`
+      : selectedFlowVariants.length === 1
+      ? `Process Variant: ${selectedFlowVariants[0].name} · ${
+          singleFlow.description || 'Wafer fabrication process documentation'
+        }`
+      : singleFlow.description || 'Wafer fabrication process documentation';
+
     pages.push({
       kind: 'cover',
-      title: flow.title || 'Microfabrication Process Flow',
-      subtitle: flow.description || 'Wafer fabrication process documentation',
-      waferLabel: `${formatThickness(flow.substrateWidth, thicknessUnit)} slice · ${flow.substrateLayers.length} substrate layer${flow.substrateLayers.length === 1 ? '' : 's'}`,
-      stepCount: enabledSteps.length,
-      maskCount: flow.masks?.length ?? enabledSteps.filter((s) => s.type === 'lithography').length,
+      title:
+        isMultiWafer || isMultiFlowVariant
+          ? projectMeta?.title || flow.title || 'Microfabrication Project'
+          : singleFlow.title || projectMeta?.title || 'Microfabrication Process Flow',
+      subtitle: subtitleText,
+      waferLabel: waferSummary,
+      waferCardLabel: isMultiFlowVariant
+        ? 'PROCESS VARIANTS'
+        : isMultiWafer
+        ? 'SUBSTRATES'
+        : 'SUBSTRATE',
+      stepCount: totalEnabledSteps,
+      maskCount: totalMasks,
       specCount: specs.length,
     });
   }
 
-  if (template.includeSteps && stepItems.length > 0) {
-    const perPage = template.stepsPerPage;
-    const totalStepPages = Math.ceil(stepItems.length / perPage);
-    for (let i = 0; i < stepItems.length; i += perPage) {
-      const chunk = stepItems.slice(i, i + perPage);
-      const pageNum = Math.floor(i / perPage) + 1;
+  if (template.includeFlowchart !== false && substrates.length > 0) {
+    if (isMultiFlowVariant && baseProject && !isMultiWafer) {
       pages.push({
-        kind: 'steps',
-        items: chunk,
-        pageIndexLabel: totalStepPages > 1 ? `Cross-Sections (${pageNum}/${totalStepPages})` : 'Cross-Sections',
+        kind: 'flowchart',
+        titleLabel: `Process Flow Chart · ${selectedFlowVariants.length} Variants`,
+        substrates: perVariantData[0].fvSubstrates,
+        projectContext,
+        includeAltVariants: false,
+        compareFlowVariants: {
+          project: baseProject,
+          substrateId: substrates[0].id,
+          variants: selectedFlowVariants,
+        },
+      });
+    } else if (isMultiFlowVariant && isMultiWafer) {
+      for (const { fv, fvContext, fvSubstrates } of perVariantData) {
+        pages.push({
+          kind: 'flowchart',
+          titleLabel: `Process Flow Chart · ${fv?.name || 'Variant'} (${fvSubstrates.length} Wafers)`,
+          substrates: fvSubstrates,
+          projectContext: fvContext,
+          includeAltVariants: false,
+        });
+      }
+    } else {
+      const only = perVariantData[0];
+      const fvTag = only.fv ? ` · ${only.fv.name}` : '';
+      pages.push({
+        kind: 'flowchart',
+        titleLabel: isMultiWafer
+          ? `Process Flow Chart${fvTag} · ${only.fvSubstrates.length} Substrates`
+          : `Process Flow Chart${fvTag}`,
+        substrates: only.fvSubstrates,
+        projectContext: only.fvContext,
+        includeAltVariants: includeStepVariants,
       });
     }
   }
 
-  if (template.includeParamsTable && enabledSteps.length > 0) {
-    const rows: DocParamRow[] = enabledSteps.map((s, idx) => ({
-      stepLabel: String(idx + 1),
-      title: s.title,
-      type: s.type,
-      side: s.side === 'back' ? 'Back' : s.side === 'both' ? 'Both' : 'Front',
-      summary: summarizeStepForTable(s, flow.materials, thicknessUnit),
-      tool: s.toolRecipe?.toolName || '—',
-      notes: template.includeNotes ? s.notes || '' : '',
-    }));
-    const rowsPerPage = template.pageSize.includes('portrait') ? 16 : 11;
-    const totalChunks = Math.ceil(rows.length / rowsPerPage);
-    for (let i = 0; i < rows.length; i += rowsPerPage) {
-      const chunkNum = Math.floor(i / rowsPerPage) + 1;
-      pages.push({
-        kind: 'params',
-        rows: rows.slice(i, i + rowsPerPage),
-        chunkLabel: totalChunks > 1 ? `Process Parameters (${chunkNum}/${totalChunks})` : 'Process Parameters',
-      });
+  const rowsPerPage = template.pageSize.includes('portrait') ? 16 : 11;
+
+  for (const { fv, perSubstrateData } of perVariantData) {
+    const fvPrefix = isMultiFlowVariant && fv ? `${fv.name} · ` : '';
+
+    for (const { sub, items, bounds, enabledSteps } of perSubstrateData) {
+      const subPrefix = isMultiWafer ? `${sub.name} · ` : '';
+      const prefix = `${fvPrefix}${subPrefix}`;
+
+      if (template.includeSteps && items.length > 0) {
+        const perPage = template.stepsPerPage;
+        const totalStepPages = Math.ceil(items.length / perPage);
+        for (let i = 0; i < items.length; i += perPage) {
+          const chunk = items.slice(i, i + perPage);
+          const pageNum = Math.floor(i / perPage) + 1;
+          pages.push({
+            kind: 'steps',
+            items: chunk,
+            flow: sub.flow,
+            globalBounds: bounds,
+            substrateId: sub.id,
+            substrateName:
+              isMultiFlowVariant && fv
+                ? isMultiWafer
+                  ? `${fv.name} · ${sub.name}`
+                  : fv.name
+                : isMultiWafer
+                ? sub.name
+                : undefined,
+            substrateColor: isMultiFlowVariant && fv ? fv.color || sub.color : isMultiWafer ? sub.color : undefined,
+            variantName: fv?.name,
+            pageIndexLabel:
+              totalStepPages > 1
+                ? `${prefix}Cross-Sections (${pageNum}/${totalStepPages})`
+                : `${prefix}Cross-Sections`,
+          });
+        }
+      }
+
+      if (template.includeParamsTable && enabledSteps.length > 0) {
+        const rows: DocParamRow[] = [];
+        enabledSteps.forEach((s, idx) => {
+          const hasVars = Boolean(s.variants && s.variants.length > 1);
+          const activeVar = hasVars ? getActiveStepVariant(s) : null;
+          rows.push({
+            stepLabel: String(idx + 1),
+            title: activeVar ? `${s.title} [${activeVar.name}]` : s.title,
+            type: s.type,
+            side: s.side === 'back' ? 'Back' : s.side === 'both' ? 'Both' : 'Front',
+            summary: summarizeStepForTable(s, sub.flow.materials, thicknessUnit),
+            tool: s.toolRecipe?.toolName || '—',
+            notes: template.includeNotes ? s.notes || '' : '',
+          });
+          if (includeStepVariants && !isMultiFlowVariant && hasVars && s.variants) {
+            const altVars = s.variants.filter((v) => !activeVar || v.id !== activeVar.id);
+            altVars.forEach((variant, vIdx) => {
+              const suffix = vIdx < 26 ? String.fromCharCode(98 + vIdx) : `v${vIdx + 2}`;
+              const variantStep: ProcessStep = {
+                ...switchStepVariant(s, variant.id),
+                enabled: true,
+              };
+              rows.push({
+                stepLabel: `${idx + 1}${suffix}`,
+                title: `${variantStep.title || s.title} [Alt: ${variant.name}]`,
+                type: variantStep.type,
+                side:
+                  variantStep.side === 'back'
+                    ? 'Back'
+                    : variantStep.side === 'both'
+                    ? 'Both'
+                    : 'Front',
+                summary: summarizeStepForTable(variantStep, sub.flow.materials, thicknessUnit),
+                tool: variantStep.toolRecipe?.toolName || '—',
+                notes: template.includeNotes ? variantStep.notes || '' : '',
+              });
+            });
+          }
+        });
+        const totalChunks = Math.ceil(rows.length / rowsPerPage);
+        for (let i = 0; i < rows.length; i += rowsPerPage) {
+          const chunkNum = Math.floor(i / rowsPerPage) + 1;
+          pages.push({
+            kind: 'params',
+            rows: rows.slice(i, i + rowsPerPage),
+            substrateId: sub.id,
+            substrateName: isMultiWafer ? sub.name : undefined,
+            substrateColor: isMultiWafer ? sub.color : undefined,
+            variantName: fv?.name,
+            chunkLabel:
+              totalChunks > 1
+                ? `${prefix}Process Parameters (${chunkNum}/${totalChunks})`
+                : `${prefix}Process Parameters`,
+          });
+        }
+      }
     }
   }
 
   if (template.includeSpecsTable && specs.length > 0) {
-    const rows: DocSpecRow[] = specs.map((sp) => ({
-      name: sp.name,
-      category: sp.customCategory || sp.category,
-      lsl: sp.lsl !== undefined ? String(sp.lsl) : '—',
-      target: sp.target !== undefined ? String(sp.target) : '—',
-      usl: sp.usl !== undefined ? String(sp.usl) : '—',
-      unit: sp.unit || '',
-      metrology: sp.metrologyMethod || '—',
-    }));
-    const rowsPerPage = template.pageSize.includes('portrait') ? 16 : 11;
+    const rows: DocSpecRow[] = specs.map((sp) => {
+      const ownerName =
+        isMultiWafer && sp.substrateId ? subNameById.get(sp.substrateId) : undefined;
+      const baseCat = sp.customCategory || sp.category;
+      return {
+        name: sp.name,
+        category: ownerName ? `${ownerName} · ${baseCat}` : baseCat,
+        lsl: sp.lsl !== undefined ? String(sp.lsl) : '—',
+        target: sp.target !== undefined ? String(sp.target) : '—',
+        usl: sp.usl !== undefined ? String(sp.usl) : '—',
+        unit: sp.unit || '',
+        metrology: sp.metrologyMethod || '—',
+      };
+    });
     const totalChunks = Math.ceil(rows.length / rowsPerPage);
     for (let i = 0; i < rows.length; i += rowsPerPage) {
       const chunkNum = Math.floor(i / rowsPerPage) + 1;
       pages.push({
         kind: 'specs',
         rows: rows.slice(i, i + rowsPerPage),
-        chunkLabel: totalChunks > 1 ? `Process Specifications (${chunkNum}/${totalChunks})` : 'Process Specifications',
+        chunkLabel:
+          totalChunks > 1
+            ? `Process Specifications (${chunkNum}/${totalChunks})`
+            : 'Process Specifications',
       });
     }
   }
 
-  return { pages, stepItems, globalBounds };
+  return { pages, stepItems: allStepItems, globalBounds, substrates };
 }
 
 function getBatchRenderOptions(
   template: DocTemplateConfig,
   thicknessUnit: ThicknessUnit,
   forceSolid?: boolean,
-  customZConfig?: CustomZZonesConfig
+  customZConfig?: CustomZZonesConfig,
+  fixedLegendRows?: number
 ): BatchExportOptions {
   return {
     format: template.graphicMode === 'png' ? 'png' : 'svg',
@@ -445,10 +789,52 @@ function getBatchRenderOptions(
     showHeader: true,
     showAxes: template.showAxes,
     showLegend: template.showLegend,
+    fixedLegendRows,
     sharedScale: template.sharedScale,
     zScaleMode: template.zScaleMode,
     customZConfig,
     thicknessUnit,
+  };
+}
+
+export function buildFlowchartExportOptions(
+  substrates: ProjectSubstrate[],
+  template: DocTemplateConfig,
+  thicknessUnit: ThicknessUnit,
+  projectContext?: SimulationProjectContext,
+  customZConfig?: CustomZZonesConfig,
+  forceSolid?: boolean,
+  extra?: {
+    includeAltVariants?: boolean;
+    compareFlowVariants?: {
+      project: ProcessProject;
+      substrateId: string;
+      variants: ProcessFlowVariant[];
+    };
+  }
+): FlowchartExportOptions {
+  return {
+    substrates,
+    projectContext,
+    theme: template.theme,
+    renderMode: forceSolid ? 'solid' : template.renderMode,
+    showOutlines: template.showOutlines,
+    showLegend: template.showLegend,
+    includeSubstrate: template.includeSubstrate,
+    bookmarkedOnly: template.bookmarkedOnly,
+    sharedScale: template.sharedScale,
+    zScaleMode: template.zScaleMode,
+    customZConfig,
+    thicknessUnit,
+    flowMode: template.flowchartMode || 'horizontal',
+    snakeCols:
+      template.flowchartMode === 'snake-2' || template.flowchartMode === 'snake-3'
+        ? template.flowchartCols ?? (template.flowchartMode === 'snake-2' ? 2 : 3)
+        : undefined,
+    blockLastStepOnly: Boolean(template.flowchartGroupByBlock),
+    hideBlockStepList: Boolean(template.flowchartHideBlockSteps),
+    includeAltVariants: extra?.includeAltVariants,
+    compareFlowVariants: extra?.compareFlowVariants,
   };
 }
 
@@ -462,9 +848,19 @@ function rasterizeSvgToPngDataUrl(
     const img = new Image();
     const encoded = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
     img.onload = () => {
+      const safeW = Math.max(1, width);
+      const safeH = Math.max(1, height);
+      const MAX_DIM = 4096;
+      const MAX_AREA = 16_000_000;
+      let effScale = scale;
+      if (safeW * effScale > MAX_DIM) effScale = MAX_DIM / safeW;
+      if (safeH * effScale > MAX_DIM) effScale = Math.min(effScale, MAX_DIM / safeH);
+      if (safeW * effScale * (safeH * effScale) > MAX_AREA) {
+        effScale = Math.min(effScale, Math.sqrt(MAX_AREA / (safeW * safeH)));
+      }
       const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(width * scale));
-      canvas.height = Math.max(1, Math.round(height * scale));
+      canvas.width = Math.max(1, Math.round(safeW * effScale));
+      canvas.height = Math.max(1, Math.round(safeH * effScale));
       const ctx = canvas.getContext('2d');
       if (!ctx) {
         reject(new Error('Could not initialize 2D canvas context.'));
@@ -615,7 +1011,9 @@ export async function exportDocumentPptx(
   thicknessUnit: ThicknessUnit,
   globalBounds?: { minY: number; maxY: number },
   onProgress?: (p: DocExportProgress) => void,
-  customZConfig?: CustomZZonesConfig
+  customZConfig?: CustomZZonesConfig,
+  projectContext?: SimulationProjectContext,
+  documentTitle?: string
 ): Promise<string> {
   const { default: PptxGenJS } = await import('pptxgenjs');
   const pptx = new PptxGenJS();
@@ -623,7 +1021,8 @@ export async function exportDocumentPptx(
   const layoutName = `CUSTOM_${Math.round(dims.width * 100)}x${Math.round(dims.height * 100)}`;
   pptx.defineLayout({ name: layoutName, width: dims.width, height: dims.height });
   pptx.layout = layoutName;
-  pptx.title = flow.title;
+  const docTitle = documentTitle || flow.title;
+  pptx.title = docTitle;
   pptx.author = 'MicroFlow CAD';
 
   const isDark = template.theme === 'dark';
@@ -634,11 +1033,15 @@ export async function exportDocumentPptx(
   const textMuted = isDark ? '94A3B8' : '475569';
   const accentHex = template.accentColor.replace('#', '').toUpperCase();
 
+  const fixedLegendRows = template.showLegend
+    ? computeFixedLegendRows(pages.flatMap((p) => (p.kind === 'steps' ? p.items : [])))
+    : 0;
   const batchOpts = getBatchRenderOptions(
     template,
     thicknessUnit,
     template.graphicMode === 'svg',
-    customZConfig
+    customZConfig,
+    fixedLegendRows
   );
   const totalPages = pages.length;
 
@@ -695,7 +1098,7 @@ export async function exportDocumentPptx(
         w: dims.width - titleX - 2.6,
         h: 0.22,
       });
-      slide.addText(template.headerText || flow.title, {
+      slide.addText(template.headerText || docTitle, {
         x: headerRect.x,
         y: headerRect.y,
         w: headerRect.w,
@@ -845,7 +1248,7 @@ export async function exportDocumentPptx(
         h: 0.82,
       });
       const cards = [
-        { label: 'SUBSTRATE', value: page.waferLabel },
+        { label: page.waferCardLabel || 'SUBSTRATE', value: page.waferLabel },
         { label: 'ENABLED STEPS', value: `${page.stepCount}` },
         { label: 'PHOTOMASKS', value: `${page.maskCount}` },
         { label: 'PROCESS SPECS', value: `${page.specCount}` },
@@ -901,10 +1304,49 @@ export async function exportDocumentPptx(
           fontFace: 'Calibri',
         });
       }
+    } else if (page.kind === 'flowchart') {
+      addChrome(page.titleLabel);
+      const r = resolveDocElementRect(ov, 'flowchart:canvas', {
+        x: 0.45,
+        y: 0.82,
+        w: dims.width - 0.9,
+        h: dims.height - 1.38,
+      });
+      const fcOpts = buildFlowchartExportOptions(
+        page.substrates,
+        template,
+        thicknessUnit,
+        page.projectContext ?? projectContext,
+        customZConfig,
+        template.graphicMode === 'svg',
+        {
+          includeAltVariants: page.includeAltVariants,
+          compareFlowVariants: page.compareFlowVariants,
+        }
+      );
+      const rendered = renderFlowchartSvg(fcOpts);
+      const imgData =
+        template.graphicMode === 'svg'
+          ? svgToBase64DataUrl(rendered.svg)
+          : await rasterizeSvgToPngDataUrl(
+              rendered.svg,
+              rendered.width,
+              rendered.height,
+              template.pngScale
+            );
+      slide.addImage({
+        data: imgData,
+        x: r.x,
+        y: r.y,
+        w: r.w,
+        h: r.h,
+        sizing: { type: 'contain', w: r.w, h: r.h },
+      });
     } else if (page.kind === 'steps') {
+      const subPrefix = page.substrateName ? `${page.substrateName} · ` : '';
       addChrome(
         page.items.length === 1
-          ? `${page.items[0].indexLabel} · ${page.items[0].title}`
+          ? `${subPrefix}${page.items[0].indexLabel} · ${page.items[0].title}`
           : page.pageIndexLabel
       );
       const areaX = 0.45;
@@ -912,11 +1354,13 @@ export async function exportDocumentPptx(
       const areaW = dims.width - 0.9;
       const areaH = dims.height - 1.38;
       const rects = getGridRects(areaX, areaY, areaW, areaH, page.items.length, 0.22);
+      const stepFlow = page.flow || flow;
+      const stepBounds = page.globalBounds ?? globalBounds;
 
       for (let i = 0; i < page.items.length; i++) {
         const item = page.items[i];
         const r = resolveDocElementRect(ov, `step:${pIdx}:${i}`, rects[i]);
-        const rendered = renderBatchStepSvg(item, flow, batchOpts, globalBounds);
+        const rendered = renderBatchStepSvg(item, stepFlow, batchOpts, stepBounds);
         const imgData =
           template.graphicMode === 'svg'
             ? svgToBase64DataUrl(rendered.svg)
@@ -1034,7 +1478,7 @@ export async function exportDocumentPptx(
   }
 
   onProgress?.({ completed: totalPages, total: totalPages, label: 'Finalizing PPTX file...' });
-  const filename = `${slugifyFilename(flow.title, 'microflow-report')}.pptx`;
+  const filename = `${slugifyFilename(docTitle, 'microflow-report')}.pptx`;
   await pptx.writeFile({ fileName: filename });
   return filename;
 }
@@ -1046,9 +1490,12 @@ export async function exportDocumentPdf(
   thicknessUnit: ThicknessUnit,
   globalBounds?: { minY: number; maxY: number },
   onProgress?: (p: DocExportProgress) => void,
-  customZConfig?: CustomZZonesConfig
+  customZConfig?: CustomZZonesConfig,
+  projectContext?: SimulationProjectContext,
+  documentTitle?: string
 ): Promise<string> {
   const { jsPDF } = await import('jspdf');
+  const docTitle = documentTitle || flow.title;
   const dims = getPageDimensionsInches(template.pageSize);
   const doc = new jsPDF({
     orientation: dims.orientation,
@@ -1065,11 +1512,15 @@ export async function exportDocumentPdf(
   const mutedRgb = hexToRgb(isDark ? '#94a3b8' : '#475569');
   const accentRgb = hexToRgb(template.accentColor);
 
+  const fixedLegendRows = template.showLegend
+    ? computeFixedLegendRows(pages.flatMap((p) => (p.kind === 'steps' ? p.items : [])))
+    : 0;
   const batchOpts = getBatchRenderOptions(
     template,
     thicknessUnit,
     template.graphicMode === 'svg',
-    customZConfig
+    customZConfig,
+    fixedLegendRows
   );
   const totalPages = pages.length;
 
@@ -1082,6 +1533,8 @@ export async function exportDocumentPdf(
 
   const drawVectorStep = (
     item: BatchStepItem,
+    stepFlow: ProcessFlow,
+    stepBounds: { minY: number; maxY: number } | undefined,
     rx: number,
     ry: number,
     rw: number,
@@ -1096,7 +1549,45 @@ export async function exportDocumentPdf(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
     doc.setTextColor(...primaryRgb);
-    doc.text(`${item.indexLabel} · ${item.title}`.slice(0, 62), rx + pad, ry + pad + 0.12);
+    doc.text(
+      `${item.indexLabel} · ${item.title}`.slice(0, item.variantBadge ? 44 : 62),
+      rx + pad,
+      ry + pad + 0.12
+    );
+
+    if (item.variantBadge) {
+      const clipped = item.variantBadge.slice(0, 22);
+      const bw = Math.min(1.65, Math.max(0.68, clipped.length * 0.062 + 0.16));
+      const bx = rx + rw - pad - bw;
+      const by = ry + pad - 0.01;
+      const vFill = hexToRgb(
+        item.isAltVariant
+          ? isDark
+            ? '#2e1065'
+            : '#ede9fe'
+          : isDark
+          ? '#0c4a6e'
+          : '#e0f2fe'
+      );
+      const vStroke = hexToRgb(item.isAltVariant ? '#7c3aed' : template.accentColor);
+      const vText = hexToRgb(
+        item.isAltVariant
+          ? isDark
+            ? '#ddd6fe'
+            : '#6d28d9'
+          : isDark
+          ? '#bae6fd'
+          : '#0369a1'
+      );
+      doc.setFillColor(...vFill);
+      doc.setDrawColor(...vStroke);
+      doc.setLineWidth(0.008);
+      doc.roundedRect(bx, by, bw, 0.18, 0.04, 0.04, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.5);
+      doc.setTextColor(...vText);
+      doc.text(clipped, bx + bw / 2, by + 0.115, { align: 'center' });
+    }
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
@@ -1108,12 +1599,12 @@ export async function exportDocumentPdf(
     const plotW = Math.max(0.5, rw - pad * 2);
     const plotH = Math.max(0.5, rh - pad * 2 - 0.56);
 
-    const waferW = Math.max(100, flow.substrateWidth || 10000);
-    const minY = globalBounds
-      ? globalBounds.minY
+    const waferW = Math.max(100, stepFlow.substrateWidth || 10000);
+    const minY = stepBounds
+      ? stepBounds.minY
       : Math.min(0, ...item.polygons.map((p) => p.yMin));
-    const maxY = globalBounds
-      ? globalBounds.maxY
+    const maxY = stepBounds
+      ? stepBounds.maxY
       : Math.max(500, ...item.polygons.map((p) => p.yMax));
     const spanY = Math.max(100, maxY - minY);
     const padY = spanY * 0.06;
@@ -1151,7 +1642,7 @@ export async function exportDocumentPdf(
     // Draw polygons as true PDF vector paths (solid fills, crisp outlines)
     for (const poly of vectorPolys) {
       if (!poly.points || poly.points.length < 3) continue;
-      const mat = getMaterialById(flow.materials, poly.materialId);
+      const mat = getMaterialById(stepFlow.materials, poly.materialId);
       const fillRgb = hexToRgb(mat?.color || '#64748b');
       const strokeRgb = hexToRgb(mat?.strokeColor || (isDark ? '#0f172a' : '#334155'));
       doc.setFillColor(...fillRgb);
@@ -1234,7 +1725,7 @@ export async function exportDocumentPdf(
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.5);
       doc.setTextColor(...accentRgb);
-      doc.text(template.headerText || flow.title, headerRect.x, headerRect.y + 0.13);
+      doc.text(template.headerText || docTitle, headerRect.x, headerRect.y + 0.13);
       const titleRect = resolveDocElementRect(ov, 'chrome:title', {
         x: tx,
         y: 0.36,
@@ -1340,7 +1831,7 @@ export async function exportDocumentPdf(
         h: 0.82,
       });
       const cards = [
-        { label: 'SUBSTRATE', value: page.waferLabel },
+        { label: page.waferCardLabel || 'SUBSTRATE', value: page.waferLabel },
         { label: 'ENABLED STEPS', value: String(page.stepCount) },
         { label: 'PHOTOMASKS', value: String(page.maskCount) },
         { label: 'PROCESS SPECS', value: String(page.specCount) },
@@ -1373,10 +1864,52 @@ export async function exportDocumentPdf(
         doc.setTextColor(...mutedRgb);
         doc.text(template.footerText, coverFooterRect.x, coverFooterRect.y + 0.12);
       }
+    } else if (page.kind === 'flowchart') {
+      drawChrome(page.titleLabel);
+      const r = resolveDocElementRect(ov, 'flowchart:canvas', {
+        x: 0.45,
+        y: 0.82,
+        w: dims.width - 0.9,
+        h: dims.height - 1.38,
+      });
+      const fcOpts = buildFlowchartExportOptions(
+        page.substrates,
+        template,
+        thicknessUnit,
+        page.projectContext ?? projectContext,
+        customZConfig,
+        template.graphicMode === 'svg',
+        {
+          includeAltVariants: page.includeAltVariants,
+          compareFlowVariants: page.compareFlowVariants,
+        }
+      );
+      const rendered = renderFlowchartSvg(fcOpts);
+      if (template.graphicMode === 'svg') {
+        drawFlowchartToPdf(doc, rendered.scene, fcOpts, r.x, r.y, r.w, r.h);
+      } else {
+        const pngUrl = await rasterizeSvgToPngDataUrl(
+          rendered.svg,
+          rendered.width,
+          rendered.height,
+          template.pngScale
+        );
+        const aspect = rendered.width / Math.max(1, rendered.height);
+        let drawW = r.w;
+        let drawH = drawW / aspect;
+        if (drawH > r.h) {
+          drawH = r.h;
+          drawW = drawH * aspect;
+        }
+        const ox = r.x + (r.w - drawW) / 2;
+        const oy = r.y + (r.h - drawH) / 2;
+        doc.addImage(pngUrl, 'PNG', ox, oy, drawW, drawH);
+      }
     } else if (page.kind === 'steps') {
+      const subPrefix = page.substrateName ? `${page.substrateName} · ` : '';
       drawChrome(
         page.items.length === 1
-          ? `${page.items[0].indexLabel} · ${page.items[0].title}`
+          ? `${subPrefix}${page.items[0].indexLabel} · ${page.items[0].title}`
           : page.pageIndexLabel
       );
       const areaX = 0.45;
@@ -1384,14 +1917,16 @@ export async function exportDocumentPdf(
       const areaW = dims.width - 0.9;
       const areaH = dims.height - 1.38;
       const rects = getGridRects(areaX, areaY, areaW, areaH, page.items.length, 0.22);
+      const stepFlow = page.flow || flow;
+      const stepBounds = page.globalBounds ?? globalBounds;
 
       for (let i = 0; i < page.items.length; i++) {
         const item = page.items[i];
         const r = resolveDocElementRect(ov, `step:${pIdx}:${i}`, rects[i]);
         if (template.graphicMode === 'svg') {
-          drawVectorStep(item, r.x, r.y, r.w, r.h);
+          drawVectorStep(item, stepFlow, stepBounds, r.x, r.y, r.w, r.h);
         } else {
-          const rendered = renderBatchStepSvg(item, flow, batchOpts, globalBounds);
+          const rendered = renderBatchStepSvg(item, stepFlow, batchOpts, stepBounds);
           const pngUrl = await rasterizeSvgToPngDataUrl(
             rendered.svg,
             rendered.width,
@@ -1504,7 +2039,7 @@ export async function exportDocumentPdf(
   }
 
   onProgress?.({ completed: totalPages, total: totalPages, label: 'Finalizing PDF file...' });
-  const filename = `${slugifyFilename(flow.title, 'microflow-report')}.pdf`;
+  const filename = `${slugifyFilename(docTitle, 'microflow-report')}.pdf`;
   doc.save(filename);
   return filename;
 }

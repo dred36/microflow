@@ -594,6 +594,54 @@ export interface ProcessFlow {
   zScaling?: ProcessZScalingSettings; // Saved Z-scaling, aspect, shared Y, and piecewise Z-map settings
   flowVariants?: ProcessFlowVariant[]; // Named process flow variants assigning specific combinations of step variants
   activeFlowVariantId?: string; // Currently activated ProcessFlowVariant id
+  docExportSettings?: ProjectDocExportSettings; // Saved PPTX/PDF export studio configuration
+}
+
+export interface ProjectDocExportSettings {
+  template: {
+    id: string;
+    name: string;
+    format: 'pptx' | 'pdf';
+    graphicMode: 'png' | 'svg';
+    pngScale: 2 | 3;
+    theme: 'paper' | 'dark';
+    accentColor: string;
+    pageSize:
+      | '16:9'
+      | '4:3'
+      | 'letter-landscape'
+      | 'letter-portrait'
+      | 'a4-landscape'
+      | 'a4-portrait';
+    headerText: string;
+    footerText: string;
+    logoDataUrl?: string;
+    showPageNumbers: boolean;
+    renderMode: 'hatch' | 'solid';
+    showOutlines: boolean;
+    showAxes: boolean;
+    showLegend: boolean;
+    sharedScale: boolean;
+    zScaleMode: 'linear' | 'auto-piecewise' | 'custom-piecewise';
+    includeCover: boolean;
+    includeFlowchart?: boolean;
+    flowchartMode?: 'vertical' | 'horizontal' | 'snake-2' | 'snake-3';
+    flowchartCols?: number;
+    flowchartGroupByBlock?: boolean;
+    flowchartHideBlockSteps?: boolean;
+    includeStepVariants?: boolean;
+    includeSubstrate: boolean;
+    includeSteps: boolean;
+    includeParamsTable: boolean;
+    includeSpecsTable: boolean;
+    includeNotes: boolean;
+    bookmarkedOnly: boolean;
+    stepsPerPage: 1 | 2 | 4;
+    layoutOverrides?: Record<string, { x: number; y: number; w: number; h: number }>;
+  };
+  selectedSubstrateIds?: string[];
+  selectedFlowVariantIds?: string[];
+  syncSameSlideType?: boolean;
 }
 
 export type SubstrateRole =
@@ -627,6 +675,7 @@ export interface ProcessProject {
   specifications?: ProcessSpecification[]; // Project-level process control specs across all substrates
   flowVariants?: ProcessFlowVariant[]; // Project-level process flow variants spanning all substrates
   activeFlowVariantId?: string; // Currently activated project-level ProcessFlowVariant id
+  docExportSettings?: ProjectDocExportSettings; // Saved PPTX/PDF export studio configuration for this project
 }
 
 export interface SimulationProjectContext {
