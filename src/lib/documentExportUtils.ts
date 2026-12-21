@@ -76,7 +76,7 @@ export interface DocTemplateConfig {
   flowchartMode?: FlowchartMode;
   flowchartCols?: number;
   flowchartGroupByBlock?: boolean;
-  flowchartHideBlockSteps?: boolean;
+  flowchartShowBlockSteps?: boolean;
   includeStepVariants?: boolean;
   includeSubstrate: boolean;
   includeSteps: boolean;
@@ -832,7 +832,7 @@ export function buildFlowchartExportOptions(
         ? template.flowchartCols ?? (template.flowchartMode === 'snake-2' ? 2 : 3)
         : undefined,
     blockLastStepOnly: Boolean(template.flowchartGroupByBlock),
-    hideBlockStepList: Boolean(template.flowchartHideBlockSteps),
+    hideBlockStepList: !template.flowchartShowBlockSteps,
     includeAltVariants: extra?.includeAltVariants,
     compareFlowVariants: extra?.compareFlowVariants,
   };

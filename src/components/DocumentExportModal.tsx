@@ -1592,12 +1592,12 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                     </label>
                     {template.flowchartGroupByBlock && (
                       <label className="flex items-center justify-between cursor-pointer text-[11px] text-slate-400 pl-3">
-                        <span>Hide step list inside blocks</span>
+                        <span>Show step list inside blocks</span>
                         <input
                           type="checkbox"
-                          checked={Boolean(template.flowchartHideBlockSteps)}
+                          checked={Boolean(template.flowchartShowBlockSteps)}
                           onChange={(e) =>
-                            updateTemplate('flowchartHideBlockSteps', e.target.checked)
+                            updateTemplate('flowchartShowBlockSteps', e.target.checked)
                           }
                           className="accent-sky-500"
                         />

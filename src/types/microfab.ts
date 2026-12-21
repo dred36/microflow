@@ -628,7 +628,7 @@ export interface ProjectDocExportSettings {
     flowchartMode?: 'vertical' | 'horizontal' | 'snake-2' | 'snake-3';
     flowchartCols?: number;
     flowchartGroupByBlock?: boolean;
-    flowchartHideBlockSteps?: boolean;
+    flowchartShowBlockSteps?: boolean;
     includeStepVariants?: boolean;
     includeSubstrate: boolean;
     includeSteps: boolean;
