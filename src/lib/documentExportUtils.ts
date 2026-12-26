@@ -13,7 +13,7 @@ import {
   ProjectSubstrate,
   SimulationProjectContext,
 } from '../types/microfab';
-import { getMaterialById } from './materials';
+import { DEFAULT_MATERIALS, getMaterialById } from './materials';
 import {
   BatchExportOptions,
   BatchStepItem,
@@ -39,10 +39,21 @@ import { buildSimulationProjectContext } from './projectUtils';
 import { buildRenderPolygons, simulateCrossSection } from './simulationEngine';
 import { resolveFlowParameters } from './variableUtils';
 import { buildProjectWithFlowVariant, getActiveStepVariant, switchStepVariant } from './variantUtils';
+import {
+  WaferEdgeExportOptions,
+  WaferEdgeFocusView,
+  getWaferEdgeLegendMaterials,
+  renderWaferEdgeSvg,
+} from './waferEdgeExportRenderer';
+import {
+  WaferEdgeSimulationResult,
+  simulateWaferEdge,
+} from './waferEdgeSimulator';
 
 export type DocExportFormat = 'pptx' | 'pdf';
 export type DocGraphicMode = 'png' | 'svg';
 export type DocTheme = 'paper' | 'dark';
+export type DocBevelMode = 'final' | 'step-by-step' | 'side-by-side';
 export type DocPageSize =
   | '16:9'
   | '4:3'
@@ -69,6 +80,7 @@ export interface DocTemplateConfig {
   showOutlines: boolean;
   showAxes: boolean;
   showLegend: boolean;
+  unifiedLegend?: boolean;
   sharedScale: boolean;
   zScaleMode: 'linear' | 'auto-piecewise' | 'custom-piecewise';
   includeCover: boolean;
@@ -80,11 +92,17 @@ export interface DocTemplateConfig {
   includeStepVariants?: boolean;
   includeSubstrate: boolean;
   includeSteps: boolean;
+  includeBevelView?: boolean;
+  bevelMode?: DocBevelMode;
+  bevelFocusView?: WaferEdgeFocusView;
+  bevelShowHardware?: boolean;
+  bevelShowAnnotations?: boolean;
   includeParamsTable: boolean;
   includeSpecsTable: boolean;
   includeNotes: boolean;
   bookmarkedOnly: boolean;
   stepsPerPage: DocStepsPerPage;
+  fontScale?: number;
   layoutOverrides?: Record<string, DocRect>;
 }
 
@@ -133,6 +151,7 @@ export const DEFAULT_DOC_TEMPLATE: DocTemplateConfig = {
   showOutlines: true,
   showAxes: true,
   showLegend: true,
+  unifiedLegend: true,
   sharedScale: true,
   zScaleMode: 'linear',
   includeCover: true,
@@ -142,11 +161,17 @@ export const DEFAULT_DOC_TEMPLATE: DocTemplateConfig = {
   includeStepVariants: true,
   includeSubstrate: true,
   includeSteps: true,
+  includeBevelView: false,
+  bevelMode: 'final',
+  bevelFocusView: 'full-bevel',
+  bevelShowHardware: true,
+  bevelShowAnnotations: true,
   includeParamsTable: true,
   includeSpecsTable: true,
   includeNotes: true,
   bookmarkedOnly: false,
   stepsPerPage: 1,
+  fontScale: 1,
 };
 
 export const BUILTIN_DOC_TEMPLATES: DocTemplateConfig[] = [
@@ -278,6 +303,19 @@ export type DocPage =
       pageIndexLabel: string;
       flow: ProcessFlow;
       globalBounds?: { minY: number; maxY: number };
+      includeBevelSideBySide?: boolean;
+      projectContext?: SimulationProjectContext;
+      substrateId?: string;
+      substrateName?: string;
+      substrateColor?: string;
+      variantName?: string;
+    }
+  | {
+      kind: 'bevel';
+      titleLabel: string;
+      flow: ProcessFlow;
+      items?: BatchStepItem[];
+      projectContext?: SimulationProjectContext;
       substrateId?: string;
       substrateName?: string;
       substrateColor?: string;
@@ -376,6 +414,63 @@ function summarizeStepForTable(
   }
 }
 
+interface CachedStepItemsEntry {
+  ctx: SimulationProjectContext | undefined;
+  items: BatchStepItem[];
+}
+const stepItemsCache = new WeakMap<ProcessFlow, Map<string, CachedStepItemsEntry>>();
+
+interface CachedVariantProjectEntry {
+  fvProject: ProcessProject;
+  fvContext: SimulationProjectContext;
+}
+const variantProjectCache = new WeakMap<
+  ProcessProject,
+  WeakMap<ProcessFlowVariant, CachedVariantProjectEntry>
+>();
+
+const waferEdgeSimCache = new WeakMap<
+  ProcessFlow,
+  { ctx: SimulationProjectContext | undefined; sim: WaferEdgeSimulationResult }
+>();
+
+export function isWaferEdgeSimulationCached(
+  targetFlow: ProcessFlow,
+  ctx?: SimulationProjectContext
+): boolean {
+  const cached = waferEdgeSimCache.get(targetFlow);
+  return Boolean(cached && cached.ctx === ctx);
+}
+
+export function getCachedWaferEdgeSimulation(
+  targetFlow: ProcessFlow,
+  ctx?: SimulationProjectContext
+): WaferEdgeSimulationResult {
+  const cached = waferEdgeSimCache.get(targetFlow);
+  if (cached && cached.ctx === ctx) return cached.sim;
+  const sim = simulateWaferEdge(targetFlow, undefined, ctx);
+  waferEdgeSimCache.set(targetFlow, { ctx, sim });
+  return sim;
+}
+
+function getCachedVariantProject(
+  baseProject: ProcessProject,
+  fv: ProcessFlowVariant
+): CachedVariantProjectEntry {
+  let byVariant = variantProjectCache.get(baseProject);
+  if (!byVariant) {
+    byVariant = new WeakMap();
+    variantProjectCache.set(baseProject, byVariant);
+  }
+  const cached = byVariant.get(fv);
+  if (cached) return cached;
+  const fvProject = buildProjectWithFlowVariant(baseProject, fv);
+  const fvContext = buildSimulationProjectContext(fvProject);
+  const entry = { fvProject, fvContext };
+  byVariant.set(fv, entry);
+  return entry;
+}
+
 function buildStepItemsWithVariants(
   rawFlow: ProcessFlow,
   includeSubstrate: boolean,
@@ -384,6 +479,15 @@ function buildStepItemsWithVariants(
   thicknessUnit: ThicknessUnit,
   projectContext?: SimulationProjectContext
 ): BatchStepItem[] {
+  const cacheKey = `${includeSubstrate ? 1 : 0}|${bookmarkedOnly ? 1 : 0}|${
+    includeAltStepVariants ? 1 : 0
+  }|${thicknessUnit}`;
+  let byKey = stepItemsCache.get(rawFlow);
+  const cached = byKey?.get(cacheKey);
+  if (cached && cached.ctx === projectContext) {
+    return cached.items;
+  }
+
   const baseItems = buildBatchStepItems(
     rawFlow,
     includeSubstrate,
@@ -446,6 +550,11 @@ function buildStepItemsWithVariants(
       });
     }
   }
+  if (!byKey) {
+    byKey = new Map();
+    stepItemsCache.set(rawFlow, byKey);
+  }
+  byKey.set(cacheKey, { ctx: projectContext, items: expanded });
   return expanded;
 }
 
@@ -491,12 +600,12 @@ export function buildDocumentPages(
   const variantContexts =
     baseProject && selectedFlowVariants.length > 0
       ? selectedFlowVariants.map((fv) => {
-          const fvProject = buildProjectWithFlowVariant(baseProject, fv);
+          const { fvProject, fvContext } = getCachedVariantProject(baseProject, fv);
           const fvSubstrates = fvProject.substrates.filter((s) => selectedSubIds.has(s.id));
           return {
             fv,
             fvProject,
-            fvContext: buildSimulationProjectContext(fvProject),
+            fvContext,
             fvSubstrates: fvSubstrates.length > 0 ? fvSubstrates : substrates,
           };
         })
@@ -509,19 +618,31 @@ export function buildDocumentPages(
           },
         ];
 
+  const activeBevelMode: DocBevelMode = template.includeBevelView
+    ? template.bevelMode || 'final'
+    : 'final';
+  const needsStepItems = Boolean(
+    template.includeSteps ||
+      (template.includeBevelView &&
+        (activeBevelMode === 'step-by-step' || activeBevelMode === 'side-by-side'))
+  );
+
   const allStepItems: BatchStepItem[] = [];
   const perVariantData = variantContexts.map(({ fv, fvContext, fvSubstrates }) => {
     const perSubstrateData = fvSubstrates.map((sub) => {
-      const items = buildStepItemsWithVariants(
-        sub.flow,
-        template.includeSubstrate,
-        template.bookmarkedOnly,
-        includeStepVariants && !isMultiFlowVariant,
-        thicknessUnit,
-        fvContext
-      );
-      allStepItems.push(...items);
-      const bounds = template.sharedScale ? computeGlobalVerticalBounds(items) : undefined;
+      const items = needsStepItems
+        ? buildStepItemsWithVariants(
+            sub.flow,
+            template.includeSubstrate,
+            template.bookmarkedOnly,
+            includeStepVariants && !isMultiFlowVariant,
+            thicknessUnit,
+            fvContext
+          )
+        : [];
+      if (items.length > 0) allStepItems.push(...items);
+      const bounds =
+        template.sharedScale && items.length > 0 ? computeGlobalVerticalBounds(items) : undefined;
       const enabledSteps = sub.flow.steps.filter((s) => s.enabled);
       return { sub, items, bounds, enabledSteps };
     });
@@ -641,16 +762,112 @@ export function buildDocumentPages(
     }
   }
 
-  const rowsPerPage = template.pageSize.includes('portrait') ? 16 : 11;
+  const pageDims = getPageDimensionsInches(template.pageSize);
+  const tableFontScale = Math.max(0.7, Math.min(1.6, template.fontScale ?? 1));
+  const tableDefaultW = pageDims.width - 0.9;
+  const tableDefaultH = Math.max(1.2, pageDims.height - 1.4);
+  const tableHeaderHIn = Math.max(0.32, 0.32 * Math.max(1, tableFontScale)) + 0.04;
+  const paramsFontPt = (template.format === 'pptx' ? 9 : 7.5) * tableFontScale;
+  const specsFontPt = (template.format === 'pptx' ? 9.5 : 7.8) * tableFontScale;
+  const paramsColPcts = template.includeNotes
+    ? [0.04, 0.21, 0.09, 0.06, 0.31, 0.14, 0.15]
+    : [0.05, 0.24, 0.1, 0.07, 0.38, 0.16];
+  const specsColPcts = [0.27, 0.16, 0.09, 0.09, 0.09, 0.08, 0.22];
+  const paramsMinRowH = Math.max(0.42, 0.32 * tableFontScale);
+  const specsMinRowH = Math.max(0.36, 0.28 * tableFontScale);
 
-  for (const { fv, perSubstrateData } of perVariantData) {
+  const estimateWrappedLines = (text: string, colWidthIn: number, fontSizePt: number): number => {
+    const s = String(text || '').trim();
+    if (!s) return 1;
+    // Conservative width estimate so browser preview, PPTX, and PDF never clip a wrapped line
+    const availIn = Math.max(0.16, colWidthIn - 0.18);
+    const charsPerLine = Math.max(3, Math.floor((availIn * 72) / (fontSizePt * 0.58)));
+    const words = s.split(/\s+/);
+    let lines = 1;
+    let len = 0;
+    for (const w of words) {
+      if (w.length > charsPerLine) {
+        if (len > 0) {
+          lines += 1;
+          len = 0;
+        }
+        const chunks = Math.ceil(w.length / charsPerLine);
+        lines += chunks - 1;
+        len = w.length % charsPerLine || charsPerLine;
+      } else if (len === 0) {
+        len = w.length;
+      } else if (len + 1 + w.length <= charsPerLine) {
+        len += 1 + w.length;
+      } else {
+        lines += 1;
+        len = w.length;
+      }
+    }
+    return Math.max(1, lines);
+  };
+
+  const paginateTableRows = <T,>(
+    rows: T[],
+    getVals: (r: T) => string[],
+    colPcts: number[],
+    fontSizePt: number,
+    minRowHIn: number,
+    tableRect?: { w?: number; h?: number }
+  ): T[][] => {
+    if (rows.length === 0) return [];
+    const effW = Math.max(2, tableRect?.w ?? tableDefaultW);
+    const effH = Math.max(1.2, tableRect?.h ?? tableDefaultH);
+    const colWidthsIn = colPcts.map((p) => p * effW);
+    const bodyAvailH = Math.max(minRowHIn, effH - tableHeaderHIn - 0.1);
+    const lineIn = (fontSizePt * 1.4) / 72;
+    const chunks: T[][] = [];
+    let current: T[] = [];
+    let usedH = 0;
+    for (const row of rows) {
+      const vals = getVals(row);
+      let maxLines = 1;
+      for (let i = 0; i < vals.length; i++) {
+        const lc = estimateWrappedLines(vals[i], colWidthsIn[i] ?? 0.8, fontSizePt);
+        if (lc > maxLines) maxLines = lc;
+      }
+      const estRowH = Math.max(minRowHIn, maxLines * lineIn + 0.15);
+      if (current.length > 0 && usedH + estRowH > bodyAvailH) {
+        chunks.push(current);
+        current = [row];
+        usedH = estRowH;
+      } else {
+        current.push(row);
+        usedH += estRowH;
+      }
+    }
+    if (current.length > 0) chunks.push(current);
+    return chunks;
+  };
+
+  for (const { fv, fvContext, perSubstrateData } of perVariantData) {
     const fvPrefix = isMultiFlowVariant && fv ? `${fv.name} · ` : '';
 
     for (const { sub, items, bounds, enabledSteps } of perSubstrateData) {
       const subPrefix = isMultiWafer ? `${sub.name} · ` : '';
       const prefix = `${fvPrefix}${subPrefix}`;
 
-      if (template.includeSteps && items.length > 0) {
+      const bevelMode: DocBevelMode = template.includeBevelView
+        ? template.bevelMode || 'final'
+        : 'final';
+      const isSideBySide = Boolean(template.includeBevelView && bevelMode === 'side-by-side');
+      const shouldEmitSteps = (template.includeSteps || isSideBySide) && items.length > 0;
+      const subDisplayName =
+        isMultiFlowVariant && fv
+          ? isMultiWafer
+            ? `${fv.name} · ${sub.name}`
+            : fv.name
+          : isMultiWafer
+          ? sub.name
+          : undefined;
+      const subDisplayColor =
+        isMultiFlowVariant && fv ? fv.color || sub.color : isMultiWafer ? sub.color : undefined;
+
+      if (shouldEmitSteps) {
         const perPage = template.stepsPerPage;
         const totalStepPages = Math.ceil(items.length / perPage);
         for (let i = 0; i < items.length; i += perPage) {
@@ -661,21 +878,61 @@ export function buildDocumentPages(
             items: chunk,
             flow: sub.flow,
             globalBounds: bounds,
+            includeBevelSideBySide: isSideBySide,
+            projectContext: isSideBySide ? fvContext : undefined,
             substrateId: sub.id,
-            substrateName:
-              isMultiFlowVariant && fv
-                ? isMultiWafer
-                  ? `${fv.name} · ${sub.name}`
-                  : fv.name
-                : isMultiWafer
-                ? sub.name
-                : undefined,
-            substrateColor: isMultiFlowVariant && fv ? fv.color || sub.color : isMultiWafer ? sub.color : undefined,
+            substrateName: subDisplayName,
+            substrateColor: subDisplayColor,
             variantName: fv?.name,
             pageIndexLabel:
               totalStepPages > 1
-                ? `${prefix}Cross-Sections (${pageNum}/${totalStepPages})`
-                : `${prefix}Cross-Sections`,
+                ? `${prefix}${isSideBySide ? 'Cross-Section & Bevel' : 'Cross-Sections'} (${pageNum}/${totalStepPages})`
+                : `${prefix}${isSideBySide ? 'Cross-Section & Bevel' : 'Cross-Sections'}`,
+          });
+        }
+      }
+
+      if (template.includeBevelView && bevelMode !== 'side-by-side') {
+        const focusLabel =
+          template.bevelFocusView === 'top-shoulder'
+            ? 'Top Shoulder'
+            : template.bevelFocusView === 'bottom-shoulder'
+            ? 'Bottom Shoulder'
+            : 'Full Bevel';
+        if (bevelMode === 'step-by-step' && items.length > 0) {
+          const perPage = template.stepsPerPage;
+          const totalBevelPages = Math.ceil(items.length / perPage);
+          for (let i = 0; i < items.length; i += perPage) {
+            const chunk = items.slice(i, i + perPage);
+            const pageNum = Math.floor(i / perPage) + 1;
+            const titleLabel =
+              chunk.length === 1
+                ? `${prefix}${chunk[0].indexLabel} · ${chunk[0].title} (${focusLabel})`
+                : totalBevelPages > 1
+                ? `${prefix}Wafer Edge / Bevel (${focusLabel} · ${pageNum}/${totalBevelPages})`
+                : `${prefix}Wafer Edge / Bevel (${focusLabel})`;
+            pages.push({
+              kind: 'bevel',
+              titleLabel,
+              flow: sub.flow,
+              items: chunk,
+              projectContext: fvContext,
+              substrateId: sub.id,
+              substrateName: subDisplayName,
+              substrateColor: subDisplayColor,
+              variantName: fv?.name,
+            });
+          }
+        } else {
+          pages.push({
+            kind: 'bevel',
+            titleLabel: `${prefix}Wafer Edge / Bevel View (${focusLabel})`,
+            flow: sub.flow,
+            projectContext: fvContext,
+            substrateId: sub.id,
+            substrateName: subDisplayName,
+            substrateColor: subDisplayColor,
+            variantName: fv?.name,
           });
         }
       }
@@ -719,12 +976,24 @@ export function buildDocumentPages(
             });
           }
         });
-        const totalChunks = Math.ceil(rows.length / rowsPerPage);
-        for (let i = 0; i < rows.length; i += rowsPerPage) {
-          const chunkNum = Math.floor(i / rowsPerPage) + 1;
+        const customParamsRect = template.layoutOverrides?.['table:params'];
+        const chunks = paginateTableRows(
+          rows,
+          (r) =>
+            template.includeNotes
+              ? [r.stepLabel, r.title, r.type, r.side, r.summary, r.tool, r.notes]
+              : [r.stepLabel, r.title, r.type, r.side, r.summary, r.tool],
+          paramsColPcts,
+          paramsFontPt,
+          paramsMinRowH,
+          customParamsRect
+        );
+        const totalChunks = chunks.length;
+        chunks.forEach((chunkRows, cIdx) => {
+          const chunkNum = cIdx + 1;
           pages.push({
             kind: 'params',
-            rows: rows.slice(i, i + rowsPerPage),
+            rows: chunkRows,
             substrateId: sub.id,
             substrateName: isMultiWafer ? sub.name : undefined,
             substrateColor: isMultiWafer ? sub.color : undefined,
@@ -734,7 +1003,7 @@ export function buildDocumentPages(
                 ? `${prefix}Process Parameters (${chunkNum}/${totalChunks})`
                 : `${prefix}Process Parameters`,
           });
-        }
+        });
       }
     }
   }
@@ -754,18 +1023,27 @@ export function buildDocumentPages(
         metrology: sp.metrologyMethod || '—',
       };
     });
-    const totalChunks = Math.ceil(rows.length / rowsPerPage);
-    for (let i = 0; i < rows.length; i += rowsPerPage) {
-      const chunkNum = Math.floor(i / rowsPerPage) + 1;
+    const customSpecsRect = template.layoutOverrides?.['table:specs'];
+    const chunks = paginateTableRows(
+      rows,
+      (r) => [r.name, r.category, r.lsl, r.target, r.usl, r.unit, r.metrology],
+      specsColPcts,
+      specsFontPt,
+      specsMinRowH,
+      customSpecsRect
+    );
+    const totalChunks = chunks.length;
+    chunks.forEach((chunkRows, cIdx) => {
+      const chunkNum = cIdx + 1;
       pages.push({
         kind: 'specs',
-        rows: rows.slice(i, i + rowsPerPage),
+        rows: chunkRows,
         chunkLabel:
           totalChunks > 1
             ? `Process Specifications (${chunkNum}/${totalChunks})`
             : 'Process Specifications',
       });
-    }
+    });
   }
 
   return { pages, stepItems: allStepItems, globalBounds, substrates };
@@ -794,6 +1072,7 @@ function getBatchRenderOptions(
     zScaleMode: template.zScaleMode,
     customZConfig,
     thicknessUnit,
+    fontScale: template.fontScale ?? 1,
   };
 }
 
@@ -835,7 +1114,334 @@ export function buildFlowchartExportOptions(
     hideBlockStepList: !template.flowchartShowBlockSteps,
     includeAltVariants: extra?.includeAltVariants,
     compareFlowVariants: extra?.compareFlowVariants,
+    fontScale: template.fontScale ?? 1,
   };
+}
+
+export function resolveStepItemForBevel(
+  flow: ProcessFlow,
+  item: BatchStepItem
+): { flow: ProcessFlow; stepIndex: number; isAltVariant: boolean } {
+  if (item.key === 'step_00_substrate') {
+    return { flow, stepIndex: -1, isAltVariant: false };
+  }
+  const varMarker = '__var_';
+  const varPos = item.key.indexOf(varMarker);
+  if (varPos !== -1) {
+    const baseStepId = item.key.slice(0, varPos);
+    const variantId = item.key.slice(varPos + varMarker.length);
+    const rawIdx = flow.steps.findIndex((s) => s.id === baseStepId);
+    if (rawIdx >= 0) {
+      const targetStep = flow.steps[rawIdx];
+      const variantStep: ProcessStep = {
+        ...switchStepVariant(targetStep, variantId),
+        enabled: true,
+      };
+      const variantFlow: ProcessFlow = {
+        ...flow,
+        steps: flow.steps.map((s, idx) => (idx === rawIdx ? variantStep : s)),
+      };
+      return { flow: variantFlow, stepIndex: rawIdx, isAltVariant: true };
+    }
+  }
+  const rawIdx = flow.steps.findIndex((s) => s.id === item.key);
+  return {
+    flow,
+    stepIndex: rawIdx >= 0 ? rawIdx : -1,
+    isAltVariant: false,
+  };
+}
+
+export function buildWaferEdgeExportOptions(
+  template: DocTemplateConfig,
+  thicknessUnit: ThicknessUnit,
+  projectContext?: SimulationProjectContext,
+  forceSolid?: boolean,
+  substrateLabel?: string,
+  extra?: {
+    stepIndex?: number;
+    isFinalSnapshot?: boolean;
+    subtitleOverride?: string;
+    precomputedSim?: WaferEdgeSimulationResult;
+    idSuffix?: string;
+    showLegendOverride?: boolean;
+  }
+): WaferEdgeExportOptions {
+  return {
+    theme: template.theme,
+    renderMode: forceSolid ? 'solid' : template.renderMode,
+    showOutlines: template.showOutlines,
+    showLegend: extra?.showLegendOverride ?? template.showLegend,
+    focusView: template.bevelFocusView || 'full-bevel',
+    showHardwareOverlays: template.bevelShowHardware !== false,
+    showAnnotations: template.bevelShowAnnotations !== false,
+    thicknessUnit,
+    projectContext,
+    substrateLabel,
+    stepIndex: extra?.stepIndex,
+    isFinalSnapshot: extra?.isFinalSnapshot,
+    subtitleOverride: extra?.subtitleOverride,
+    precomputedSim: extra?.precomputedSim,
+    idSuffix: extra?.idSuffix,
+    fontScale: template.fontScale ?? 1,
+  };
+}
+
+function escapeLegendXml(str: string): string {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+export function shouldUseUnifiedLegend(
+  page: DocPage,
+  template: DocTemplateConfig
+): boolean {
+  if (!template.showLegend || template.unifiedLegend === false) return false;
+  if (page.kind === 'steps') {
+    return (
+      page.items.length > 1 ||
+      Boolean(page.includeBevelSideBySide && page.items.length > 0)
+    );
+  }
+  if (page.kind === 'bevel') {
+    return Boolean(page.items && page.items.length > 1);
+  }
+  return false;
+}
+
+export function collectSlideLegendMaterials(
+  page: DocPage,
+  fallbackFlow: ProcessFlow,
+  fallbackCtx?: SimulationProjectContext
+): Material[] {
+  const seen = new Set<string>();
+  const out: Material[] = [];
+  const addMat = (mat: Material) => {
+    if (!mat?.id || seen.has(mat.id)) return;
+    seen.add(mat.id);
+    out.push(mat);
+  };
+
+  if (page.kind === 'steps') {
+    const stepFlow = page.flow || fallbackFlow;
+    for (const item of page.items) {
+      for (const poly of item.polygons) {
+        addMat(getMaterialById(stepFlow.materials, poly.materialId));
+      }
+    }
+    if (page.includeBevelSideBySide && page.items.length > 0) {
+      const bCtx = page.projectContext ?? fallbackCtx;
+      for (const item of page.items) {
+        const resolved = resolveStepItemForBevel(stepFlow, item);
+        const sim = getCachedWaferEdgeSimulation(resolved.flow, bCtx);
+        for (const m of getWaferEdgeLegendMaterials(resolved.flow, resolved.stepIndex, bCtx, sim)) {
+          addMat(m);
+        }
+      }
+    }
+  } else if (page.kind === 'bevel') {
+    const bFlow = page.flow || fallbackFlow;
+    const bCtx = page.projectContext ?? fallbackCtx;
+    if (page.items && page.items.length > 0) {
+      for (const item of page.items) {
+        const resolved = resolveStepItemForBevel(bFlow, item);
+        const sim = getCachedWaferEdgeSimulation(resolved.flow, bCtx);
+        for (const m of getWaferEdgeLegendMaterials(resolved.flow, resolved.stepIndex, bCtx, sim)) {
+          addMat(m);
+        }
+      }
+    } else {
+      const sim = getCachedWaferEdgeSimulation(bFlow, bCtx);
+      for (const m of getWaferEdgeLegendMaterials(bFlow, undefined, bCtx, sim)) {
+        addMat(m);
+      }
+    }
+  }
+
+  return out;
+}
+
+export function getUnifiedLegendLayout(
+  areaX: number,
+  areaY: number,
+  areaW: number,
+  areaH: number,
+  matCount: number,
+  fontScale = 1
+): { contentH: number; legendRect: DocRect; cols: number; rows: number } {
+  const fs = Math.max(0.7, Math.min(1.6, fontScale));
+  const minColIn = 1.55 * Math.max(1, fs * 0.92);
+  const cols = Math.max(2, Math.min(8, Math.floor(areaW / minColIn)));
+  const rows = Math.max(1, Math.ceil(Math.max(1, matCount) / cols));
+  const gap = 0.1;
+  const headerH = 0.24 * Math.max(0.95, fs * 0.96);
+  const rowH = 0.23 * Math.max(0.95, fs * 1.05);
+  const maxLegendH = Math.min(1.8, areaH * 0.38);
+  const legendH = Math.min(maxLegendH, headerH + rows * rowH);
+  return {
+    contentH: Math.max(1.2, areaH - legendH - gap),
+    legendRect: {
+      x: areaX,
+      y: areaY + areaH - legendH,
+      w: areaW,
+      h: legendH,
+    },
+    cols,
+    rows,
+  };
+}
+
+export function renderUnifiedLegendSvg(
+  materials: Material[],
+  options: {
+    theme: 'paper' | 'dark';
+    renderMode: 'hatch' | 'solid';
+    showOutlines: boolean;
+    widthIn: number;
+    heightIn: number;
+    cols: number;
+    idSuffix?: string;
+    fontScale?: number;
+  }
+): { svg: string; width: number; height: number } {
+  const INCH = 96;
+  const width = Math.max(240, Math.round(options.widthIn * INCH));
+  const height = Math.max(36, Math.round(options.heightIn * INCH));
+  const isPaper = options.theme === 'paper';
+  const cardBg = isPaper ? '#F8FAFC' : '#1E293B';
+  const borderCol = isPaper ? '#CBD5E1' : '#334155';
+  const labelCol = isPaper ? '#475569' : '#94A3B8';
+  const textCol = isPaper ? '#0F172A' : '#E2E8F0';
+  const patPrefix = `uleg_mat_${options.idSuffix || ''}`;
+
+  const materialIds = new Set(materials.map((m) => m.id));
+  const defMaterials = [
+    ...materials,
+    ...DEFAULT_MATERIALS.filter((m) => !materialIds.has(m.id)),
+  ];
+  const defs =
+    options.renderMode === 'hatch'
+      ? `<defs>${defMaterials
+          .map((mat) => {
+            const pid = `${patPrefix}${escapeLegendXml(mat.id)}`;
+            const baseColor = escapeLegendXml(mat.color || '#64748b');
+            let overlay = '';
+            switch (mat.pattern) {
+              case 'diagonal-right':
+                overlay = `<line x1="0" y1="0" x2="10" y2="10" stroke="#000" stroke-width="1.1" stroke-opacity="0.22" />`;
+                break;
+              case 'diagonal-left':
+                overlay = `<line x1="10" y1="0" x2="0" y2="10" stroke="#000" stroke-width="1.1" stroke-opacity="0.22" />`;
+                break;
+              case 'crosshatch':
+                overlay = `<path d="M 0 0 L 10 10 M 10 0 L 0 10" stroke="#000" stroke-width="0.9" stroke-opacity="0.24" />`;
+                break;
+              case 'dots':
+                overlay = `<circle cx="5" cy="5" r="1.4" fill="#000" fill-opacity="0.25" />`;
+                break;
+              case 'horizontal':
+                overlay = `<line x1="0" y1="5" x2="10" y2="5" stroke="#000" stroke-width="1" stroke-opacity="0.22" />`;
+                break;
+              case 'vertical':
+                overlay = `<line x1="5" y1="0" x2="5" y2="10" stroke="#000" stroke-width="1" stroke-opacity="0.22" />`;
+                break;
+              case 'stipple':
+                overlay = `<circle cx="2.5" cy="2.5" r="0.9" fill="#000" fill-opacity="0.25" /><circle cx="7.5" cy="7.5" r="0.9" fill="#000" fill-opacity="0.25" />`;
+                break;
+              default:
+                break;
+            }
+            return `<pattern id="${pid}" width="10" height="10" patternUnits="userSpaceOnUse"><rect width="10" height="10" fill="${baseColor}" />${overlay}</pattern>`;
+          })
+          .join('')}</defs>`
+      : '';
+
+  const fs = Math.max(0.7, Math.min(1.6, options.fontScale ?? 1));
+  const headerFont = +(9.5 * fs).toFixed(2);
+  const itemFont = +(10.5 * fs).toFixed(2);
+  const padX = 14;
+  const headerY = Math.round(headerFont + 6);
+  const rows = Math.max(1, Math.ceil(materials.length / Math.max(1, options.cols)));
+  const cols = Math.max(1, options.cols);
+  const availW = Math.max(80, width - padX * 2);
+  const colW = availW / cols;
+  const bodyTop = Math.round(headerY + Math.max(7, itemFont * 0.55));
+  const availBodyH = Math.max(18, height - bodyTop - 6);
+  const rowH = Math.max(14, availBodyH / rows);
+  const itemLineH = Math.min(rowH * 0.56, Math.max(10, itemFont * 1.15));
+  const maxChars = Math.max(6, Math.floor((colW - 26) / Math.max(3.5, itemFont * 0.56)));
+
+  const wrapLeg = (raw: string, maxLines: number): string[] => {
+    const clean = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return [];
+    if (clean.length <= maxChars) return [clean];
+    if (maxLines <= 1) return [`${clean.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`];
+    const words = clean.split(' ');
+    const lines: string[] = [];
+    let i = 0;
+    while (i < words.length && lines.length < maxLines) {
+      const isLast = lines.length === maxLines - 1;
+      let line = words[i];
+      i++;
+      while (i < words.length && `${line} ${words[i]}`.length <= maxChars) {
+        line = `${line} ${words[i]}`;
+        i++;
+      }
+      if (isLast && i < words.length) {
+        const rem = `${line} ${words.slice(i).join(' ')}`;
+        line = rem.length > maxChars ? `${rem.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…` : rem;
+        i = words.length;
+      } else if (line.length > maxChars) {
+        line = `${line.slice(0, Math.max(1, maxChars - 1))}…`;
+      }
+      lines.push(line);
+    }
+    return lines;
+  };
+
+  const allowTwoLines = rowH >= itemFont * 2.15;
+  const itemsSvg = materials
+    .map((mat, i) => {
+      const r = Math.floor(i / cols);
+      const c = i % cols;
+      const x = padX + c * colW;
+      const cy = bodyTop + r * rowH + rowH / 2;
+      const swFill =
+        options.renderMode === 'hatch'
+          ? `url(#${patPrefix}${escapeLegendXml(mat.id)})`
+          : escapeLegendXml(mat.color || '#64748b');
+      const stroke = options.showOutlines
+        ? escapeLegendXml(mat.strokeColor || borderCol)
+        : borderCol;
+      const lines = wrapLeg(mat.name || mat.id, allowTwoLines ? 2 : 1);
+      const totalTextH = (lines.length - 1) * itemLineH;
+      const firstBaseY = cy + itemFont * 0.34 - totalTextH / 2;
+      const tspans = lines
+        .map(
+          (ln, li) =>
+            `<tspan x="${(x + 20).toFixed(1)}" y="${(firstBaseY + li * itemLineH).toFixed(1)}">${escapeLegendXml(ln)}</tspan>`
+        )
+        .join('');
+      return (
+        `<rect x="${x.toFixed(1)}" y="${(cy - 5).toFixed(1)}" width="14" height="10" rx="2" fill="${swFill}" stroke="${stroke}" stroke-width="0.9" />` +
+        `<text fill="${textCol}" font-size="${itemFont}" font-weight="500" font-family="Plus Jakarta Sans, system-ui, sans-serif">${tspans}</text>`
+      );
+    })
+    .join('');
+
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">` +
+    defs +
+    `<rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="6" fill="${cardBg}" stroke="${borderCol}" stroke-width="1" />` +
+    `<text x="${padX}" y="${headerY}" fill="${labelCol}" font-size="${headerFont}" font-weight="700" letter-spacing="0.06em" font-family="Plus Jakarta Sans, system-ui, sans-serif">MATERIALS</text>` +
+    itemsSvg +
+    `</svg>`;
+
+  return { svg, width, height };
 }
 
 function rasterizeSvgToPngDataUrl(
@@ -1004,6 +1610,69 @@ export function getGridRects(
   return out;
 }
 
+export function getSideBySideRects(
+  areaX: number,
+  areaY: number,
+  areaW: number,
+  areaH: number,
+  orientation: 'landscape' | 'portrait',
+  gap = 0.2
+): [DocRect, DocRect] {
+  if (orientation === 'portrait') {
+    const cellH = (areaH - gap) / 2;
+    return [
+      { x: areaX, y: areaY, w: areaW, h: cellH },
+      { x: areaX, y: areaY + cellH + gap, w: areaW, h: cellH },
+    ];
+  }
+  const cellW = (areaW - gap) / 2;
+  return [
+    { x: areaX, y: areaY, w: cellW, h: areaH },
+    { x: areaX + cellW + gap, y: areaY, w: cellW, h: areaH },
+  ];
+}
+
+export function getSideBySideGridRects(
+  areaX: number,
+  areaY: number,
+  areaW: number,
+  areaH: number,
+  count: number,
+  orientation: 'landscape' | 'portrait',
+  outerGap = 0.24,
+  innerGap = 0.12
+): Array<{ step: DocRect; bevel: DocRect }> {
+  if (count <= 1) {
+    const [step, bevel] = getSideBySideRects(areaX, areaY, areaW, areaH, orientation, 0.2);
+    return [{ step, bevel }];
+  }
+  const cells: DocRect[] =
+    count === 2
+      ? (() => {
+          const rowH = (areaH - outerGap) / 2;
+          return [
+            { x: areaX, y: areaY, w: areaW, h: rowH },
+            { x: areaX, y: areaY + rowH + outerGap, w: areaW, h: rowH },
+          ];
+        })()
+      : getGridRects(areaX, areaY, areaW, areaH, count, outerGap);
+
+  const pairGap = count >= 3 ? Math.min(innerGap, 0.1) : innerGap;
+  return cells.map((cell) => {
+    const cellOrientation: 'landscape' | 'portrait' =
+      cell.w / Math.max(0.01, cell.h) >= 1.85 ? 'landscape' : 'portrait';
+    const [step, bevel] = getSideBySideRects(
+      cell.x,
+      cell.y,
+      cell.w,
+      cell.h,
+      cellOrientation,
+      pairGap
+    );
+    return { step, bevel };
+  });
+}
+
 export async function exportDocumentPptx(
   flow: ProcessFlow,
   pages: DocPage[],
@@ -1052,6 +1721,8 @@ export async function exportDocumentPptx(
     ? await prepareLogoForExport(template.logoDataUrl, 2.8, 0.9)
     : null;
 
+  const getBevelSim = getCachedWaferEdgeSimulation;
+
   for (let pIdx = 0; pIdx < totalPages; pIdx++) {
     const page = pages[pIdx];
     onProgress?.({
@@ -1098,12 +1769,14 @@ export async function exportDocumentPptx(
         w: dims.width - titleX - 2.6,
         h: 0.22,
       });
+      const docFs = (base: number) =>
+        +(base * Math.max(0.7, Math.min(1.6, template.fontScale ?? 1))).toFixed(2);
       slide.addText(template.headerText || docTitle, {
         x: headerRect.x,
         y: headerRect.y,
         w: headerRect.w,
         h: headerRect.h,
-        fontSize: 9,
+        fontSize: docFs(9),
         bold: true,
         color: accentHex,
         fontFace: 'Calibri',
@@ -1119,7 +1792,7 @@ export async function exportDocumentPptx(
         y: titleRect.y,
         w: titleRect.w,
         h: titleRect.h,
-        fontSize: 16,
+        fontSize: docFs(16),
         bold: true,
         color: textPrimary,
         fontFace: 'Calibri',
@@ -1144,7 +1817,7 @@ export async function exportDocumentPptx(
           y: footerRect.y,
           w: footerRect.w,
           h: footerRect.h,
-          fontSize: 8.5,
+          fontSize: docFs(8.5),
           color: textMuted,
           fontFace: 'Calibri',
         });
@@ -1161,7 +1834,7 @@ export async function exportDocumentPptx(
           y: pageNumRect.y,
           w: pageNumRect.w,
           h: pageNumRect.h,
-          fontSize: 8.5,
+          fontSize: docFs(8.5),
           align: 'right',
           color: textMuted,
           fontFace: 'Calibri',
@@ -1200,12 +1873,14 @@ export async function exportDocumentPptx(
         w: dims.width - 1.6,
         h: 0.32,
       });
+      const coverFs = (base: number) =>
+        +(base * Math.max(0.7, Math.min(1.6, template.fontScale ?? 1))).toFixed(2);
       slide.addText(template.headerText || 'MicroFlow Process Report', {
         x: coverHeaderRect.x,
         y: coverHeaderRect.y,
         w: coverHeaderRect.w,
         h: coverHeaderRect.h,
-        fontSize: 12,
+        fontSize: coverFs(12),
         bold: true,
         color: accentHex,
         fontFace: 'Calibri',
@@ -1221,7 +1896,7 @@ export async function exportDocumentPptx(
         y: coverTitleRect.y,
         w: coverTitleRect.w,
         h: coverTitleRect.h,
-        fontSize: 32,
+        fontSize: coverFs(32),
         bold: true,
         color: textPrimary,
         fontFace: 'Calibri',
@@ -1237,7 +1912,7 @@ export async function exportDocumentPptx(
         y: coverSubRect.y,
         w: coverSubRect.w,
         h: coverSubRect.h,
-        fontSize: 14,
+        fontSize: coverFs(14),
         color: textMuted,
         fontFace: 'Calibri',
       });
@@ -1271,7 +1946,7 @@ export async function exportDocumentPptx(
           y: statsRect.y + 0.12,
           w: cw - 0.28,
           h: 0.2,
-          fontSize: 8,
+          fontSize: coverFs(8),
           bold: true,
           color: accentHex,
           fontFace: 'Calibri',
@@ -1281,7 +1956,7 @@ export async function exportDocumentPptx(
           y: statsRect.y + 0.34,
           w: cw - 0.28,
           h: Math.max(0.24, statsRect.h - 0.44),
-          fontSize: 12,
+          fontSize: coverFs(12),
           bold: true,
           color: textPrimary,
           fontFace: 'Calibri',
@@ -1299,7 +1974,7 @@ export async function exportDocumentPptx(
           y: coverFooterRect.y,
           w: coverFooterRect.w,
           h: coverFooterRect.h,
-          fontSize: 9,
+          fontSize: coverFs(9),
           color: textMuted,
           fontFace: 'Calibri',
         });
@@ -1352,15 +2027,257 @@ export async function exportDocumentPptx(
       const areaX = 0.45;
       const areaY = 0.82;
       const areaW = dims.width - 0.9;
-      const areaH = dims.height - 1.38;
-      const rects = getGridRects(areaX, areaY, areaW, areaH, page.items.length, 0.22);
+      const rawAreaH = dims.height - 1.38;
       const stepFlow = page.flow || flow;
       const stepBounds = page.globalBounds ?? globalBounds;
+      const useUnified = shouldUseUnifiedLegend(page, template);
+      const unifiedMats = useUnified
+        ? collectSlideLegendMaterials(page, stepFlow, page.projectContext ?? projectContext)
+        : [];
+      const unifiedLayout =
+        unifiedMats.length > 0
+          ? getUnifiedLegendLayout(areaX, areaY, areaW, rawAreaH, unifiedMats.length, template.fontScale ?? 1)
+          : null;
+      const areaH = unifiedLayout ? unifiedLayout.contentH : rawAreaH;
+      const cardBatchOpts: BatchExportOptions = unifiedLayout
+        ? { ...batchOpts, showLegend: false, fixedLegendRows: 0 }
+        : batchOpts;
 
-      for (let i = 0; i < page.items.length; i++) {
-        const item = page.items[i];
-        const r = resolveDocElementRect(ov, `step:${pIdx}:${i}`, rects[i]);
-        const rendered = renderBatchStepSvg(item, stepFlow, batchOpts, stepBounds);
+      if (page.includeBevelSideBySide && page.items.length > 0) {
+        const pairRects = getSideBySideGridRects(
+          areaX,
+          areaY,
+          areaW,
+          areaH,
+          page.items.length,
+          dims.orientation
+        );
+        const bCtx = page.projectContext ?? projectContext;
+        for (let i = 0; i < page.items.length; i++) {
+          const item = page.items[i];
+          const pair = pairRects[i];
+          const csRect = resolveDocElementRect(ov, `step:${pIdx}:${i}`, pair.step);
+          const bevelRect = resolveDocElementRect(ov, `stepBevel:${pIdx}:${i}`, pair.bevel);
+
+          const csRendered = renderBatchStepSvg(item, stepFlow, cardBatchOpts, stepBounds);
+          const csImg =
+            template.graphicMode === 'svg'
+              ? svgToBase64DataUrl(csRendered.svg)
+              : await rasterizeSvgToPngDataUrl(
+                  csRendered.svg,
+                  csRendered.width,
+                  csRendered.height,
+                  template.pngScale
+                );
+          slide.addImage({
+            data: csImg,
+            x: csRect.x,
+            y: csRect.y,
+            w: csRect.w,
+            h: csRect.h,
+            sizing: { type: 'contain', w: csRect.w, h: csRect.h },
+          });
+
+          const resolved = resolveStepItemForBevel(stepFlow, item);
+          const precomputedSim = getBevelSim(resolved.flow, bCtx);
+          const edgeOpts = buildWaferEdgeExportOptions(
+            template,
+            thicknessUnit,
+            bCtx,
+            template.graphicMode === 'svg',
+            page.substrateName,
+            {
+              stepIndex: resolved.stepIndex,
+              isFinalSnapshot: false,
+              subtitleOverride: `${item.indexLabel} · ${item.title}`,
+              precomputedSim,
+              idSuffix: `p${pIdx}_sb_${i}_`,
+              showLegendOverride: unifiedLayout ? false : undefined,
+            }
+          );
+          const bevelRendered = renderWaferEdgeSvg(resolved.flow, edgeOpts);
+          const bevelImg =
+            template.graphicMode === 'svg'
+              ? svgToBase64DataUrl(bevelRendered.svg)
+              : await rasterizeSvgToPngDataUrl(
+                  bevelRendered.svg,
+                  bevelRendered.width,
+                  bevelRendered.height,
+                  template.pngScale
+                );
+          slide.addImage({
+            data: bevelImg,
+            x: bevelRect.x,
+            y: bevelRect.y,
+            w: bevelRect.w,
+            h: bevelRect.h,
+            sizing: { type: 'contain', w: bevelRect.w, h: bevelRect.h },
+          });
+        }
+      } else {
+        const rects = getGridRects(areaX, areaY, areaW, areaH, page.items.length, 0.22);
+        for (let i = 0; i < page.items.length; i++) {
+          const item = page.items[i];
+          const r = resolveDocElementRect(ov, `step:${pIdx}:${i}`, rects[i]);
+          const rendered = renderBatchStepSvg(item, stepFlow, cardBatchOpts, stepBounds);
+          const imgData =
+            template.graphicMode === 'svg'
+              ? svgToBase64DataUrl(rendered.svg)
+              : await rasterizeSvgToPngDataUrl(
+                  rendered.svg,
+                  rendered.width,
+                  rendered.height,
+                  template.pngScale
+                );
+
+          slide.addImage({
+            data: imgData,
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: r.h,
+            sizing: { type: 'contain', w: r.w, h: r.h },
+          });
+        }
+      }
+
+      if (unifiedLayout) {
+        const legRect = resolveDocElementRect(ov, `legend:${pIdx}`, unifiedLayout.legendRect);
+        const legRendered = renderUnifiedLegendSvg(unifiedMats, {
+          theme: template.theme,
+          renderMode: template.graphicMode === 'svg' ? 'solid' : template.renderMode,
+          showOutlines: template.showOutlines,
+          widthIn: legRect.w,
+          heightIn: legRect.h,
+          cols: unifiedLayout.cols,
+          fontScale: template.fontScale ?? 1,
+          idSuffix: `p${pIdx}_`,
+        });
+        const legData =
+          template.graphicMode === 'svg'
+            ? svgToBase64DataUrl(legRendered.svg)
+            : await rasterizeSvgToPngDataUrl(
+                legRendered.svg,
+                legRendered.width,
+                legRendered.height,
+                template.pngScale
+              );
+        slide.addImage({
+          data: legData,
+          x: legRect.x,
+          y: legRect.y,
+          w: legRect.w,
+          h: legRect.h,
+          sizing: { type: 'contain', w: legRect.w, h: legRect.h },
+        });
+      }
+    } else if (page.kind === 'bevel') {
+      addChrome(page.titleLabel);
+      const areaX = 0.45;
+      const areaY = 0.82;
+      const areaW = dims.width - 0.9;
+      const rawAreaH = dims.height - 1.38;
+      const bFlow = page.flow || flow;
+      const bCtx = page.projectContext ?? projectContext;
+
+      if (page.items && page.items.length > 0) {
+        const useUnified = shouldUseUnifiedLegend(page, template);
+        const unifiedMats = useUnified
+          ? collectSlideLegendMaterials(page, bFlow, bCtx)
+          : [];
+        const unifiedLayout =
+          unifiedMats.length > 0
+            ? getUnifiedLegendLayout(areaX, areaY, areaW, rawAreaH, unifiedMats.length, template.fontScale ?? 1)
+            : null;
+        const areaH = unifiedLayout ? unifiedLayout.contentH : rawAreaH;
+        const rects = getGridRects(areaX, areaY, areaW, areaH, page.items.length, 0.2);
+        for (let i = 0; i < page.items.length; i++) {
+          const item = page.items[i];
+          const r = resolveDocElementRect(ov, `bevel:${pIdx}:${i}`, rects[i]);
+          const resolved = resolveStepItemForBevel(bFlow, item);
+          const precomputedSim = getBevelSim(resolved.flow, bCtx);
+          const edgeOpts = buildWaferEdgeExportOptions(
+            template,
+            thicknessUnit,
+            bCtx,
+            template.graphicMode === 'svg',
+            page.substrateName,
+            {
+              stepIndex: resolved.stepIndex,
+              isFinalSnapshot: false,
+              subtitleOverride: `${item.indexLabel} · ${item.title}`,
+              precomputedSim,
+              idSuffix: `p${pIdx}_b${i}_`,
+              showLegendOverride: unifiedLayout ? false : undefined,
+            }
+          );
+          const rendered = renderWaferEdgeSvg(resolved.flow, edgeOpts);
+          const imgData =
+            template.graphicMode === 'svg'
+              ? svgToBase64DataUrl(rendered.svg)
+              : await rasterizeSvgToPngDataUrl(
+                  rendered.svg,
+                  rendered.width,
+                  rendered.height,
+                  template.pngScale
+                );
+          slide.addImage({
+            data: imgData,
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: r.h,
+            sizing: { type: 'contain', w: r.w, h: r.h },
+          });
+        }
+        if (unifiedLayout) {
+          const legRect = resolveDocElementRect(ov, `legend:${pIdx}`, unifiedLayout.legendRect);
+          const legRendered = renderUnifiedLegendSvg(unifiedMats, {
+            theme: template.theme,
+            renderMode: template.graphicMode === 'svg' ? 'solid' : template.renderMode,
+            showOutlines: template.showOutlines,
+            widthIn: legRect.w,
+            heightIn: legRect.h,
+            cols: unifiedLayout.cols,
+            fontScale: template.fontScale ?? 1,
+            idSuffix: `p${pIdx}_bl_`,
+          });
+          const legData =
+            template.graphicMode === 'svg'
+              ? svgToBase64DataUrl(legRendered.svg)
+              : await rasterizeSvgToPngDataUrl(
+                  legRendered.svg,
+                  legRendered.width,
+                  legRendered.height,
+                  template.pngScale
+                );
+          slide.addImage({
+            data: legData,
+            x: legRect.x,
+            y: legRect.y,
+            w: legRect.w,
+            h: legRect.h,
+            sizing: { type: 'contain', w: legRect.w, h: legRect.h },
+          });
+        }
+      } else {
+        const areaH = rawAreaH;
+        const r = resolveDocElementRect(ov, 'bevel:canvas', {
+          x: areaX,
+          y: areaY,
+          w: areaW,
+          h: areaH,
+        });
+        const precomputedSim = getBevelSim(bFlow, bCtx);
+        const edgeOpts = buildWaferEdgeExportOptions(
+          template,
+          thicknessUnit,
+          bCtx,
+          template.graphicMode === 'svg',
+          page.substrateName,
+          { isFinalSnapshot: true, precomputedSim, idSuffix: `p${pIdx}_bf_` }
+        );
+        const rendered = renderWaferEdgeSvg(bFlow, edgeOpts);
         const imgData =
           template.graphicMode === 'svg'
             ? svgToBase64DataUrl(rendered.svg)
@@ -1370,7 +2287,6 @@ export async function exportDocumentPptx(
                 rendered.height,
                 template.pngScale
               );
-
         slide.addImage({
           data: imgData,
           x: r.x,
@@ -1427,7 +2343,7 @@ export async function exportDocumentPptx(
         x: tRect.x,
         y: tRect.y,
         w: tRect.w,
-        fontSize: 9,
+        fontSize: +(9 * Math.max(0.7, Math.min(1.6, template.fontScale ?? 1))).toFixed(2),
         fontFace: 'Calibri',
         border: { type: 'solid', color: borderHex, pt: 0.5 },
         valign: 'middle',
@@ -1468,7 +2384,7 @@ export async function exportDocumentPptx(
         x: tRect.x,
         y: tRect.y,
         w: tRect.w,
-        fontSize: 9.5,
+        fontSize: +(9.5 * Math.max(0.7, Math.min(1.6, template.fontScale ?? 1))).toFixed(2),
         fontFace: 'Calibri',
         border: { type: 'solid', color: borderHex, pt: 0.5 },
         valign: 'middle',
@@ -1531,6 +2447,8 @@ export async function exportDocumentPdf(
     ? await prepareLogoForExport(template.logoDataUrl, 2.8, 0.9)
     : null;
 
+  const getBevelSim = getCachedWaferEdgeSimulation;
+
   const drawVectorStep = (
     item: BatchStepItem,
     stepFlow: ProcessFlow,
@@ -1546,19 +2464,21 @@ export async function exportDocumentPdf(
     doc.roundedRect(rx, ry, rw, rh, 0.06, 0.06, 'FD');
 
     const pad = 0.14;
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9.5);
-    doc.setTextColor(...primaryRgb);
-    doc.text(
-      `${item.indexLabel} · ${item.title}`.slice(0, item.variantBadge ? 44 : 62),
-      rx + pad,
-      ry + pad + 0.12
-    );
+    const vFs = Math.max(0.7, Math.min(1.6, template.fontScale ?? 1));
+    const titlePt = 9.5 * vFs;
+    const subPt = 7.5 * vFs;
+    const badgePt = 6.5 * vFs;
+    const axisPt = 6.5 * vFs;
 
+    let badgeW = 0;
+    let clippedBadge = '';
     if (item.variantBadge) {
-      const clipped = item.variantBadge.slice(0, 22);
-      const bw = Math.min(1.65, Math.max(0.68, clipped.length * 0.062 + 0.16));
-      const bx = rx + rw - pad - bw;
+      clippedBadge = item.variantBadge.slice(0, 22);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(badgePt);
+      badgeW = Math.min(rw * 0.42, Math.max(0.68, doc.getTextWidth(clippedBadge) + 0.18));
+      const badgeH = Math.max(0.18, (badgePt / 72) * 1.65);
+      const bx = rx + rw - pad - badgeW;
       const by = ry + pad - 0.01;
       const vFill = hexToRgb(
         item.isAltVariant
@@ -1582,22 +2502,41 @@ export async function exportDocumentPdf(
       doc.setFillColor(...vFill);
       doc.setDrawColor(...vStroke);
       doc.setLineWidth(0.008);
-      doc.roundedRect(bx, by, bw, 0.18, 0.04, 0.04, 'FD');
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(6.5);
+      doc.roundedRect(bx, by, badgeW, badgeH, 0.04, 0.04, 'FD');
       doc.setTextColor(...vText);
-      doc.text(clipped, bx + bw / 2, by + 0.115, { align: 'center' });
+      doc.text(clippedBadge, bx + badgeW / 2, by + badgeH / 2 + (badgePt / 72) * 0.34, {
+        align: 'center',
+      });
     }
 
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.5);
-    doc.setTextColor(...mutedRgb);
-    doc.text(item.subtitle.slice(0, 78), rx + pad, ry + pad + 0.27);
+    const titleAvailW = Math.max(0.5, rw - pad * 2 - (badgeW > 0 ? badgeW + 0.1 : 0));
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(titlePt);
+    doc.setTextColor(...primaryRgb);
+    const titleLines = doc
+      .splitTextToSize(`${item.indexLabel} · ${item.title}`, titleAvailW)
+      .slice(0, 2);
+    const titleLineH = (titlePt / 72) * 1.24;
+    const titleStartY = ry + pad + (titlePt / 72) * 0.9;
+    doc.text(titleLines, rx + pad, titleStartY);
 
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(subPt);
+    doc.setTextColor(...mutedRgb);
+    const subLines = doc
+      .splitTextToSize(item.subtitle, Math.max(0.5, rw - pad * 2))
+      .slice(0, 2);
+    const subLineH = (subPt / 72) * 1.25;
+    const subStartY = titleStartY + (titleLines.length - 1) * titleLineH + (subPt / 72) * 1.25 + 0.02;
+    doc.text(subLines, rx + pad, subStartY);
+
+    const headerBottomY =
+      subStartY + (subLines.length - 1) * subLineH + 0.09;
     const plotX = rx + pad;
-    const plotY = ry + pad + 0.36;
+    const plotY = Math.max(ry + pad + 0.36, headerBottomY);
     const plotW = Math.max(0.5, rw - pad * 2);
-    const plotH = Math.max(0.5, rh - pad * 2 - 0.56);
+    const axisBottomReserve = template.showAxes ? Math.max(0.2, (axisPt / 72) * 1.8 + 0.08) : 0.06;
+    const plotH = Math.max(0.4, ry + rh - pad - axisBottomReserve - plotY);
 
     const waferW = Math.max(100, stepFlow.substrateWidth || 10000);
     const minY = stepBounds
@@ -1666,13 +2605,16 @@ export async function exportDocumentPdf(
       doc.setDrawColor(...borderRgb);
       doc.setLineWidth(0.008);
       doc.rect(plotX, plotY, plotW, plotH, 'S');
-      doc.setFontSize(6.5);
+      doc.setFontSize(axisPt);
       doc.setTextColor(...mutedRgb);
-      doc.text(`0`, plotX, plotY + plotH + 0.12);
-      doc.text(formatThickness(waferW, thicknessUnit), plotX + plotW, plotY + plotH + 0.12, {
-        align: 'right',
-      });
-      doc.text(formatThickness(maxY, thicknessUnit), plotX + 0.03, plotY + 0.1);
+      doc.text(`0`, plotX, plotY + plotH + (axisPt / 72) * 1.15);
+      doc.text(
+        formatThickness(waferW, thicknessUnit),
+        plotX + plotW,
+        plotY + plotH + (axisPt / 72) * 1.15,
+        { align: 'right' }
+      );
+      doc.text(formatThickness(maxY, thicknessUnit), plotX + 0.03, plotY + (axisPt / 72) * 1.05);
       doc.text(formatThickness(minY, thicknessUnit), plotX + 0.03, plotY + plotH - 0.04);
     }
   };
@@ -1722,8 +2664,10 @@ export async function exportDocumentPdf(
         w: dims.width - tx - 2.6,
         h: 0.22,
       });
+      const pdfFs = (base: number) =>
+        +(base * Math.max(0.7, Math.min(1.6, template.fontScale ?? 1))).toFixed(2);
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8.5);
+      doc.setFontSize(pdfFs(8.5));
       doc.setTextColor(...accentRgb);
       doc.text(template.headerText || docTitle, headerRect.x, headerRect.y + 0.13);
       const titleRect = resolveDocElementRect(ov, 'chrome:title', {
@@ -1732,7 +2676,7 @@ export async function exportDocumentPdf(
         w: dims.width - tx - 1.2,
         h: 0.32,
       });
-      doc.setFontSize(14);
+      doc.setFontSize(pdfFs(14));
       doc.setTextColor(...primaryRgb);
       doc.text(sectionLabel, titleRect.x, titleRect.y + 0.18);
 
@@ -1740,7 +2684,7 @@ export async function exportDocumentPdf(
       doc.setLineWidth(0.01);
       doc.line(0.45, dims.height - 0.42, dims.width - 0.45, dims.height - 0.42);
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(7.5);
+      doc.setFontSize(pdfFs(7.5));
       doc.setTextColor(...mutedRgb);
       if (template.footerText) {
         const footerRect = resolveDocElementRect(ov, 'chrome:footer', {
@@ -1765,6 +2709,8 @@ export async function exportDocumentPdf(
     };
 
     if (page.kind === 'cover') {
+      const pdfCoverFs = (base: number) =>
+        +(base * Math.max(0.7, Math.min(1.6, template.fontScale ?? 1))).toFixed(2);
       doc.setFillColor(...accentRgb);
       doc.rect(0, 0, 0.22, dims.height, 'F');
       if (coverLogo) {
@@ -1795,7 +2741,7 @@ export async function exportDocumentPdf(
         h: 0.32,
       });
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(11);
+      doc.setFontSize(pdfCoverFs(11));
       doc.setTextColor(...accentRgb);
       doc.text(
         template.headerText || 'MicroFlow Process Report',
@@ -1808,7 +2754,7 @@ export async function exportDocumentPdf(
         w: dims.width - 1.6,
         h: 1.0,
       });
-      doc.setFontSize(26);
+      doc.setFontSize(pdfCoverFs(26));
       doc.setTextColor(...primaryRgb);
       const titleLines = doc.splitTextToSize(page.title, coverTitleRect.w);
       doc.text(titleLines, coverTitleRect.x, coverTitleRect.y + 0.28);
@@ -1819,7 +2765,7 @@ export async function exportDocumentPdf(
         h: 0.9,
       });
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(12);
+      doc.setFontSize(pdfCoverFs(12));
       doc.setTextColor(...mutedRgb);
       const subLines = doc.splitTextToSize(page.subtitle, coverSubRect.w);
       doc.text(subLines, coverSubRect.x, coverSubRect.y + 0.18);
@@ -1845,10 +2791,10 @@ export async function exportDocumentPdf(
         doc.setLineWidth(0.012);
         doc.roundedRect(cx, statsRect.y, cw, statsRect.h, 0.08, 0.08, 'FD');
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(7.5);
+        doc.setFontSize(pdfCoverFs(7.5));
         doc.setTextColor(...accentRgb);
         doc.text(c.label, cx + 0.14, statsRect.y + 0.24);
-        doc.setFontSize(10.5);
+        doc.setFontSize(pdfCoverFs(10.5));
         doc.setTextColor(...primaryRgb);
         doc.text(c.value, cx + 0.14, statsRect.y + 0.54);
       });
@@ -1860,7 +2806,7 @@ export async function exportDocumentPdf(
           h: 0.25,
         });
         doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8.5);
+        doc.setFontSize(pdfCoverFs(8.5));
         doc.setTextColor(...mutedRgb);
         doc.text(template.footerText, coverFooterRect.x, coverFooterRect.y + 0.12);
       }
@@ -1915,23 +2861,204 @@ export async function exportDocumentPdf(
       const areaX = 0.45;
       const areaY = 0.82;
       const areaW = dims.width - 0.9;
-      const areaH = dims.height - 1.38;
-      const rects = getGridRects(areaX, areaY, areaW, areaH, page.items.length, 0.22);
+      const rawAreaH = dims.height - 1.38;
       const stepFlow = page.flow || flow;
       const stepBounds = page.globalBounds ?? globalBounds;
+      const useUnified = shouldUseUnifiedLegend(page, template);
+      const unifiedMats = useUnified
+        ? collectSlideLegendMaterials(page, stepFlow, page.projectContext ?? projectContext)
+        : [];
+      const unifiedLayout =
+        unifiedMats.length > 0
+          ? getUnifiedLegendLayout(areaX, areaY, areaW, rawAreaH, unifiedMats.length, template.fontScale ?? 1)
+          : null;
+      const areaH = unifiedLayout ? unifiedLayout.contentH : rawAreaH;
+      const cardBatchOpts: BatchExportOptions = unifiedLayout
+        ? { ...batchOpts, showLegend: false, fixedLegendRows: 0 }
+        : batchOpts;
 
-      for (let i = 0; i < page.items.length; i++) {
-        const item = page.items[i];
-        const r = resolveDocElementRect(ov, `step:${pIdx}:${i}`, rects[i]);
-        if (template.graphicMode === 'svg') {
-          drawVectorStep(item, stepFlow, stepBounds, r.x, r.y, r.w, r.h);
-        } else {
-          const rendered = renderBatchStepSvg(item, stepFlow, batchOpts, stepBounds);
+      if (page.includeBevelSideBySide && page.items.length > 0) {
+        const pairRects = getSideBySideGridRects(
+          areaX,
+          areaY,
+          areaW,
+          areaH,
+          page.items.length,
+          dims.orientation
+        );
+        const bCtx = page.projectContext ?? projectContext;
+        for (let i = 0; i < page.items.length; i++) {
+          const item = page.items[i];
+          const pair = pairRects[i];
+          const csRect = resolveDocElementRect(ov, `step:${pIdx}:${i}`, pair.step);
+          const bevelRect = resolveDocElementRect(ov, `stepBevel:${pIdx}:${i}`, pair.bevel);
+
+          if (template.graphicMode === 'svg') {
+            drawVectorStep(item, stepFlow, stepBounds, csRect.x, csRect.y, csRect.w, csRect.h);
+          } else {
+            const rendered = renderBatchStepSvg(item, stepFlow, cardBatchOpts, stepBounds);
+            const pngUrl = await rasterizeSvgToPngDataUrl(
+              rendered.svg,
+              rendered.width,
+              rendered.height,
+              template.pngScale
+            );
+            const aspect = rendered.width / Math.max(1, rendered.height);
+            let drawW = csRect.w;
+            let drawH = drawW / aspect;
+            if (drawH > csRect.h) {
+              drawH = csRect.h;
+              drawW = drawH * aspect;
+            }
+            const ox = csRect.x + (csRect.w - drawW) / 2;
+            const oy = csRect.y + (csRect.h - drawH) / 2;
+            doc.addImage(pngUrl, 'PNG', ox, oy, drawW, drawH);
+          }
+
+          const resolved = resolveStepItemForBevel(stepFlow, item);
+          const precomputedSim = getBevelSim(resolved.flow, bCtx);
+          const edgeOpts = buildWaferEdgeExportOptions(
+            template,
+            thicknessUnit,
+            bCtx,
+            template.graphicMode === 'svg',
+            page.substrateName,
+            {
+              stepIndex: resolved.stepIndex,
+              isFinalSnapshot: false,
+              subtitleOverride: `${item.indexLabel} · ${item.title}`,
+              precomputedSim,
+              idSuffix: `pdf_p${pIdx}_sb_${i}_`,
+              showLegendOverride: unifiedLayout ? false : undefined,
+            }
+          );
+          const bevelRendered = renderWaferEdgeSvg(resolved.flow, edgeOpts);
+          const bevelPng = await rasterizeSvgToPngDataUrl(
+            bevelRendered.svg,
+            bevelRendered.width,
+            bevelRendered.height,
+            template.graphicMode === 'svg' ? 3 : template.pngScale
+          );
+          const bAspect = bevelRendered.width / Math.max(1, bevelRendered.height);
+          let bDrawW = bevelRect.w;
+          let bDrawH = bDrawW / bAspect;
+          if (bDrawH > bevelRect.h) {
+            bDrawH = bevelRect.h;
+            bDrawW = bDrawH * bAspect;
+          }
+          const bOx = bevelRect.x + (bevelRect.w - bDrawW) / 2;
+          const bOy = bevelRect.y + (bevelRect.h - bDrawH) / 2;
+          doc.addImage(bevelPng, 'PNG', bOx, bOy, bDrawW, bDrawH);
+        }
+      } else {
+        const rects = getGridRects(areaX, areaY, areaW, areaH, page.items.length, 0.22);
+        for (let i = 0; i < page.items.length; i++) {
+          const item = page.items[i];
+          const r = resolveDocElementRect(ov, `step:${pIdx}:${i}`, rects[i]);
+          if (template.graphicMode === 'svg') {
+            drawVectorStep(item, stepFlow, stepBounds, r.x, r.y, r.w, r.h);
+          } else {
+            const rendered = renderBatchStepSvg(item, stepFlow, cardBatchOpts, stepBounds);
+            const pngUrl = await rasterizeSvgToPngDataUrl(
+              rendered.svg,
+              rendered.width,
+              rendered.height,
+              template.pngScale
+            );
+            const aspect = rendered.width / Math.max(1, rendered.height);
+            let drawW = r.w;
+            let drawH = drawW / aspect;
+            if (drawH > r.h) {
+              drawH = r.h;
+              drawW = drawH * aspect;
+            }
+            const ox = r.x + (r.w - drawW) / 2;
+            const oy = r.y + (r.h - drawH) / 2;
+            doc.addImage(pngUrl, 'PNG', ox, oy, drawW, drawH);
+          }
+        }
+      }
+
+      if (unifiedLayout) {
+        const legRect = resolveDocElementRect(ov, `legend:${pIdx}`, unifiedLayout.legendRect);
+        const legRendered = renderUnifiedLegendSvg(unifiedMats, {
+          theme: template.theme,
+          renderMode: template.graphicMode === 'svg' ? 'solid' : template.renderMode,
+          showOutlines: template.showOutlines,
+          widthIn: legRect.w,
+          heightIn: legRect.h,
+          cols: unifiedLayout.cols,
+          fontScale: template.fontScale ?? 1,
+          idSuffix: `pdf_p${pIdx}_`,
+        });
+        const legPng = await rasterizeSvgToPngDataUrl(
+          legRendered.svg,
+          legRendered.width,
+          legRendered.height,
+          template.graphicMode === 'svg' ? 3 : template.pngScale
+        );
+        const lAspect = legRendered.width / Math.max(1, legRendered.height);
+        let lDrawW = legRect.w;
+        let lDrawH = lDrawW / lAspect;
+        if (lDrawH > legRect.h) {
+          lDrawH = legRect.h;
+          lDrawW = lDrawH * lAspect;
+        }
+        doc.addImage(
+          legPng,
+          'PNG',
+          legRect.x + (legRect.w - lDrawW) / 2,
+          legRect.y + (legRect.h - lDrawH) / 2,
+          lDrawW,
+          lDrawH
+        );
+      }
+    } else if (page.kind === 'bevel') {
+      drawChrome(page.titleLabel);
+      const areaX = 0.45;
+      const areaY = 0.82;
+      const areaW = dims.width - 0.9;
+      const rawAreaH = dims.height - 1.38;
+      const bFlow = page.flow || flow;
+      const bCtx = page.projectContext ?? projectContext;
+
+      if (page.items && page.items.length > 0) {
+        const useUnified = shouldUseUnifiedLegend(page, template);
+        const unifiedMats = useUnified
+          ? collectSlideLegendMaterials(page, bFlow, bCtx)
+          : [];
+        const unifiedLayout =
+          unifiedMats.length > 0
+            ? getUnifiedLegendLayout(areaX, areaY, areaW, rawAreaH, unifiedMats.length, template.fontScale ?? 1)
+            : null;
+        const areaH = unifiedLayout ? unifiedLayout.contentH : rawAreaH;
+        const rects = getGridRects(areaX, areaY, areaW, areaH, page.items.length, 0.2);
+        for (let i = 0; i < page.items.length; i++) {
+          const item = page.items[i];
+          const r = resolveDocElementRect(ov, `bevel:${pIdx}:${i}`, rects[i]);
+          const resolved = resolveStepItemForBevel(bFlow, item);
+          const precomputedSim = getBevelSim(resolved.flow, bCtx);
+          const edgeOpts = buildWaferEdgeExportOptions(
+            template,
+            thicknessUnit,
+            bCtx,
+            template.graphicMode === 'svg',
+            page.substrateName,
+            {
+              stepIndex: resolved.stepIndex,
+              isFinalSnapshot: false,
+              subtitleOverride: `${item.indexLabel} · ${item.title}`,
+              precomputedSim,
+              idSuffix: `pdf_p${pIdx}_b${i}_`,
+              showLegendOverride: unifiedLayout ? false : undefined,
+            }
+          );
+          const rendered = renderWaferEdgeSvg(resolved.flow, edgeOpts);
           const pngUrl = await rasterizeSvgToPngDataUrl(
             rendered.svg,
             rendered.width,
             rendered.height,
-            template.pngScale
+            template.graphicMode === 'svg' ? 3 : template.pngScale
           );
           const aspect = rendered.width / Math.max(1, rendered.height);
           let drawW = r.w;
@@ -1944,6 +3071,74 @@ export async function exportDocumentPdf(
           const oy = r.y + (r.h - drawH) / 2;
           doc.addImage(pngUrl, 'PNG', ox, oy, drawW, drawH);
         }
+        if (unifiedLayout) {
+          const legRect = resolveDocElementRect(ov, `legend:${pIdx}`, unifiedLayout.legendRect);
+          const legRendered = renderUnifiedLegendSvg(unifiedMats, {
+            theme: template.theme,
+            renderMode: template.graphicMode === 'svg' ? 'solid' : template.renderMode,
+            showOutlines: template.showOutlines,
+            widthIn: legRect.w,
+            heightIn: legRect.h,
+            cols: unifiedLayout.cols,
+            fontScale: template.fontScale ?? 1,
+            idSuffix: `pdf_p${pIdx}_bl_`,
+          });
+          const legPng = await rasterizeSvgToPngDataUrl(
+            legRendered.svg,
+            legRendered.width,
+            legRendered.height,
+            template.graphicMode === 'svg' ? 3 : template.pngScale
+          );
+          const lAspect = legRendered.width / Math.max(1, legRendered.height);
+          let lDrawW = legRect.w;
+          let lDrawH = lDrawW / lAspect;
+          if (lDrawH > legRect.h) {
+            lDrawH = legRect.h;
+            lDrawW = lDrawH * lAspect;
+          }
+          doc.addImage(
+            legPng,
+            'PNG',
+            legRect.x + (legRect.w - lDrawW) / 2,
+            legRect.y + (legRect.h - lDrawH) / 2,
+            lDrawW,
+            lDrawH
+          );
+        }
+      } else {
+        const areaH = rawAreaH;
+        const r = resolveDocElementRect(ov, 'bevel:canvas', {
+          x: areaX,
+          y: areaY,
+          w: areaW,
+          h: areaH,
+        });
+        const precomputedSim = getBevelSim(bFlow, bCtx);
+        const edgeOpts = buildWaferEdgeExportOptions(
+          template,
+          thicknessUnit,
+          bCtx,
+          template.graphicMode === 'svg',
+          page.substrateName,
+          { isFinalSnapshot: true, precomputedSim, idSuffix: `pdf_p${pIdx}_bf_` }
+        );
+        const rendered = renderWaferEdgeSvg(bFlow, edgeOpts);
+        const pngUrl = await rasterizeSvgToPngDataUrl(
+          rendered.svg,
+          rendered.width,
+          rendered.height,
+          template.graphicMode === 'svg' ? 3 : template.pngScale
+        );
+        const aspect = rendered.width / Math.max(1, rendered.height);
+        let drawW = r.w;
+        let drawH = drawW / aspect;
+        if (drawH > r.h) {
+          drawH = r.h;
+          drawW = drawH * aspect;
+        }
+        const ox = r.x + (r.w - drawW) / 2;
+        const oy = r.y + (r.h - drawH) / 2;
+        doc.addImage(pngUrl, 'PNG', ox, oy, drawW, drawH);
       }
     } else if (page.kind === 'params') {
       drawChrome(page.chunkLabel);
@@ -1961,35 +3156,51 @@ export async function exportDocumentPdf(
         ? ['#', 'Step', 'Type', 'Side', 'Key Parameters', 'Tool', 'Notes']
         : ['#', 'Step', 'Type', 'Side', 'Key Parameters', 'Tool'];
       let cy = tRect.y;
-      const rowH = 0.42;
+      const pdfTblScale = Math.max(0.7, Math.min(1.6, template.fontScale ?? 1));
+      const pdfTblFs = (base: number) => +(base * pdfTblScale).toFixed(2);
+      const cellPt = pdfTblFs(7.2);
+      const lineStepIn = (cellPt * 1.32) / 72;
+      const headH = Math.max(0.3, 0.3 * Math.max(1, pdfTblScale));
+      const minRowH = Math.max(0.42, 0.32 * pdfTblScale);
       doc.setFillColor(...accentRgb);
-      doc.rect(tRect.x, cy, tableW, 0.3, 'F');
+      doc.rect(tRect.x, cy, tableW, headH, 'F');
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8);
+      doc.setFontSize(pdfTblFs(8));
       doc.setTextColor(255, 255, 255);
       let cx = tRect.x;
       headers.forEach((h, hi) => {
-        doc.text(h, cx + 0.06, cy + 0.19);
+        doc.text(h, cx + 0.06, cy + headH / 2 + (pdfTblFs(8) * 0.35) / 72);
         cx += cols[hi] * tableW;
       });
-      cy += 0.3;
+      cy += headH;
       page.rows.forEach((row, rIdx) => {
+        const vals = template.includeNotes
+          ? [row.stepLabel, row.title, row.type, row.side, row.summary, row.tool, row.notes]
+          : [row.stepLabel, row.title, row.type, row.side, row.summary, row.tool];
+        doc.setFontSize(cellPt);
+        const wrappedCols = vals.map((val, vi) => {
+          doc.setFont('helvetica', vi === 1 ? 'bold' : 'normal');
+          const availW = Math.max(0.15, cols[vi] * tableW - 0.12);
+          const lines = doc.splitTextToSize(val || '', availW) as string[];
+          return lines.length > 0 ? lines : [''];
+        });
+        const maxLines = wrappedCols.reduce((m, l) => Math.max(m, l.length), 1);
+        const rowH = Math.max(minRowH, maxLines * lineStepIn + 0.12);
         doc.setFillColor(...(rIdx % 2 === 1 ? cardRgb : bgRgb));
         doc.rect(tRect.x, cy, tableW, rowH, 'F');
         doc.setDrawColor(...borderRgb);
         doc.setLineWidth(0.006);
         doc.rect(tRect.x, cy, tableW, rowH, 'S');
-        const vals = template.includeNotes
-          ? [row.stepLabel, row.title, row.type, row.side, row.summary, row.tool, row.notes]
-          : [row.stepLabel, row.title, row.type, row.side, row.summary, row.tool];
         cx = tRect.x;
-        vals.forEach((val, vi) => {
+        wrappedCols.forEach((lines, vi) => {
           doc.setFont('helvetica', vi === 1 ? 'bold' : 'normal');
-          doc.setFontSize(7.2);
+          doc.setFontSize(cellPt);
           doc.setTextColor(...(vi === 1 || vi === 4 ? primaryRgb : mutedRgb));
-          const maxChars = Math.max(6, Math.floor(cols[vi] * tableW * 15));
-          const lines = doc.splitTextToSize(val || '', cols[vi] * tableW - 0.1).slice(0, 2);
-          doc.text(lines.length > 0 ? lines : [String(val).slice(0, maxChars)], cx + 0.06, cy + 0.16);
+          const blockH = lines.length * lineStepIn;
+          const startY = cy + (rowH - blockH) / 2 + (cellPt * 0.88) / 72;
+          lines.forEach((ln, li) => {
+            doc.text(ln, cx + 0.06, startY + li * lineStepIn);
+          });
           cx += cols[vi] * tableW;
         });
         cy += rowH;
@@ -2006,31 +3217,49 @@ export async function exportDocumentPdf(
       const cols = [0.27, 0.16, 0.09, 0.09, 0.09, 0.08, 0.22];
       const headers = ['Specification', 'Category', 'LSL', 'Target', 'USL', 'Unit', 'Metrology'];
       let cy = tRect.y;
-      const rowH = 0.36;
+      const pdfSpecScale = Math.max(0.7, Math.min(1.6, template.fontScale ?? 1));
+      const pdfSpecFs = (base: number) => +(base * pdfSpecScale).toFixed(2);
+      const cellPt = pdfSpecFs(7.5);
+      const lineStepIn = (cellPt * 1.32) / 72;
+      const headH = Math.max(0.3, 0.3 * Math.max(1, pdfSpecScale));
+      const minRowH = Math.max(0.36, 0.28 * pdfSpecScale);
       doc.setFillColor(...accentRgb);
-      doc.rect(tRect.x, cy, tableW, 0.3, 'F');
+      doc.rect(tRect.x, cy, tableW, headH, 'F');
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8);
+      doc.setFontSize(pdfSpecFs(8));
       doc.setTextColor(255, 255, 255);
       let cx = tRect.x;
       headers.forEach((h, hi) => {
-        doc.text(h, cx + 0.06, cy + 0.19);
+        doc.text(h, cx + 0.06, cy + headH / 2 + (pdfSpecFs(8) * 0.35) / 72);
         cx += cols[hi] * tableW;
       });
-      cy += 0.3;
+      cy += headH;
       page.rows.forEach((row, rIdx) => {
+        const vals = [row.name, row.category, row.lsl, row.target, row.usl, row.unit, row.metrology];
+        doc.setFontSize(cellPt);
+        const wrappedCols = vals.map((val, vi) => {
+          doc.setFont('helvetica', vi === 0 || vi === 3 ? 'bold' : 'normal');
+          const availW = Math.max(0.15, cols[vi] * tableW - 0.12);
+          const lines = doc.splitTextToSize(val || '', availW) as string[];
+          return lines.length > 0 ? lines : [''];
+        });
+        const maxLines = wrappedCols.reduce((m, l) => Math.max(m, l.length), 1);
+        const rowH = Math.max(minRowH, maxLines * lineStepIn + 0.12);
         doc.setFillColor(...(rIdx % 2 === 1 ? cardRgb : bgRgb));
         doc.rect(tRect.x, cy, tableW, rowH, 'F');
         doc.setDrawColor(...borderRgb);
         doc.setLineWidth(0.006);
         doc.rect(tRect.x, cy, tableW, rowH, 'S');
-        const vals = [row.name, row.category, row.lsl, row.target, row.usl, row.unit, row.metrology];
         cx = tRect.x;
-        vals.forEach((val, vi) => {
+        wrappedCols.forEach((lines, vi) => {
           doc.setFont('helvetica', vi === 0 || vi === 3 ? 'bold' : 'normal');
-          doc.setFontSize(7.5);
+          doc.setFontSize(cellPt);
           doc.setTextColor(...(vi === 3 ? accentRgb : vi === 0 ? primaryRgb : mutedRgb));
-          doc.text(val || '', cx + 0.06, cy + 0.22);
+          const blockH = lines.length * lineStepIn;
+          const startY = cy + (rowH - blockH) / 2 + (cellPt * 0.88) / 72;
+          lines.forEach((ln, li) => {
+            doc.text(ln, cx + 0.06, startY + li * lineStepIn);
+          });
           cx += cols[vi] * tableW;
         });
         cy += rowH;

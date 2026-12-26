@@ -43,6 +43,7 @@ export interface BatchExportOptions {
   zScaleMode: 'linear' | 'auto-piecewise' | 'custom-piecewise';
   customZConfig?: CustomZZonesConfig;
   thicknessUnit: ThicknessUnit;
+  fontScale?: number;
 }
 
 export interface BatchStepItem {
@@ -74,6 +75,47 @@ function escapeXml(str: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;');
+}
+
+function wrapSvgLines(
+  text: string,
+  maxWidthPx: number,
+  fontSizePx: number,
+  charFactor: number,
+  maxLines: number
+): string[] {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  const estCharW = Math.max(2.5, fontSizePx * charFactor);
+  const maxChars = Math.max(6, Math.floor(maxWidthPx / estCharW));
+  if (clean.length <= maxChars) return [clean];
+
+  const words = clean.split(' ');
+  const lines: string[] = [];
+  let i = 0;
+  while (i < words.length && lines.length < maxLines) {
+    const isLast = lines.length === maxLines - 1;
+    let line = words[i];
+    i++;
+    while (i < words.length) {
+      const candidate = `${line} ${words[i]}`;
+      if (candidate.length <= maxChars) {
+        line = candidate;
+        i++;
+      } else {
+        break;
+      }
+    }
+    if (isLast && i < words.length) {
+      const rem = `${line} ${words.slice(i).join(' ')}`;
+      line = rem.length > maxChars ? `${rem.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…` : rem;
+      i = words.length;
+    } else if (line.length > maxChars) {
+      line = `${line.slice(0, Math.max(1, maxChars - 1))}…`;
+    }
+    lines.push(line);
+  }
+  return lines;
 }
 
 export function slugifyFilename(str: string, fallback: string = 'step'): string {
@@ -340,12 +382,70 @@ export function renderBatchStepSvg(
 ): { svg: string; width: number; height: number } {
   const isPaper = options.theme === 'paper';
   const waferWidth = item.mesh.width || flow.substrateWidth || 10000;
+  const fs = Math.max(0.7, Math.min(1.6, options.fontScale ?? 1));
+  const fsz = (base: number) => +(base * fs).toFixed(2);
 
   const svgWidth = 960;
-  const headerH = options.showHeader ? 62 : 0;
-  const viewportTop = headerH + 18;
+  const rightMetaX = svgWidth - 20;
+  const titleFont = fsz(15);
+  const subFont = fsz(11);
+  const stepFont = fsz(11);
+  const metaFont = fsz(10.5);
+  const varBadgeFont = fsz(10);
+
+  const stepLabelText = item.stepNumber === 0 ? 'INIT' : `STEP ${item.indexLabel}`;
+  const stepBadgeW = Math.max(68, Math.ceil(stepLabelText.length * stepFont * 0.64 + 18));
+  const stepBadgeH = Math.max(20, Math.ceil(stepFont * 1.65));
+  const stepBadgeX = 20;
+
+  const wMetaText = `W: ${(waferWidth / 1000).toFixed(2)} µm`;
+  const hMetaText = `H: ${formatThickness(item.mesh.maxY - item.mesh.minY, options.thicknessUnit)}`;
+  const rightMetaW = Math.ceil(
+    Math.max(wMetaText.length, hMetaText.length) * metaFont * 0.62 + 16
+  );
+
+  const clippedVarBadge = item.variantBadge
+    ? item.variantBadge.length > 26
+      ? `${item.variantBadge.slice(0, 24)}…`
+      : item.variantBadge
+    : '';
+  const varBadgeW = clippedVarBadge
+    ? Math.min(260, Math.max(72, Math.ceil(clippedVarBadge.length * varBadgeFont * 0.64 + 18)))
+    : 0;
+  const varBadgeX = rightMetaX - rightMetaW - varBadgeW - (varBadgeW > 0 ? 8 : 0);
+
+  const titleX = stepBadgeX + stepBadgeW + 14;
+  const titleRightLimit = clippedVarBadge ? varBadgeX - 12 : rightMetaX - rightMetaW - 12;
+  const titleAvailW = Math.max(160, titleRightLimit - titleX);
+  const subAvailW = Math.max(180, rightMetaX - rightMetaW - 12 - titleX);
+
+  const titleLines = options.showHeader
+    ? wrapSvgLines(item.title, titleAvailW, titleFont, 0.56, 2)
+    : [];
+  const subLines = options.showHeader
+    ? wrapSvgLines(item.subtitle, subAvailW, subFont, 0.61, 4)
+    : [];
+
+  const titleLineH = Math.ceil(titleFont * 1.24);
+  const subLineH = Math.ceil(subFont * 1.28);
+  const titleTopY = 12;
+  const leftTextBottom =
+    titleTopY +
+    titleLines.length * titleLineH +
+    (subLines.length > 0 ? 4 + subLines.length * subLineH : 0) +
+    12;
+  const rightMetaLineH = Math.ceil(metaFont * 1.32);
+  const rightMetaBottom = 14 + rightMetaLineH * 2 + 12;
+  const badgeBottom = 13 + stepBadgeH + 12;
+
+  const headerH = options.showHeader
+    ? Math.max(62, leftTextBottom, rightMetaBottom, badgeBottom)
+    : 0;
+  const viewportTop = headerH + Math.max(18, Math.ceil(fsz(9) * 1.6) + 8);
   const viewportH = 380;
-  const axesPadBottom = options.showAxes ? 48 : 20;
+  const axesPadBottom = options.showAxes
+    ? Math.max(48, Math.ceil(fsz(9.5) * 2.2) + 26)
+    : 20;
 
   // Materials actually present in this cross-section for a clean, focused legend
   const usedMatIds = new Set<string>();
@@ -356,7 +456,14 @@ export function renderBatchStepSvg(
     getMaterialById(flow.materials, id)
   );
 
-  const legendCols = 4;
+  // Reduce legend columns automatically when font size grows so names never overlap
+  const legendCols = fs >= 1.35 ? 2 : fs >= 1.12 ? 3 : 4;
+  const legendFont = fsz(10.5);
+  const legendColW = (svgWidth - 40) / legendCols;
+  const legendItemLineH = Math.ceil(legendFont * 1.26);
+  const legendWrapped = legendMaterials.map((mat) =>
+    wrapSvgLines(mat.name || mat.id, Math.max(80, legendColW - 28), legendFont, 0.56, 2)
+  );
   const naturalLegendRows =
     options.showLegend && legendMaterials.length > 0
       ? Math.ceil(legendMaterials.length / legendCols)
@@ -366,7 +473,20 @@ export function renderBatchStepSvg(
       ? Math.max(0, options.fixedLegendRows, naturalLegendRows)
       : naturalLegendRows
     : 0;
-  const legendBlockH = effectiveLegendRows > 0 ? 34 + effectiveLegendRows * 22 : 0;
+  const legendRowHeights: number[] = [];
+  for (let r = 0; r < effectiveLegendRows; r++) {
+    let maxLinesInRow = 1;
+    for (let c = 0; c < legendCols; c++) {
+      const idx = r * legendCols + c;
+      if (idx < legendWrapped.length && legendWrapped[idx].length > maxLinesInRow) {
+        maxLinesInRow = legendWrapped[idx].length;
+      }
+    }
+    legendRowHeights.push(Math.max(22, Math.ceil(maxLinesInRow * legendItemLineH + 8)));
+  }
+  const legendHeaderH = Math.max(20, Math.ceil(legendFont * 1.65));
+  const legendBodyTotalH = legendRowHeights.reduce((sum, h) => sum + h, 0);
+  const legendBlockH = effectiveLegendRows > 0 ? 14 + legendHeaderH + legendBodyTotalH : 0;
   const svgHeight = viewportTop + viewportH + axesPadBottom + legendBlockH + 10;
 
   // Determine vertical bounds
@@ -406,8 +526,12 @@ export function renderBatchStepSvg(
     : item.polygons;
 
   const hasFrames = (item.mesh.mountedFrames?.length ?? 0) > 0;
-  const padLeft = (options.showAxes && zTransform.isActive ? 92 : 68) + (hasFrames ? 28 : 0);
-  const padRight = 56 + (hasFrames ? 28 : 0);
+  const axisFont = fsz(8.5);
+  const padLeft =
+    (options.showAxes && zTransform.isActive
+      ? Math.max(92, Math.ceil(axisFont * 11))
+      : Math.max(68, Math.ceil(axisFont * 7.2))) + (hasFrames ? 28 : 0);
+  const padRight = Math.max(56, Math.ceil(fsz(9.5) * 4.5)) + (hasFrames ? 28 : 0);
   const availW = svgWidth - padLeft - padRight;
   const availH = viewportH - 34;
 
@@ -446,7 +570,6 @@ export function renderBatchStepSvg(
 
   // Header Banner
   if (options.showHeader) {
-    const rightMetaX = svgWidth - 20;
     const badgeFill = item.isAltVariant
       ? isPaper
         ? '#ede9fe'
@@ -462,32 +585,38 @@ export function renderBatchStepSvg(
       : isPaper
       ? '#0369a1'
       : '#bae6fd';
-    const varBadgeXml = item.variantBadge
-      ? (() => {
-          const clipped =
-            item.variantBadge.length > 26
-              ? `${item.variantBadge.slice(0, 24)}…`
-              : item.variantBadge;
-          const bw = Math.min(210, Math.max(72, clipped.length * 6.4 + 16));
-          const bx = rightMetaX - 135 - bw;
-          return (
-            `<rect x="${bx.toFixed(1)}" y="13" width="${bw.toFixed(1)}" height="20" rx="5" fill="${badgeFill}" stroke="${badgeStroke}" stroke-width="0.9" />` +
-            `<text x="${(bx + bw / 2).toFixed(1)}" y="26.5" text-anchor="middle" fill="${badgeText}" font-size="10" font-weight="700" font-family="JetBrains Mono, ui-monospace, monospace">${escapeXml(clipped)}</text>`
-          );
-        })()
+    const varBadgeXml = clippedVarBadge
+      ? `<rect x="${varBadgeX.toFixed(1)}" y="13" width="${varBadgeW.toFixed(1)}" height="${stepBadgeH}" rx="5" fill="${badgeFill}" stroke="${badgeStroke}" stroke-width="0.9" />` +
+        `<text x="${(varBadgeX + varBadgeW / 2).toFixed(1)}" y="${(13 + stepBadgeH / 2 + varBadgeFont * 0.34).toFixed(1)}" text-anchor="middle" fill="${badgeText}" font-size="${varBadgeFont}" font-weight="700" font-family="JetBrains Mono, ui-monospace, monospace">${escapeXml(clippedVarBadge)}</text>`
       : '';
+
+    const titleTspans = titleLines
+      .map(
+        (ln, i) =>
+          `<tspan x="${titleX.toFixed(1)}" y="${(titleTopY + titleFont + i * titleLineH).toFixed(1)}">${escapeXml(ln)}</tspan>`
+      )
+      .join('');
+    const subStartY = titleTopY + titleLines.length * titleLineH + 4;
+    const subTspans = subLines
+      .map(
+        (ln, i) =>
+          `<tspan x="${titleX.toFixed(1)}" y="${(subStartY + subFont + i * subLineH).toFixed(1)}">${escapeXml(ln)}</tspan>`
+      )
+      .join('');
 
     parts.push(
       `<rect x="0" y="0" width="${svgWidth}" height="${headerH}" fill="${bgHeader}" />`,
       `<line x1="0" y1="${headerH}" x2="${svgWidth}" y2="${headerH}" stroke="${borderCol}" stroke-width="1" />`,
       `<rect x="0" y="0" width="6" height="${headerH}" fill="${item.isAltVariant ? '#7c3aed' : accentColor}" />`,
-      `<rect x="20" y="13" width="68" height="20" rx="5" fill="${badgeFill}" stroke="${badgeStroke}" stroke-width="0.8" />`,
-      `<text x="54" y="26.5" text-anchor="middle" fill="${badgeText}" font-size="11" font-weight="700" font-family="JetBrains Mono, ui-monospace, monospace">${item.stepNumber === 0 ? 'INIT' : `STEP ${item.indexLabel}`}</text>`,
-      `<text x="100" y="27" fill="${titleColor}" font-size="15" font-weight="700" font-family="Plus Jakarta Sans, system-ui, sans-serif">${escapeXml(item.title)}</text>`,
-      `<text x="100" y="45" fill="${subColor}" font-size="11" font-family="JetBrains Mono, ui-monospace, monospace">${escapeXml(item.subtitle)}</text>`,
+      `<rect x="${stepBadgeX}" y="13" width="${stepBadgeW}" height="${stepBadgeH}" rx="5" fill="${badgeFill}" stroke="${badgeStroke}" stroke-width="0.8" />`,
+      `<text x="${(stepBadgeX + stepBadgeW / 2).toFixed(1)}" y="${(13 + stepBadgeH / 2 + stepFont * 0.34).toFixed(1)}" text-anchor="middle" fill="${badgeText}" font-size="${stepFont}" font-weight="700" font-family="JetBrains Mono, ui-monospace, monospace">${stepLabelText}</text>`,
+      `<text fill="${titleColor}" font-size="${titleFont}" font-weight="700" font-family="Plus Jakarta Sans, system-ui, sans-serif">${titleTspans}</text>`,
+      subLines.length > 0
+        ? `<text fill="${subColor}" font-size="${subFont}" font-family="JetBrains Mono, ui-monospace, monospace">${subTspans}</text>`
+        : '',
       varBadgeXml,
-      `<text x="${rightMetaX}" y="27" text-anchor="end" fill="${subColor}" font-size="10.5" font-family="JetBrains Mono, ui-monospace, monospace">W: ${(waferWidth / 1000).toFixed(2)} µm</text>`,
-      `<text x="${rightMetaX}" y="45" text-anchor="end" fill="${subColor}" font-size="10.5" font-family="JetBrains Mono, ui-monospace, monospace">H: ${escapeXml(formatThickness(item.mesh.maxY - item.mesh.minY, options.thicknessUnit))}</text>`
+      `<text x="${rightMetaX}" y="${(14 + metaFont).toFixed(1)}" text-anchor="end" fill="${subColor}" font-size="${metaFont}" font-family="JetBrains Mono, ui-monospace, monospace">${escapeXml(wMetaText)}</text>`,
+      `<text x="${rightMetaX}" y="${(14 + metaFont + rightMetaLineH).toFixed(1)}" text-anchor="end" fill="${subColor}" font-size="${metaFont}" font-family="JetBrains Mono, ui-monospace, monospace">${escapeXml(hMetaText)}</text>`
     );
   }
 
@@ -569,37 +698,45 @@ export function renderBatchStepSvg(
       `<line x1="${xStart.toFixed(1)}" y1="${datumY.toFixed(1)}" x2="${xEnd.toFixed(1)}" y2="${datumY.toFixed(1)}" stroke="${axisColor}" stroke-width="1.3" />`
     );
 
+    const tickFont = fsz(9.5);
+    const tickStride = fs >= 1.3 ? 2 : 1;
     for (let i = 0; i <= 10; i++) {
       const xNm = (waferWidth / 10) * i;
       const xUm = (xNm / 1000).toFixed(1).replace(/\.0$/, '');
       const tx = toScreen(xNm, 0).x;
       parts.push(
-        `<line x1="${tx.toFixed(1)}" y1="${datumY.toFixed(1)}" x2="${tx.toFixed(1)}" y2="${(datumY + 5).toFixed(1)}" stroke="${axisColor}" stroke-width="1" />`,
-        `<text x="${tx.toFixed(1)}" y="${(datumY + 18).toFixed(1)}" text-anchor="middle" fill="${tickTextColor}" font-size="9.5" font-family="JetBrains Mono, ui-monospace, monospace">${xUm} µm</text>`
+        `<line x1="${tx.toFixed(1)}" y1="${datumY.toFixed(1)}" x2="${tx.toFixed(1)}" y2="${(datumY + 5).toFixed(1)}" stroke="${axisColor}" stroke-width="1" />`
       );
+      if (i % tickStride === 0 || i === 10) {
+        parts.push(
+          `<text x="${tx.toFixed(1)}" y="${(datumY + 8 + tickFont).toFixed(1)}" text-anchor="middle" fill="${tickTextColor}" font-size="${tickFont}" font-family="JetBrains Mono, ui-monospace, monospace">${xUm} µm</text>`
+        );
+      }
     }
 
     parts.push(
-      `<text x="${xStart.toFixed(1)}" y="${(topY - 7).toFixed(1)}" fill="${isPaper ? '#0284c7' : '#38bdf8'}" font-size="9" font-weight="600" font-family="JetBrains Mono, ui-monospace, monospace">▲ FRONTSIDE (+Z)</text>`
+      `<text x="${xStart.toFixed(1)}" y="${(topY - 7).toFixed(1)}" fill="${isPaper ? '#0284c7' : '#38bdf8'}" font-size="${fsz(9)}" font-weight="600" font-family="JetBrains Mono, ui-monospace, monospace">▲ FRONTSIDE (+Z)</text>`
     );
 
     if (zTransform.isActive) {
       const spineX = xStart - (hasFrames ? 38 : 14);
+      const zFont = fsz(8.5);
       parts.push(
         `<line x1="${(spineX - 4).toFixed(1)}" y1="${topY.toFixed(1)}" x2="${(spineX + 4).toFixed(1)}" y2="${topY.toFixed(1)}" stroke="${axisColor}" stroke-width="1.1" />`,
-        `<text x="${(spineX - 7).toFixed(1)}" y="${(topY + 3).toFixed(1)}" text-anchor="end" fill="${tickTextColor}" font-size="8.5" font-family="JetBrains Mono, ui-monospace, monospace">${escapeXml(formatThickness(rawMaxY - rawMinY, options.thicknessUnit))}</text>`,
+        `<text x="${(spineX - 7).toFixed(1)}" y="${(topY + zFont * 0.35).toFixed(1)}" text-anchor="end" fill="${tickTextColor}" font-size="${zFont}" font-family="JetBrains Mono, ui-monospace, monospace">${escapeXml(formatThickness(rawMaxY - rawMinY, options.thicknessUnit))}</text>`,
         `<line x1="${(spineX - 4).toFixed(1)}" y1="${datumY.toFixed(1)}" x2="${(spineX + 4).toFixed(1)}" y2="${datumY.toFixed(1)}" stroke="${axisColor}" stroke-width="1.1" />`,
-        `<text x="${(spineX - 7).toFixed(1)}" y="${(datumY + 3).toFixed(1)}" text-anchor="end" fill="${tickTextColor}" font-size="8.5" font-family="JetBrains Mono, ui-monospace, monospace">0</text>`
+        `<text x="${(spineX - 7).toFixed(1)}" y="${(datumY + zFont * 0.35).toFixed(1)}" text-anchor="end" fill="${tickTextColor}" font-size="${zFont}" font-family="JetBrains Mono, ui-monospace, monospace">0</text>`
       );
 
       for (const bp of zTransform.breakpoints) {
         const bpY = toScreen(0, bp).y;
         parts.push(
           `<line x1="${spineX.toFixed(1)}" y1="${bpY.toFixed(1)}" x2="${xEnd.toFixed(1)}" y2="${bpY.toFixed(1)}" stroke="#0284c7" stroke-opacity="0.28" stroke-width="1" stroke-dasharray="4 3" />`,
-          `<text x="${(spineX - 7).toFixed(1)}" y="${(bpY + 3).toFixed(1)}" text-anchor="end" fill="${isPaper ? '#0369a1' : '#7dd3fc'}" font-size="8.5" font-family="JetBrains Mono, ui-monospace, monospace">${escapeXml(formatThickness(bp - rawMinY, options.thicknessUnit))}</text>`
+          `<text x="${(spineX - 7).toFixed(1)}" y="${(bpY + zFont * 0.35).toFixed(1)}" text-anchor="end" fill="${isPaper ? '#0369a1' : '#7dd3fc'}" font-size="${zFont}" font-family="JetBrains Mono, ui-monospace, monospace">${escapeXml(formatThickness(bp - rawMinY, options.thicknessUnit))}</text>`
         );
       }
 
+      const gainFont = fsz(8);
       for (const band of zTransform.bands) {
         const yTopPx = toScreen(0, band.yMax).y;
         const yBotPx = toScreen(0, band.yMin).y;
@@ -612,9 +749,9 @@ export function renderBatchStepSvg(
             `<line x1="${spineX.toFixed(1)}" y1="${segTop.toFixed(1)}" x2="${spineX.toFixed(1)}" y2="${segBot.toFixed(1)}" stroke="${col}" stroke-width="2" />`
           );
         }
-        if (segBot - segTop >= 14) {
+        if (segBot - segTop >= Math.max(14, gainFont * 1.6)) {
           parts.push(
-            `<text x="${(spineX - 7).toFixed(1)}" y="${(((segTop + segBot) / 2) + 3).toFixed(1)}" text-anchor="end" fill="${col}" font-size="8" font-weight="600" font-family="JetBrains Mono, ui-monospace, monospace">${escapeXml(formatLocalGain(band.localGain))}</text>`
+            `<text x="${(spineX - 7).toFixed(1)}" y="${(((segTop + segBot) / 2) + gainFont * 0.35).toFixed(1)}" text-anchor="end" fill="${col}" font-size="${gainFont}" font-weight="600" font-family="JetBrains Mono, ui-monospace, monospace">${escapeXml(formatLocalGain(band.localGain))}</text>`
           );
         }
       }
@@ -626,26 +763,36 @@ export function renderBatchStepSvg(
   // Materials Legend
   if (options.showLegend && effectiveLegendRows > 0) {
     const legendY = viewportTop + viewportH + axesPadBottom + 4;
-    const colW = (svgWidth - 40) / legendCols;
+    const rowOffsetsY: number[] = [];
+    let accY = legendY + legendHeaderH + 4;
+    for (let r = 0; r < legendRowHeights.length; r++) {
+      rowOffsetsY.push(accY);
+      accY += legendRowHeights[r];
+    }
     parts.push(
-      `<line x1="20" y1="${legendY - 10}" x2="${svgWidth - 20}" y2="${legendY - 10}" stroke="${borderCol}" stroke-width="0.8" />`,
-      `<text x="20" y="${legendY + 6}" fill="${subColor}" font-size="10.5" font-weight="700" font-family="Plus Jakarta Sans, system-ui, sans-serif">MATERIALS</text>`
+      `<line x1="20" y1="${legendY - 6}" x2="${svgWidth - 20}" y2="${legendY - 6}" stroke="${borderCol}" stroke-width="0.8" />`,
+      `<text x="20" y="${(legendY + legendFont + 1).toFixed(1)}" fill="${subColor}" font-size="${legendFont}" font-weight="700" font-family="Plus Jakarta Sans, system-ui, sans-serif">MATERIALS</text>`
     );
 
     legendMaterials.forEach((mat, idx) => {
       const col = idx % legendCols;
       const row = Math.floor(idx / legendCols);
-      const lx = 20 + col * colW;
-      const ly = legendY + 18 + row * 22;
+      const lx = 20 + col * legendColW;
+      const ly = rowOffsetsY[row] ?? legendY + legendHeaderH + 4 + row * 22;
       const fillVal =
         options.renderMode === 'hatch'
           ? `url(#mat-fill-${escapeXml(mat.id)})`
           : escapeXml(mat.color || '#64748b');
-      const label =
-        mat.name.length > 26 ? `${mat.name.slice(0, 24)}…` : mat.name;
+      const lines = legendWrapped[idx] || [mat.name];
+      const tspans = lines
+        .map(
+          (ln, li) =>
+            `<tspan x="${(lx + 19).toFixed(1)}" y="${(ly + legendFont * 0.92 + li * legendItemLineH).toFixed(1)}">${escapeXml(ln)}</tspan>`
+        )
+        .join('');
       parts.push(
-        `<rect x="${lx.toFixed(1)}" y="${ly}" width="13" height="13" rx="2" fill="${fillVal}" stroke="${isPaper ? '#334155' : '#64748b'}" stroke-width="0.9" />`,
-        `<text x="${(lx + 19).toFixed(1)}" y="${ly + 10.5}" fill="${titleColor}" font-size="10.5" font-family="Plus Jakarta Sans, system-ui, sans-serif">${escapeXml(label)}</text>`
+        `<rect x="${lx.toFixed(1)}" y="${(ly + Math.max(0, legendFont * 0.92 - 10)).toFixed(1)}" width="13" height="13" rx="2" fill="${fillVal}" stroke="${isPaper ? '#334155' : '#64748b'}" stroke-width="0.9" />`,
+        `<text fill="${titleColor}" font-size="${legendFont}" font-family="Plus Jakarta Sans, system-ui, sans-serif">${tspans}</text>`
       );
     });
   }

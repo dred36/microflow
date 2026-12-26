@@ -595,6 +595,28 @@ export interface ProcessFlow {
   flowVariants?: ProcessFlowVariant[]; // Named process flow variants assigning specific combinations of step variants
   activeFlowVariantId?: string; // Currently activated ProcessFlowVariant id
   docExportSettings?: ProjectDocExportSettings; // Saved PPTX/PDF export studio configuration
+  flowchartDisplaySettings?: ProjectFlowchartDisplaySettings; // Saved process flow chart modal display configuration
+}
+
+export interface ProjectFlowchartDisplaySettings {
+  flowMode?: 'vertical' | 'horizontal' | 'snake-2' | 'snake-3';
+  snakeCols?: number;
+  viewScaleMode?: 'fit' | 'fit-width' | 'manual';
+  manualScale?: number;
+  theme?: 'dark' | 'paper';
+  showParallelFlows?: boolean;
+  flowVariantView?: string;
+  showVariants?: boolean;
+  showToolInfo?: boolean;
+  includeSubstrateFrame?: boolean;
+  milestonesOnly?: boolean;
+  blockLastStepOnly?: boolean;
+  includeBlockStepsDesc?: boolean;
+  renderMode?: 'hatch' | 'solid';
+  showOutlines?: boolean;
+  chartSource?: 'slice' | 'bevel';
+  showBevelWarnings?: boolean;
+  fontScale?: number;
 }
 
 export interface ProjectDocExportSettings {
@@ -637,6 +659,7 @@ export interface ProjectDocExportSettings {
     includeNotes: boolean;
     bookmarkedOnly: boolean;
     stepsPerPage: 1 | 2 | 4;
+    fontScale?: number;
     layoutOverrides?: Record<string, { x: number; y: number; w: number; h: number }>;
   };
   selectedSubstrateIds?: string[];
@@ -676,6 +699,7 @@ export interface ProcessProject {
   flowVariants?: ProcessFlowVariant[]; // Project-level process flow variants spanning all substrates
   activeFlowVariantId?: string; // Currently activated project-level ProcessFlowVariant id
   docExportSettings?: ProjectDocExportSettings; // Saved PPTX/PDF export studio configuration for this project
+  flowchartDisplaySettings?: ProjectFlowchartDisplaySettings; // Saved process flow chart modal display configuration for this project
 }
 
 export interface SimulationProjectContext {

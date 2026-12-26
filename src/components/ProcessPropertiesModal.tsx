@@ -102,9 +102,13 @@ import {
   RotateCcw,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   ChevronsDownUp,
   ChevronsUpDown,
   CheckSquare,
+  SlidersHorizontal,
+  MoreHorizontal,
+  Pencil,
 } from 'lucide-react';
 
 interface ProcessPropertiesModalProps {
@@ -583,6 +587,22 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
   const [inlineInsertKey, setInlineInsertKey] = useState<string | null>(null);
   const [openBindingKey, setOpenBindingKey] = useState<string | null>(null);
   const [waferBindOpenBySubId, setWaferBindOpenBySubId] = useState<Record<string, boolean>>({});
+  const [mobileActionsOpen, setMobileActionsOpen] = useState<boolean>(false);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState<boolean>(false);
+  const [mobileAddOpen, setMobileAddOpen] = useState<boolean>(false);
+  const [mobileViewMode, setMobileViewMode] = useState<'cards' | 'table'>('cards');
+  const [expandedMobileStepKeys, setExpandedMobileStepKeys] = useState<Set<string>>(
+    () => new Set()
+  );
+
+  const toggleMobileStepExpanded = (key: string) => {
+    setExpandedMobileStepKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   const flowEntries = useMemo<FlowEntry[]>(() => {
     const subs =
@@ -715,6 +735,12 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
     statusFilter !== 'all';
 
   const hasFilters = hasStepFilters || effectiveFlowFilter !== 'all';
+
+  const activeFilterCount =
+    (effectiveFlowFilter !== 'all' ? 1 : 0) +
+    (typeFilter !== 'all' ? 1 : 0) +
+    (moduleFilter !== 'all' ? 1 : 0) +
+    (statusFilter !== 'all' ? 1 : 0);
 
   const stepMatchesFilters = (
     entry: FlowEntry,
@@ -4484,183 +4510,2428 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
     );
   };
 
+  const renderMobileStepCard = (
+    entry: FlowEntry,
+    step: ProcessStep,
+    idx: number,
+    mode: 'process' | 'tools',
+    accentColor?: string
+  ) => {
+    const rowKey = `${entry.substrateId}:${step.id}`;
+    const cardExpandKey = `${mode}:${rowKey}`;
+    const isExpanded = expandedMobileStepKeys.has(cardExpandKey);
+    const isSelected = effectiveSelectedStepKeys.has(rowKey);
+    const isActive = entry.isActive && idx === activeStepIndex;
+    const badge = STEP_TYPE_BADGES[step.type] || STEP_TYPE_BADGES.deposition;
+    const matName = step.materialId
+      ? getMaterialById(entry.flow.materials, step.materialId).name
+      : undefined;
+    const blockName = entry.blocks.find((b) => b.id === step.blockId)?.name;
+    const primaryDimNm =
+      step.type === 'deposition'
+        ? step.deposition?.thickness ?? step.thickness
+        : step.type === 'etch'
+        ? step.etch?.depth ?? step.thickness
+        : step.type === 'lithography'
+        ? step.lithography?.resistThickness
+        : step.type === 'cmp'
+        ? step.cmp?.mode === 'target-height'
+          ? step.cmp.targetHeight
+          : step.cmp?.depth
+        : step.type === 'tape-frame'
+        ? step.tapeFrame?.thickness
+        : step.type === 'dicing'
+        ? step.dicing?.cutDepth
+        : undefined;
+    const methodLabel =
+      step.type === 'deposition'
+        ? step.deposition?.method
+        : step.type === 'etch'
+        ? step.etch?.etchType?.toUpperCase()
+        : step.type === 'lithography'
+        ? step.lithography?.exposureMethod
+        : step.type === 'strip' || step.type === 'liftoff'
+        ? step.strip?.solvent
+        : step.type === 'cmp'
+        ? step.cmp?.operation?.toUpperCase()
+        : step.type === 'anneal'
+        ? step.anneal?.method?.toUpperCase()
+        : step.type === 'bonding'
+        ? step.bonding?.bondingMethod
+        : step.type === 'dicing'
+        ? step.dicing?.method
+        : undefined;
+    const bindingCount = step.paramBindings
+      ? Object.keys(step.paramBindings).length
+      : 0;
+
+    // Helpers for inline editing (only allocated/used when expanded)
+    const activeVar =
+      isExpanded && step.variants && step.variants.length > 1
+        ? getActiveStepVariant(step)
+        : null;
+    const dep: DepositionConfig | undefined = step.deposition;
+    const litho: LithographyConfig | undefined = step.lithography;
+    const etch: EtchConfig | undefined = step.etch;
+    const strip: StripConfig | undefined = step.strip;
+    const cmp: CmpConfig | undefined = step.cmp;
+    const anneal: AnnealConfig | undefined = step.anneal;
+    const bonding: BondingConfig | undefined = step.bonding;
+    const dicing: DicingConfig | undefined = step.dicing;
+    const tape: TapeFrameConfig | undefined = step.tapeFrame;
+
+    const patchDep = (patch: Partial<DepositionConfig>) => {
+      const base: DepositionConfig = dep || {
+        method: 'PECVD',
+        depositionType: 'conformal',
+        thickness: step.thickness ?? 200,
+      };
+      const next = { ...base, ...patch };
+      updateEntryStepAtIndex(entry, idx, {
+        ...step,
+        thickness: next.thickness,
+        deposition: next,
+      });
+    };
+
+    const patchLitho = (patch: Partial<LithographyConfig>) => {
+      const base: LithographyConfig = litho || {
+        resistMaterialId: 'mat_pr_pos',
+        resistThickness: 1000,
+        polarity: 'positive',
+        windows: [],
+        sidewallAngle: 90,
+        exposureMethod: 'UV Contact (365nm)',
+      };
+      updateEntryStepAtIndex(entry, idx, {
+        ...step,
+        lithography: { ...base, ...patch },
+      });
+    };
+
+    const patchEtch = (patch: Partial<EtchConfig>) => {
+      const base: EtchConfig = etch || {
+        etchType: 'rie',
+        depth: step.thickness ?? 200,
+        targetMaterialId: 'all',
+        isotropy: 0.05,
+        sidewallAngle: 90,
+      };
+      const next = { ...base, ...patch };
+      updateEntryStepAtIndex(entry, idx, {
+        ...step,
+        thickness: next.depth,
+        etch: next,
+      });
+    };
+
+    const patchStrip = (patch: Partial<StripConfig>) => {
+      const base: StripConfig = strip || {
+        stripType: step.type === 'liftoff' ? 'metal-liftoff' : 'resist-strip',
+        solvent: 'O₂ Plasma Ashing',
+      };
+      updateEntryStepAtIndex(entry, idx, {
+        ...step,
+        strip: { ...base, ...patch },
+      });
+    };
+
+    const patchCmp = (patch: Partial<CmpConfig>) => {
+      const base: CmpConfig = cmp || {
+        operation: 'cmp',
+        mode: 'polish-depth',
+        depth: 250,
+      };
+      updateEntryStepAtIndex(entry, idx, {
+        ...step,
+        cmp: { ...base, ...patch },
+      });
+    };
+
+    const patchBonding = (patch: Partial<BondingConfig>) => {
+      const base: BondingConfig = bonding || {
+        sourceType: 'custom-substrate',
+        bondingMethod: 'fusion',
+        incomingFace: 'front',
+      };
+      updateEntryStepAtIndex(entry, idx, {
+        ...step,
+        bonding: { ...base, ...patch },
+      });
+    };
+
+    const patchDicing = (patch: Partial<DicingConfig>) => {
+      const base: DicingConfig = dicing || {
+        method: 'blade',
+        cutMode: 'through-wafer',
+        kerfWidth: 400,
+        streets: [],
+      };
+      updateEntryStepAtIndex(entry, idx, {
+        ...step,
+        dicing: { ...base, ...patch },
+      });
+    };
+
+    const patchTape = (patch: Partial<TapeFrameConfig>) => {
+      const base: TapeFrameConfig = tape || {
+        action: 'mount',
+        tapeMaterialId: 'mat_dicing_tape',
+        thickness: 600,
+        conformality: 'flat',
+        showFrame: true,
+      };
+      updateEntryStepAtIndex(entry, idx, {
+        ...step,
+        tapeFrame: { ...base, ...patch },
+      });
+    };
+
+    const patchAnneal = (patch: Partial<AnnealConfig>) => {
+      const base: AnnealConfig = anneal || {
+        mode: 'anneal',
+        method: 'furnace',
+        temperatureC: 900,
+        durationMin: 30,
+        ambient: 'N₂',
+        targetMaterialId: 'all',
+      };
+      updateEntryStepAtIndex(entry, idx, {
+        ...step,
+        anneal: { ...base, ...patch },
+      });
+    };
+
+    const r: ToolRecipe = step.toolRecipe || {
+      toolName: '',
+      gases: '',
+      power: '',
+      pressure: '',
+      temperature: '',
+      duration: '',
+      targetRate: '',
+      inspectionNotes: '',
+    };
+
+    const patchToolRecipe = (patch: Partial<ToolRecipe>) => {
+      updateEntryStepAtIndex(entry, idx, {
+        ...step,
+        toolRecipe: { ...r, ...patch },
+      });
+    };
+
+    const fieldLabelCls =
+      'block text-[10px] font-medium uppercase tracking-wider text-slate-500 mb-0.5';
+    const fieldSelectCls =
+      'w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 focus:border-sky-500 text-xs text-slate-100 focus:outline-none cursor-pointer';
+    const fieldInputCls =
+      'w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 focus:border-sky-500 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none';
+
+    return (
+      <div
+        key={`m_card_${rowKey}`}
+        className={`rounded-xl border p-2.5 space-y-2 transition-colors ${
+          isSelected
+            ? 'bg-indigo-950/35 border-indigo-400/60'
+            : !step.enabled
+            ? 'bg-slate-950/50 border-slate-800/70 opacity-65'
+            : isExpanded
+            ? 'bg-slate-900 border-sky-500/50'
+            : isActive
+            ? 'bg-slate-900 border-sky-500/60'
+            : 'bg-slate-900/80 border-slate-800'
+        }`}
+        style={
+          accentColor ? { boxShadow: `inset 3px 0 0 ${accentColor}` } : undefined
+        }
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          {(bulkEditOpen || effectiveSelectedStepKeys.size > 0) && (
+            <input
+              type="checkbox"
+              checked={isSelected}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleToggleStepSelection(rowKey, e.shiftKey);
+              }}
+              onChange={() => {}}
+              aria-label={`Select step ${idx + 1}: ${step.title}`}
+              className="w-4 h-4 rounded border-slate-600 bg-slate-950 text-indigo-500 focus:ring-0 cursor-pointer shrink-0"
+            />
+          )}
+          <button
+            type="button"
+            onClick={() => jumpToEntryStep(entry, idx)}
+            className={`px-1.5 py-0.5 rounded font-mono text-[11px] font-bold shrink-0 ${
+              isActive
+                ? 'bg-sky-600 text-white'
+                : 'bg-slate-800 text-sky-300 border border-slate-700'
+            }`}
+            title="Jump to step"
+          >
+            {idx + 1}
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              updateEntryStepAtIndex(entry, idx, { ...step, enabled: !step.enabled })
+            }
+            className={`p-1 rounded border shrink-0 ${
+              step.enabled
+                ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                : 'bg-slate-800 border-slate-700 text-slate-500'
+            }`}
+            aria-label={step.enabled ? 'Skip step' : 'Enable step'}
+          >
+            {step.enabled ? (
+              <Eye className="w-3.5 h-3.5" />
+            ) : (
+              <EyeOff className="w-3.5 h-3.5" />
+            )}
+          </button>
+          <input
+            type="text"
+            value={step.title}
+            onChange={(e) =>
+              updateEntryStepAtIndex(entry, idx, { ...step, title: e.target.value })
+            }
+            className="flex-1 min-w-0 px-1.5 py-0.5 rounded bg-transparent focus:bg-slate-950 border border-transparent focus:border-sky-500 text-xs font-semibold text-slate-100 focus:outline-none truncate"
+          />
+          <button
+            type="button"
+            onClick={() => jumpToEntryStep(entry, idx)}
+            className="p-1.5 rounded-lg bg-slate-800 border border-slate-700 text-sky-300 shrink-0"
+            title="Jump to step on canvas"
+            aria-label="Jump to step on canvas"
+          >
+            <ArrowUpRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Summary (tap to expand/collapse inline editor) */}
+        <button
+          type="button"
+          onClick={() => toggleMobileStepExpanded(cardExpandKey)}
+          className="w-full text-left block focus:outline-none"
+          aria-expanded={isExpanded}
+        >
+          {mode === 'process' ? (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-300 pl-0.5">
+              <span className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${badge.cls}`}>
+                {badge.label}
+              </span>
+              {methodLabel && (
+                <span className="text-slate-400 truncate max-w-[140px]">
+                  {methodLabel}
+                </span>
+              )}
+              {step.side && (
+                <span className="font-mono text-[10px] uppercase text-slate-400">
+                  {step.side}
+                </span>
+              )}
+              {matName && (
+                <span className="text-slate-200 truncate max-w-[160px]">
+                  {matName}
+                </span>
+              )}
+              {primaryDimNm !== undefined && Number.isFinite(primaryDimNm) && (
+                <span className="font-mono font-semibold text-sky-300 tabular-nums ml-auto">
+                  {formatThickness(primaryDimNm, thicknessUnit)}
+                </span>
+              )}
+              {blockName && (
+                <span className="text-[10px] text-slate-500 truncate max-w-full">
+                  Module: {blockName}
+                </span>
+              )}
+              {bindingCount > 0 && (
+                <span className="text-[10px] font-mono text-violet-300">
+                  fx:{bindingCount}
+                </span>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] pl-0.5">
+              <div className="col-span-2 flex items-center justify-between gap-2 min-w-0">
+                <span className="text-slate-200 font-medium truncate">
+                  {step.toolRecipe?.toolName || 'No tool assigned'}
+                </span>
+                {step.toolRecipe?.duration && (
+                  <span className="font-mono text-slate-400 shrink-0 tabular-nums">
+                    {step.toolRecipe.duration}
+                  </span>
+                )}
+              </div>
+              {step.toolRecipe?.temperature && (
+                <div className="text-slate-400 truncate">
+                  <span className="text-slate-500">Temp:</span>{' '}
+                  <span className="font-mono text-slate-200">
+                    {step.toolRecipe.temperature}
+                  </span>
+                </div>
+              )}
+              {step.toolRecipe?.pressure && (
+                <div className="text-slate-400 truncate">
+                  <span className="text-slate-500">P:</span>{' '}
+                  <span className="font-mono text-slate-200">
+                    {step.toolRecipe.pressure}
+                  </span>
+                </div>
+              )}
+              {step.toolRecipe?.power && (
+                <div className="text-slate-400 truncate">
+                  <span className="text-slate-500">Pwr:</span>{' '}
+                  <span className="font-mono text-slate-200">
+                    {step.toolRecipe.power}
+                  </span>
+                </div>
+              )}
+              {step.toolRecipe?.gases && (
+                <div className="col-span-2 text-slate-400 truncate">
+                  <span className="text-slate-500">Gas:</span>{' '}
+                  <span className="text-slate-200">{step.toolRecipe.gases}</span>
+                </div>
+              )}
+              {step.toolRecipe?.inspectionNotes && (
+                <div className="col-span-2 text-[10.5px] text-slate-400 line-clamp-2">
+                  {step.toolRecipe.inspectionNotes}
+                </div>
+              )}
+              {!step.toolRecipe?.toolName &&
+                !step.toolRecipe?.temperature &&
+                !step.toolRecipe?.pressure &&
+                !step.toolRecipe?.power &&
+                !step.toolRecipe?.gases &&
+                !step.toolRecipe?.inspectionNotes && (
+                  <div className="col-span-2 text-[10.5px] italic text-slate-500">
+                    No tool or SOP parameters set. Tap Edit to add them.
+                  </div>
+                )}
+            </div>
+          )}
+        </button>
+
+        {/* Expandable Inline Property Editor */}
+        {isExpanded && mode === 'process' && (() => {
+          const linkedMask =
+            step.type === 'lithography'
+              ? entry.masks.find(
+                  (m) =>
+                    m.id === litho?.maskId ||
+                    (m.assignedStepId === step.id &&
+                      (!activeVar ||
+                        !m.assignedVariantId ||
+                        m.assignedVariantId === activeVar.id))
+                )
+              : undefined;
+          const etchRecipe =
+            step.type === 'etch' && etch?.etchRecipeId
+              ? allEtchRecipes.find((er) => er.id === etch.etchRecipeId)
+              : undefined;
+          const etchRefMatId =
+            etch?.referenceMaterialId ||
+            (etch?.targetMaterialId && etch.targetMaterialId !== 'all'
+              ? etch.targetMaterialId
+              : etchRecipe?.primaryMaterialId || 'mat_si_sub');
+          const etchRefRate = etchRecipe
+            ? getEtchRateNmMin(etchRecipe, etchRefMatId)
+            : 0;
+          const openVars = () => {
+            if (!entry.isActive && onSelectSubstrate) {
+              onSelectSubstrate(entry.substrateId);
+            }
+            onOpenVariablesModal();
+          };
+          const timeBindKey = `m:${rowKey}:etch.etchTimeSec`;
+
+          return (
+            <div className="pt-2 border-t border-slate-800/80 space-y-2.5">
+              {/* Type + Side */}
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <span className={fieldLabelCls}>Type</span>
+                  <select
+                    value={step.type}
+                    onChange={(e) =>
+                      handleChangeStepType(
+                        entry,
+                        idx,
+                        step,
+                        e.target.value as ProcessStepType
+                      )
+                    }
+                    className={fieldSelectCls}
+                  >
+                    {step.type === 'substrate' && (
+                      <option value="substrate" className="bg-slate-900">
+                        Substrate
+                      </option>
+                    )}
+                    {QUICK_ADD_TYPES.map((t) => (
+                      <option key={t} value={t} className="bg-slate-900">
+                        {STEP_TYPE_BADGES[t].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <span className={fieldLabelCls}>Wafer Side</span>
+                  <select
+                    value={step.side || 'front'}
+                    onChange={(e) =>
+                      updateEntryStepAtIndex(entry, idx, {
+                        ...step,
+                        side: e.target.value as ProcessSide,
+                      })
+                    }
+                    className={fieldSelectCls}
+                  >
+                    <option value="front">Front</option>
+                    <option value="back">Back</option>
+                    {(step.type === 'deposition' ||
+                      step.type === 'etch' ||
+                      step.type === 'strip' ||
+                      step.type === 'cmp' ||
+                      step.type === 'anneal') && <option value="both">Both</option>}
+                  </select>
+                </div>
+              </div>
+
+              {/* Module */}
+              {entry.blocks.length > 0 && (
+                <div>
+                  <span className={fieldLabelCls}>Module</span>
+                  <select
+                    value={step.blockId || ''}
+                    onChange={(e) =>
+                      updateEntryStepAtIndex(entry, idx, {
+                        ...step,
+                        blockId: e.target.value || undefined,
+                      })
+                    }
+                    className={fieldSelectCls}
+                  >
+                    <option value="">— Ungrouped —</option>
+                    {entry.blocks.map((b) => (
+                      <option key={b.id} value={b.id} className="bg-slate-900">
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Deposition Controls */}
+              {step.type === 'deposition' && dep && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <span className={fieldLabelCls}>Method</span>
+                      <select
+                        value={dep.method}
+                        onChange={(e) => {
+                          const method = e.target.value as DepositionConfig['method'];
+                          let depositionType = dep.depositionType;
+                          if (
+                            method === 'ALD' ||
+                            method === 'LPCVD' ||
+                            method === 'Thermal Oxidation'
+                          ) {
+                            depositionType = 'conformal';
+                          } else if (method === 'E-Beam Evaporation') {
+                            depositionType = 'directional';
+                          } else if (method === 'PECVD' || method === 'Sputter') {
+                            depositionType = 'semi-conformal';
+                          } else if (method === 'Spin Coat') {
+                            depositionType = 'spin-coat';
+                          } else if (
+                            method === 'Electroplating' ||
+                            method === 'Electroless Plating'
+                          ) {
+                            depositionType = 'bottom-up';
+                          } else if (method === 'Dry Film Lamination') {
+                            depositionType = 'dry-film';
+                          }
+                          const wasPlating =
+                            dep.method === 'Electroplating' ||
+                            dep.method === 'Electroless Plating';
+                          const isNextPlating =
+                            method === 'Electroplating' ||
+                            method === 'Electroless Plating';
+                          const wasBothSides = isBothSidesDepositionMethod(dep.method);
+                          const isNextBothSides = isBothSidesDepositionMethod(method);
+                          updateEntryStepAtIndex(entry, idx, {
+                            ...step,
+                            ...(isNextBothSides && !wasBothSides
+                              ? { side: 'both' as const }
+                              : {}),
+                            thickness: dep.thickness,
+                            deposition: {
+                              ...dep,
+                              method,
+                              depositionType,
+                              ...(isNextPlating && !wasPlating
+                                ? {
+                                    platingSelective: dep.platingSelective ?? true,
+                                    platingSeedScope: dep.platingSeedScope ?? 'conductive',
+                                  }
+                                : {}),
+                            },
+                          });
+                        }}
+                        className={fieldSelectCls}
+                      >
+                        {SUB_MECHANISM_OPTIONS.deposition.map((opt) => (
+                          <option key={opt.value} value={opt.value} className="bg-slate-900">
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <span className={fieldLabelCls}>Profile</span>
+                      <select
+                        value={dep.depositionType}
+                        onChange={(e) =>
+                          patchDep({
+                            depositionType: e.target.value as DepositionConfig['depositionType'],
+                          })
+                        }
+                        className={fieldSelectCls}
+                      >
+                        <option value="conformal">Conformal</option>
+                        <option value="semi-conformal">Semi-Conformal</option>
+                        <option value="directional">Directional</option>
+                        <option value="spin-coat">Spin Coat</option>
+                        <option value="bottom-up">Bottom-Up Plating</option>
+                        <option value="dry-film">Dry Film Tenting</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <span className={fieldLabelCls}>Material</span>
+                    {renderMaterialSelect(
+                      entry.flow.materials,
+                      step.materialId || 'mat_sio2_thermal',
+                      (matId) =>
+                        updateEntryStepAtIndex(entry, idx, { ...step, materialId: matId })
+                    )}
+                  </div>
+                  <div>
+                    <span className={fieldLabelCls}>
+                      Thickness ({thicknessUnit === 'um' ? 'µm' : 'nm'})
+                    </span>
+                    <ParametricThicknessInput
+                      valueNm={dep.thickness ?? step.thickness ?? 100}
+                      onChangeNm={(nm) => patchDep({ thickness: Math.max(1, nm) })}
+                      unit={thicknessUnit}
+                      minNm={1}
+                      stepNm={25}
+                      expression={step.paramBindings?.['deposition.thickness']}
+                      variables={entry.variables}
+                      waferWidth={entry.flow.substrateWidth}
+                      suggestedVarName="dep_thick"
+                      targetLabel="Deposition Thickness"
+                      onChangeExpression={(expr) =>
+                        bindStepParam(entry, idx, step, 'deposition.thickness', expr)
+                      }
+                      onCreateAndBind={(name, val, u, desc) =>
+                        createAndBindStepParam(
+                          entry,
+                          idx,
+                          step,
+                          'deposition.thickness',
+                          name,
+                          val,
+                          u,
+                          desc
+                        )
+                      }
+                      onOpenVariablesModal={openVars}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Lithography Controls */}
+              {step.type === 'lithography' && litho && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <span className={fieldLabelCls}>Exposure</span>
+                      <select
+                        value={litho.exposureMethod}
+                        onChange={(e) =>
+                          patchLitho({
+                            exposureMethod: e.target
+                              .value as LithographyConfig['exposureMethod'],
+                          })
+                        }
+                        className={fieldSelectCls}
+                      >
+                        <option value="UV Contact (365nm)">UV Contact (365nm)</option>
+                        <option value="DUV Stepper (248nm)">DUV Stepper (248nm)</option>
+                        <option value="E-Beam Litho">E-Beam Litho (EBL)</option>
+                        <option value="Direct Write Laser">Direct Write Laser</option>
+                      </select>
+                    </div>
+                    <div>
+                      <span className={fieldLabelCls}>Coat</span>
+                      <select
+                        value={litho.coatMethod || 'spin-coat'}
+                        onChange={(e) =>
+                          patchLitho({
+                            coatMethod: e.target.value as LithographyConfig['coatMethod'],
+                          })
+                        }
+                        className={fieldSelectCls}
+                      >
+                        <option value="spin-coat">Spin Coat</option>
+                        <option value="lor-bilayer">LOR Bilayer</option>
+                        <option value="dry-film">Dry Film</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <span className={fieldLabelCls}>Resist Material</span>
+                    {renderMaterialSelect(
+                      entry.flow.materials,
+                      litho.resistMaterialId || 'mat_pr_pos',
+                      (matId) => patchLitho({ resistMaterialId: matId })
+                    )}
+                  </div>
+                  <div>
+                    <span className={fieldLabelCls}>Assigned Mask</span>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={linkedMask?.id || ''}
+                        onChange={(e) => {
+                          const nextMaskId = e.target.value;
+                          if (!nextMaskId) return;
+                          const nextFlow = assignMaskToStep(
+                            entry.flow,
+                            nextMaskId,
+                            step.id,
+                            activeVar?.id || null
+                          );
+                          updateEntryFlow(entry, resolveFlowParameters(nextFlow));
+                        }}
+                        className={`${fieldSelectCls} flex-1 min-w-0 text-sky-300 border-sky-500/35`}
+                      >
+                        {!linkedMask && <option value="">— No Mask —</option>}
+                        {entry.masks.map((m) => (
+                          <option key={m.id} value={m.id} className="bg-slate-900">
+                            {m.layerCode ||
+                              (m.levelNumber
+                                ? `LVL-${formatMaskLevelTag(m.levelNumber)}`
+                                : 'MASK')}
+                            : {m.name}
+                          </option>
+                        ))}
+                      </select>
+                      {linkedMask && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!entry.isActive && onSelectSubstrate) {
+                              onSelectSubstrate(entry.substrateId);
+                            }
+                            onOpenMaskLevelsModal(linkedMask.id);
+                          }}
+                          className="p-1.5 rounded-lg bg-slate-800 border border-slate-700 text-sky-400 shrink-0"
+                          title="Open in Mask Manager"
+                        >
+                          <Scan className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div>
+                    <span className={fieldLabelCls}>
+                      Resist Thickness ({thicknessUnit === 'um' ? 'µm' : 'nm'})
+                    </span>
+                    <ParametricThicknessInput
+                      valueNm={litho.resistThickness ?? 1000}
+                      onChangeNm={(nm) =>
+                        patchLitho({ resistThickness: Math.max(10, nm) })
+                      }
+                      unit={thicknessUnit}
+                      minNm={10}
+                      stepNm={50}
+                      expression={step.paramBindings?.['lithography.resistThickness']}
+                      variables={entry.variables}
+                      waferWidth={entry.flow.substrateWidth}
+                      suggestedVarName="resist_thick"
+                      targetLabel="Resist Thickness"
+                      onChangeExpression={(expr) =>
+                        bindStepParam(
+                          entry,
+                          idx,
+                          step,
+                          'lithography.resistThickness',
+                          expr
+                        )
+                      }
+                      onCreateAndBind={(name, val, u, desc) =>
+                        createAndBindStepParam(
+                          entry,
+                          idx,
+                          step,
+                          'lithography.resistThickness',
+                          name,
+                          val,
+                          u,
+                          desc
+                        )
+                      }
+                      onOpenVariablesModal={openVars}
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <span className={fieldLabelCls}>Tone</span>
+                      <select
+                        value={litho.polarity}
+                        onChange={(e) => {
+                          const nextPolarity = e.target.value as 'positive' | 'negative';
+                          patchLitho({
+                            polarity: nextPolarity,
+                            resistMaterialId: resolveResistMaterialId(
+                              nextPolarity,
+                              litho.resistMaterialId
+                            ),
+                          });
+                        }}
+                        className={fieldSelectCls}
+                      >
+                        <option value="positive">Pos</option>
+                        <option value="negative">Neg</option>
+                      </select>
+                    </div>
+                    <div>
+                      <span className={fieldLabelCls}>Field</span>
+                      <select
+                        value={litho.maskField || 'dark-field'}
+                        onChange={(e) =>
+                          patchLitho({
+                            maskField: e.target.value as LithographyConfig['maskField'],
+                          })
+                        }
+                        className={fieldSelectCls}
+                      >
+                        <option value="dark-field">Dark</option>
+                        <option value="light-field">Light</option>
+                      </select>
+                    </div>
+                    <div>
+                      <span className={fieldLabelCls}>Wall °</span>
+                      <BufferedNumberCell
+                        value={litho.sidewallAngle ?? 90}
+                        onChange={(v) => patchLitho({ sidewallAngle: v })}
+                        min={45}
+                        max={135}
+                        step={1}
+                        decimals={1}
+                        suffix="°"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] pt-0.5">
+                    <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(litho.definesAlignmentMarks)}
+                        onChange={(e) =>
+                          patchLitho({ definesAlignmentMarks: e.target.checked })
+                        }
+                        className="rounded border-slate-600 bg-slate-950 text-sky-500 focus:ring-0"
+                      />
+                      <span>Defines Alignment Marks</span>
+                    </label>
+                    <span className="text-slate-500 font-mono">
+                      {litho.windows?.length || 0} win
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Etch Controls */}
+              {step.type === 'etch' && etch && (() => {
+                const isKoh = etch.etchType === 'wet-koh';
+                const isWetIso = etch.etchType === 'wet-isotropic';
+                const isAshing = etch.etchType === 'ashing';
+                const showIsotropy = !isKoh;
+                const showWallAngle = !isWetIso && !isAshing;
+                return (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <span className={fieldLabelCls}>Etch Type</span>
+                        <select
+                          value={etch.etchType}
+                          onChange={(e) => {
+                            const nextEtchType = e.target
+                              .value as EtchConfig['etchType'];
+                            const wasWet = isWetEtchType(etch.etchType);
+                            const isNextWet = isWetEtchType(nextEtchType);
+                            updateEntryStepAtIndex(entry, idx, {
+                              ...step,
+                              ...(isNextWet && !wasWet ? { side: 'both' as const } : {}),
+                              thickness: etch.depth,
+                              etch: {
+                                ...etch,
+                                etchType: nextEtchType,
+                                etchRecipeId: undefined,
+                                ...(isNextWet ? { edgeRingEnabled: false } : {}),
+                              },
+                            });
+                          }}
+                          className={fieldSelectCls}
+                        >
+                          {SUB_MECHANISM_OPTIONS.etch.map((opt) => (
+                            <option key={opt.value} value={opt.value} className="bg-slate-900">
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <span className={fieldLabelCls}>Etch Recipe</span>
+                        <select
+                          value={etch.etchRecipeId || ''}
+                          onChange={(e) =>
+                            handleApplyEtchRecipeToRow(entry, idx, step, e.target.value)
+                          }
+                          className={`${fieldSelectCls} text-amber-300/90`}
+                        >
+                          <option value="">Manual Profile</option>
+                          {allEtchRecipes.map((er) => (
+                            <option key={er.id} value={er.id} className="bg-slate-900">
+                              {er.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <div>
+                      <span className={fieldLabelCls}>Target Material</span>
+                      {renderMaterialSelect(
+                        entry.flow.materials,
+                        etch.targetMaterialId || 'all',
+                        (matId) => patchEtch({ targetMaterialId: matId }),
+                        { includeAllOption: true, allLabel: 'All Exposed Materials' }
+                      )}
+                    </div>
+                    <div>
+                      <span className={fieldLabelCls}>
+                        {etch.rateMode === 'time-rate' && etch.etchRecipeId
+                          ? 'Etch Time (s)'
+                          : `Etch Depth (${thicknessUnit === 'um' ? 'µm' : 'nm'})`}
+                      </span>
+                      {etch.rateMode === 'time-rate' && etch.etchRecipeId ? (
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-1.5">
+                            {step.paramBindings?.['etch.etchTimeSec'] ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setOpenBindingKey(
+                                    openBindingKey === timeBindKey ? null : timeBindKey
+                                  )
+                                }
+                                className="flex-1 px-2 py-1.5 rounded-lg bg-violet-950/40 border border-violet-500/50 text-xs font-mono text-violet-200 text-left truncate"
+                              >
+                                {etch.etchTimeSec ?? 60} s (=
+                                {step.paramBindings['etch.etchTimeSec']})
+                              </button>
+                            ) : (
+                              <BufferedNumberCell
+                                value={etch.etchTimeSec ?? 60}
+                                onChange={(sec) => {
+                                  const nextDepth =
+                                    etchRefRate > 0
+                                      ? Math.max(5, Math.round((etchRefRate * sec) / 60))
+                                      : etch.depth;
+                                  patchEtch({
+                                    etchTimeSec: Math.max(1, sec),
+                                    depth: nextDepth,
+                                  });
+                                }}
+                                min={1}
+                                step={5}
+                                decimals={1}
+                                suffix="s"
+                                className="flex-1"
+                              />
+                            )}
+                            <ParamBindingBadge
+                              expression={step.paramBindings?.['etch.etchTimeSec']}
+                              isOpen={openBindingKey === timeBindKey}
+                              onToggle={() =>
+                                setOpenBindingKey(
+                                  openBindingKey === timeBindKey ? null : timeBindKey
+                                )
+                              }
+                              compact
+                            />
+                          </div>
+                          {openBindingKey === timeBindKey && (
+                            <ParamBindingPanel
+                              expression={step.paramBindings?.['etch.etchTimeSec']}
+                              variables={entry.variables}
+                              waferWidth={entry.flow.substrateWidth}
+                              currentValue={etch.etchTimeSec ?? 60}
+                              unit="sec"
+                              suggestedVarName="etch_time"
+                              targetLabel="Etch Duration (s)"
+                              onChangeExpression={(expr) =>
+                                bindStepParam(entry, idx, step, 'etch.etchTimeSec', expr)
+                              }
+                              onCreateAndBind={(name, val, u, desc) =>
+                                createAndBindStepParam(
+                                  entry,
+                                  idx,
+                                  step,
+                                  'etch.etchTimeSec',
+                                  name,
+                                  val,
+                                  u,
+                                  desc
+                                )
+                              }
+                              onOpenVariablesModal={openVars}
+                              onClose={() => setOpenBindingKey(null)}
+                            />
+                          )}
+                          <div className="text-[10.5px] font-mono text-amber-300/90">
+                            ≈ {formatThickness(etch.depth, thicknessUnit)}
+                          </div>
+                        </div>
+                      ) : (
+                        <ParametricThicknessInput
+                          valueNm={etch.depth ?? step.thickness ?? 200}
+                          onChangeNm={(nm) => patchEtch({ depth: Math.max(1, nm) })}
+                          unit={thicknessUnit}
+                          minNm={1}
+                          stepNm={25}
+                          expression={step.paramBindings?.['etch.depth']}
+                          variables={entry.variables}
+                          waferWidth={entry.flow.substrateWidth}
+                          suggestedVarName="etch_depth"
+                          targetLabel="Etch Depth"
+                          onChangeExpression={(expr) =>
+                            bindStepParam(entry, idx, step, 'etch.depth', expr)
+                          }
+                          onCreateAndBind={(name, val, u, desc) =>
+                            createAndBindStepParam(
+                              entry,
+                              idx,
+                              step,
+                              'etch.depth',
+                              name,
+                              val,
+                              u,
+                              desc
+                            )
+                          }
+                          onOpenVariablesModal={openVars}
+                        />
+                      )}
+                    </div>
+                    <div
+                      className={`grid gap-2 ${
+                        showIsotropy && showWallAngle ? 'grid-cols-3' : 'grid-cols-2'
+                      }`}
+                    >
+                      {showIsotropy && (
+                        <div>
+                          <span className={fieldLabelCls}>Isotropy</span>
+                          <BufferedNumberCell
+                            value={etch.isotropy ?? 0.05}
+                            onChange={(v) => patchEtch({ isotropy: v })}
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            decimals={2}
+                          />
+                        </div>
+                      )}
+                      {showWallAngle && (
+                        <div>
+                          <span className={fieldLabelCls}>Wall °</span>
+                          <BufferedNumberCell
+                            value={etch.sidewallAngle ?? (isKoh ? 54.7 : 90)}
+                            onChange={(v) => patchEtch({ sidewallAngle: v })}
+                            min={30}
+                            max={120}
+                            step={1}
+                            decimals={1}
+                            suffix="°"
+                          />
+                        </div>
+                      )}
+                      <div>
+                        <span className={fieldLabelCls}>Mode</span>
+                        <select
+                          value={etch.rateMode || 'manual'}
+                          disabled={!etch.etchRecipeId}
+                          onChange={(e) =>
+                            patchEtch({
+                              rateMode: e.target.value as 'manual' | 'time-rate',
+                            })
+                          }
+                          className={`${fieldSelectCls} disabled:opacity-45`}
+                        >
+                          <option value="manual">Depth</option>
+                          <option value="time-rate">Time</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div>
+                      <span className={fieldLabelCls}>Stop Layer</span>
+                      {renderMaterialSelect(
+                        entry.flow.materials,
+                        etch.stopLayerMaterialId || '',
+                        (matId) =>
+                          patchEtch({ stopLayerMaterialId: matId || undefined }),
+                        { includeNoneOption: true, noneLabel: 'Stop: None' }
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Strip / Liftoff Controls */}
+              {(step.type === 'strip' || step.type === 'liftoff') && strip && (
+                <div className="space-y-2">
+                  <div>
+                    <span className={fieldLabelCls}>Action</span>
+                    <select
+                      value={strip.stripType}
+                      onChange={(e) => {
+                        const nextStripType = e.target.value as StripConfig['stripType'];
+                        updateEntryStepAtIndex(entry, idx, {
+                          ...step,
+                          title: getStripActionTitle(nextStripType),
+                          strip: { ...strip, stripType: nextStripType },
+                        });
+                      }}
+                      className={fieldSelectCls}
+                    >
+                      <option value="resist-strip">Resist Strip</option>
+                      <option value="metal-liftoff">Metal Lift-off</option>
+                      <option value="sacrificial-release">Sacrificial Release</option>
+                    </select>
+                  </div>
+                  {strip.stripType === 'sacrificial-release' && (
+                    <>
+                      <div>
+                        <span className={fieldLabelCls}>Target Material</span>
+                        {renderMaterialSelect(
+                          entry.flow.materials,
+                          strip.targetMaterialId || 'mat_sio2_thermal',
+                          (matId) => patchStrip({ targetMaterialId: matId })
+                        )}
+                      </div>
+                      <div>
+                        <span className={fieldLabelCls}>Release Scope</span>
+                        <select
+                          value={strip.releaseScope || 'all'}
+                          onChange={(e) =>
+                            patchStrip({
+                              releaseScope: e.target.value as 'all' | 'regions',
+                            })
+                          }
+                          className={fieldSelectCls}
+                        >
+                          <option value="all">All Exposed</option>
+                          <option value="regions">
+                            Regions ({strip.releaseRegions?.length || 0})
+                          </option>
+                        </select>
+                      </div>
+                    </>
+                  )}
+                  <div>
+                    <span className={fieldLabelCls}>Solvent / Chemistry</span>
+                    <input
+                      type="text"
+                      value={strip.solvent || ''}
+                      onChange={(e) => patchStrip({ solvent: e.target.value })}
+                      placeholder="Solvent / plasma chemistry"
+                      className={fieldInputCls}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* CMP Controls */}
+              {step.type === 'cmp' && cmp && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <span className={fieldLabelCls}>Operation</span>
+                      <select
+                        value={cmp.operation || 'cmp'}
+                        onChange={(e) =>
+                          patchCmp({
+                            operation: e.target.value as CmpConfig['operation'],
+                          })
+                        }
+                        className={fieldSelectCls}
+                      >
+                        <option value="cmp">CMP Planarization</option>
+                        <option value="grind">Mechanical Grind</option>
+                        <option value="polish">Fine Polish</option>
+                      </select>
+                    </div>
+                    <div>
+                      <span className={fieldLabelCls}>Mode</span>
+                      <select
+                        value={cmp.mode}
+                        onChange={(e) =>
+                          patchCmp({ mode: e.target.value as CmpConfig['mode'] })
+                        }
+                        className={fieldSelectCls}
+                      >
+                        <option value="polish-depth">Removal Depth</option>
+                        <option value="stop-on-layer">Stop on Layer</option>
+                        <option value="target-height">Target Height</option>
+                      </select>
+                    </div>
+                  </div>
+                  {cmp.mode === 'stop-on-layer' && (
+                    <div>
+                      <span className={fieldLabelCls}>Stop Layer</span>
+                      {renderMaterialSelect(
+                        entry.flow.materials,
+                        cmp.stopMaterialId || 'mat_si3n4',
+                        (matId) => patchCmp({ stopMaterialId: matId })
+                      )}
+                    </div>
+                  )}
+                  {cmp.mode === 'polish-depth' && (
+                    <div>
+                      <span className={fieldLabelCls}>
+                        Removal Depth ({thicknessUnit === 'um' ? 'µm' : 'nm'})
+                      </span>
+                      <ParametricThicknessInput
+                        valueNm={cmp.depth ?? 250}
+                        onChangeNm={(nm) => patchCmp({ depth: Math.max(1, nm) })}
+                        unit={thicknessUnit}
+                        minNm={1}
+                        stepNm={25}
+                        expression={step.paramBindings?.['cmp.depth']}
+                        variables={entry.variables}
+                        waferWidth={entry.flow.substrateWidth}
+                        suggestedVarName="cmp_depth"
+                        targetLabel="CMP Removal Depth"
+                        onChangeExpression={(expr) =>
+                          bindStepParam(entry, idx, step, 'cmp.depth', expr)
+                        }
+                        onCreateAndBind={(name, val, u, desc) =>
+                          createAndBindStepParam(
+                            entry,
+                            idx,
+                            step,
+                            'cmp.depth',
+                            name,
+                            val,
+                            u,
+                            desc
+                          )
+                        }
+                        onOpenVariablesModal={openVars}
+                      />
+                    </div>
+                  )}
+                  {cmp.mode === 'target-height' && (
+                    <div>
+                      <span className={fieldLabelCls}>
+                        Target Height ({thicknessUnit === 'um' ? 'µm' : 'nm'})
+                      </span>
+                      <ParametricThicknessInput
+                        valueNm={cmp.targetHeight ?? 3000}
+                        onChangeNm={(nm) => patchCmp({ targetHeight: Math.max(0, nm) })}
+                        unit={thicknessUnit}
+                        minNm={0}
+                        stepNm={50}
+                        expression={step.paramBindings?.['cmp.targetHeight']}
+                        variables={entry.variables}
+                        waferWidth={entry.flow.substrateWidth}
+                        suggestedVarName="cmp_target_z"
+                        targetLabel="CMP Target Height"
+                        onChangeExpression={(expr) =>
+                          bindStepParam(entry, idx, step, 'cmp.targetHeight', expr)
+                        }
+                        onCreateAndBind={(name, val, u, desc) =>
+                          createAndBindStepParam(
+                            entry,
+                            idx,
+                            step,
+                            'cmp.targetHeight',
+                            name,
+                            val,
+                            u,
+                            desc
+                          )
+                        }
+                        onOpenVariablesModal={openVars}
+                      />
+                    </div>
+                  )}
+                  {cmp.operation !== 'grind' && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <span className={fieldLabelCls}>Dishing %</span>
+                        <BufferedNumberCell
+                          value={cmp.dishing ?? 0}
+                          onChange={(v) => patchCmp({ dishing: v })}
+                          min={0}
+                          max={100}
+                          step={5}
+                          decimals={0}
+                          suffix="%"
+                        />
+                      </div>
+                      <div>
+                        <span className={fieldLabelCls}>Erosion %</span>
+                        <BufferedNumberCell
+                          value={cmp.erosion ?? 0}
+                          onChange={(v) => patchCmp({ erosion: v })}
+                          min={0}
+                          max={100}
+                          step={5}
+                          decimals={0}
+                          suffix="%"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Anneal Controls */}
+              {step.type === 'anneal' && anneal && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <span className={fieldLabelCls}>Temp</span>
+                      <BufferedNumberCell
+                        value={anneal.temperatureC ?? 900}
+                        onChange={(v) => patchAnneal({ temperatureC: Math.max(0, v) })}
+                        min={0}
+                        max={1500}
+                        step={25}
+                        decimals={0}
+                        suffix="°C"
+                      />
+                    </div>
+                    <div>
+                      <span className={fieldLabelCls}>Time</span>
+                      <BufferedNumberCell
+                        value={anneal.durationMin ?? 30}
+                        onChange={(v) => patchAnneal({ durationMin: Math.max(0.1, v) })}
+                        min={0.1}
+                        max={1440}
+                        step={5}
+                        decimals={1}
+                        suffix="m"
+                      />
+                    </div>
+                    <div>
+                      <span className={fieldLabelCls}>Ambient</span>
+                      <input
+                        type="text"
+                        value={anneal.ambient || ''}
+                        onChange={(e) => patchAnneal({ ambient: e.target.value })}
+                        placeholder="N₂"
+                        className={fieldInputCls}
+                      />
+                    </div>
+                  </div>
+                  {anneal.mode === 'anneal' && (
+                    <div className="max-w-[130px]">
+                      <span className={fieldLabelCls}>Shrink %</span>
+                      <BufferedNumberCell
+                        value={anneal.shrinkagePercent ?? 0}
+                        onChange={(v) =>
+                          patchAnneal({
+                            shrinkagePercent: Math.max(0, Math.min(30, v)),
+                          })
+                        }
+                        min={0}
+                        max={30}
+                        step={1}
+                        decimals={1}
+                        suffix="%"
+                      />
+                    </div>
+                  )}
+                  {anneal.mode === 'diffusion' && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <span className={fieldLabelCls}>Depth (nm)</span>
+                        <BufferedNumberCell
+                          value={anneal.diffusionDepth ?? 200}
+                          onChange={(v) =>
+                            patchAnneal({ diffusionDepth: Math.max(5, v) })
+                          }
+                          min={5}
+                          step={25}
+                          decimals={0}
+                        />
+                      </div>
+                      <div>
+                        <span className={fieldLabelCls}>Lat Ratio</span>
+                        <BufferedNumberCell
+                          value={anneal.lateralFactor ?? 0.8}
+                          onChange={(v) =>
+                            patchAnneal({
+                              lateralFactor: Math.max(0.3, Math.min(1.2, v)),
+                            })
+                          }
+                          min={0.3}
+                          max={1.2}
+                          step={0.05}
+                          decimals={2}
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {anneal.mode === 'reflow' && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <span className={fieldLabelCls}>Reflow %</span>
+                        <BufferedNumberCell
+                          value={anneal.reflowStrength ?? 50}
+                          onChange={(v) =>
+                            patchAnneal({
+                              reflowStrength: Math.max(0, Math.min(100, v)),
+                            })
+                          }
+                          min={0}
+                          max={100}
+                          step={5}
+                          decimals={0}
+                          suffix="%"
+                        />
+                      </div>
+                      <div>
+                        <span className={fieldLabelCls}>Radius (nm)</span>
+                        <BufferedNumberCell
+                          value={anneal.reflowRadiusNm ?? 200}
+                          onChange={(v) =>
+                            patchAnneal({ reflowRadiusNm: Math.max(10, v) })
+                          }
+                          min={10}
+                          step={25}
+                          decimals={0}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Bonding Controls */}
+              {step.type === 'bonding' && bonding && (
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <span className={fieldLabelCls}>Method</span>
+                    <select
+                      value={bonding.bondingMethod}
+                      onChange={(e) =>
+                        patchBonding({
+                          bondingMethod: e.target
+                            .value as BondingConfig['bondingMethod'],
+                        })
+                      }
+                      className={fieldSelectCls}
+                    >
+                      {SUB_MECHANISM_OPTIONS.bonding.map((opt) => (
+                        <option key={opt.value} value={opt.value} className="bg-slate-900">
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <span className={fieldLabelCls}>Incoming Face</span>
+                    <select
+                      value={bonding.incomingFace || 'front'}
+                      onChange={(e) =>
+                        patchBonding({
+                          incomingFace: e.target.value as 'front' | 'back',
+                        })
+                      }
+                      className={fieldSelectCls}
+                    >
+                      <option value="front">Front</option>
+                      <option value="back">Back</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {/* Dicing Controls */}
+              {step.type === 'dicing' && dicing && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <span className={fieldLabelCls}>Method</span>
+                      <select
+                        value={dicing.method}
+                        onChange={(e) =>
+                          patchDicing({
+                            method: e.target.value as DicingConfig['method'],
+                          })
+                        }
+                        className={fieldSelectCls}
+                      >
+                        {SUB_MECHANISM_OPTIONS.dicing.map((opt) => (
+                          <option key={opt.value} value={opt.value} className="bg-slate-900">
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <span className={fieldLabelCls}>Cut Mode</span>
+                      <select
+                        value={dicing.cutMode}
+                        onChange={(e) =>
+                          patchDicing({
+                            cutMode: e.target.value as DicingConfig['cutMode'],
+                          })
+                        }
+                        className={fieldSelectCls}
+                      >
+                        <option value="through-wafer">Through-Wafer</option>
+                        <option value="partial-depth">Partial Depth</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <span className={fieldLabelCls}>
+                      Kerf Width ({thicknessUnit === 'um' ? 'µm' : 'nm'})
+                    </span>
+                    <ParametricThicknessInput
+                      valueNm={dicing.kerfWidth ?? 400}
+                      onChangeNm={(nm) => patchDicing({ kerfWidth: Math.max(10, nm) })}
+                      unit={thicknessUnit}
+                      minNm={10}
+                      stepNm={25}
+                      expression={step.paramBindings?.['dicing.kerfWidth']}
+                      variables={entry.variables}
+                      waferWidth={entry.flow.substrateWidth}
+                      suggestedVarName="kerf_width"
+                      targetLabel="Dicing Kerf Width"
+                      onChangeExpression={(expr) =>
+                        bindStepParam(entry, idx, step, 'dicing.kerfWidth', expr)
+                      }
+                      onCreateAndBind={(name, val, u, desc) =>
+                        createAndBindStepParam(
+                          entry,
+                          idx,
+                          step,
+                          'dicing.kerfWidth',
+                          name,
+                          val,
+                          u,
+                          desc
+                        )
+                      }
+                      onOpenVariablesModal={openVars}
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <span className={fieldLabelCls}>Wall °</span>
+                      <BufferedNumberCell
+                        value={dicing.sidewallAngle ?? 90}
+                        onChange={(v) => patchDicing({ sidewallAngle: v })}
+                        min={45}
+                        max={90}
+                        step={1}
+                        decimals={0}
+                        suffix="°"
+                      />
+                    </div>
+                    {dicing.cutMode === 'partial-depth' ? (
+                      <div>
+                        <span className={fieldLabelCls}>Depth (nm)</span>
+                        <BufferedNumberCell
+                          value={dicing.cutDepth ?? 1500}
+                          onChange={(v) => patchDicing({ cutDepth: Math.max(10, v) })}
+                          min={10}
+                          step={50}
+                          decimals={0}
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <span className={fieldLabelCls}>Overcut (nm)</span>
+                        <BufferedNumberCell
+                          value={dicing.tapeOvercut ?? 120}
+                          onChange={(v) =>
+                            patchDicing({ tapeOvercut: Math.max(0, v) })
+                          }
+                          min={0}
+                          step={20}
+                          decimals={0}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Tape Frame Controls */}
+              {step.type === 'tape-frame' && tape && (
+                <div className="space-y-2">
+                  <div>
+                    <span className={fieldLabelCls}>Action</span>
+                    <select
+                      value={tape.action}
+                      onChange={(e) =>
+                        patchTape({
+                          action: e.target.value as TapeFrameConfig['action'],
+                        })
+                      }
+                      className={fieldSelectCls}
+                    >
+                      <option value="mount">Mount Carrier Tape</option>
+                      <option value="demount">UV Demount / Release</option>
+                    </select>
+                  </div>
+                  <div>
+                    <span className={fieldLabelCls}>Tape Material</span>
+                    {renderMaterialSelect(
+                      entry.flow.materials,
+                      tape.tapeMaterialId || 'mat_dicing_tape',
+                      (matId) => patchTape({ tapeMaterialId: matId })
+                    )}
+                  </div>
+                  {tape.action === 'mount' && (
+                    <div>
+                      <span className={fieldLabelCls}>
+                        Tape Thickness ({thicknessUnit === 'um' ? 'µm' : 'nm'})
+                      </span>
+                      <ParametricThicknessInput
+                        valueNm={tape.thickness ?? 600}
+                        onChangeNm={(nm) => patchTape({ thickness: Math.max(20, nm) })}
+                        unit={thicknessUnit}
+                        minNm={20}
+                        stepNm={50}
+                        expression={step.paramBindings?.['tapeFrame.thickness']}
+                        variables={entry.variables}
+                        waferWidth={entry.flow.substrateWidth}
+                        suggestedVarName="tape_thick"
+                        targetLabel="Tape Thickness"
+                        onChangeExpression={(expr) =>
+                          bindStepParam(entry, idx, step, 'tapeFrame.thickness', expr)
+                        }
+                        onCreateAndBind={(name, val, u, desc) =>
+                          createAndBindStepParam(
+                            entry,
+                            idx,
+                            step,
+                            'tapeFrame.thickness',
+                            name,
+                            val,
+                            u,
+                            desc
+                          )
+                        }
+                        onOpenVariablesModal={openVars}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Notes */}
+              <div>
+                <span className={fieldLabelCls}>Step Notes</span>
+                <input
+                  type="text"
+                  value={step.notes || ''}
+                  onChange={(e) =>
+                    updateEntryStepAtIndex(entry, idx, {
+                      ...step,
+                      notes: e.target.value,
+                    })
+                  }
+                  placeholder="Optional notes for this step..."
+                  className={fieldInputCls}
+                />
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Expandable Inline Tool / SOP Editor */}
+        {isExpanded && mode === 'tools' && (() => {
+          const { exactMatches, mechanismMatches, otherTools } = getToolsForStep(
+            allTools,
+            step
+          );
+          return (
+            <div className="pt-2 border-t border-slate-800/80 space-y-2">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <span className={fieldLabelCls}>Type</span>
+                  <select
+                    value={step.type}
+                    onChange={(e) =>
+                      handleChangeStepType(
+                        entry,
+                        idx,
+                        step,
+                        e.target.value as ProcessStepType
+                      )
+                    }
+                    className={fieldSelectCls}
+                  >
+                    {step.type === 'substrate' && (
+                      <option value="substrate" className="bg-slate-900">
+                        Substrate
+                      </option>
+                    )}
+                    {QUICK_ADD_TYPES.map((t) => (
+                      <option key={t} value={t} className="bg-slate-900">
+                        {STEP_TYPE_BADGES[t].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <span className={fieldLabelCls}>Library Tool</span>
+                  <select
+                    value={r.toolId || ''}
+                    onChange={(e) => {
+                      const tool = allTools.find((t) => t.id === e.target.value);
+                      if (!tool) {
+                        patchToolRecipe({ toolId: undefined });
+                        return;
+                      }
+                      const nextRecipe = buildToolRecipeFromTool(
+                        tool,
+                        step.toolRecipe
+                      );
+                      updateEntryStepAtIndex(entry, idx, {
+                        ...step,
+                        toolRecipe: nextRecipe,
+                      });
+                    }}
+                    className={`${fieldSelectCls} text-sky-300`}
+                  >
+                    <option value="">— Custom —</option>
+                    {exactMatches.length > 0 && (
+                      <optgroup label="Exact Match">
+                        {exactMatches.map((t) => (
+                          <option key={t.id} value={t.id} className="bg-slate-900">
+                            {t.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {mechanismMatches.length > 0 && (
+                      <optgroup label={`All ${getMechanismLabel(step.type, true)}`}>
+                        {mechanismMatches.map((t) => (
+                          <option key={t.id} value={t.id} className="bg-slate-900">
+                            {t.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {otherTools.length > 0 && (
+                      <optgroup label="Other Tools">
+                        {otherTools.map((t) => (
+                          <option key={t.id} value={t.id} className="bg-slate-900">
+                            {t.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <span className={fieldLabelCls}>Tool / Bench Name</span>
+                <input
+                  type="text"
+                  value={r.toolName || ''}
+                  onChange={(e) => patchToolRecipe({ toolName: e.target.value })}
+                  placeholder="Tool / Bench name"
+                  className={fieldInputCls}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <span className={fieldLabelCls}>Temperature</span>
+                  <input
+                    type="text"
+                    value={r.temperature || ''}
+                    onChange={(e) => patchToolRecipe({ temperature: e.target.value })}
+                    placeholder="22 °C"
+                    className={`${fieldInputCls} font-mono text-amber-200`}
+                  />
+                </div>
+                <div>
+                  <span className={fieldLabelCls}>Pressure</span>
+                  <input
+                    type="text"
+                    value={r.pressure || ''}
+                    onChange={(e) => patchToolRecipe({ pressure: e.target.value })}
+                    placeholder="760 Torr"
+                    className={`${fieldInputCls} font-mono`}
+                  />
+                </div>
+                <div>
+                  <span className={fieldLabelCls}>Power / Dose</span>
+                  <input
+                    type="text"
+                    value={r.power || ''}
+                    onChange={(e) => patchToolRecipe({ power: e.target.value })}
+                    placeholder="RF / Dose"
+                    className={`${fieldInputCls} font-mono`}
+                  />
+                </div>
+                <div>
+                  <span className={fieldLabelCls}>Duration</span>
+                  <input
+                    type="text"
+                    value={r.duration || ''}
+                    onChange={(e) => patchToolRecipe({ duration: e.target.value })}
+                    placeholder="e.g. 5 min"
+                    className={`${fieldInputCls} font-mono`}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <span className={fieldLabelCls}>Target Rate</span>
+                  <input
+                    type="text"
+                    value={r.targetRate || ''}
+                    onChange={(e) => patchToolRecipe({ targetRate: e.target.value })}
+                    placeholder="nm/min"
+                    className={`${fieldInputCls} font-mono`}
+                  />
+                </div>
+                <div>
+                  <span className={fieldLabelCls}>Gases / Chem</span>
+                  <input
+                    type="text"
+                    value={r.gases || ''}
+                    onChange={(e) => patchToolRecipe({ gases: e.target.value })}
+                    placeholder="Gases / Chemistry"
+                    className={fieldInputCls}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <span className={fieldLabelCls}>SOP Metrology / Inspection</span>
+                <input
+                  type="text"
+                  value={r.inspectionNotes || ''}
+                  onChange={(e) =>
+                    patchToolRecipe({ inspectionNotes: e.target.value })
+                  }
+                  placeholder="SOP metrology / inspection..."
+                  className={fieldInputCls}
+                />
+              </div>
+
+              <div>
+                <span className={fieldLabelCls}>General Step Notes</span>
+                <input
+                  type="text"
+                  value={step.notes || ''}
+                  onChange={(e) =>
+                    updateEntryStepAtIndex(entry, idx, {
+                      ...step,
+                      notes: e.target.value,
+                    })
+                  }
+                  placeholder="General step notes..."
+                  className={fieldInputCls}
+                />
+              </div>
+            </div>
+          );
+        })()}
+
+        <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-800/70">
+          <button
+            type="button"
+            onClick={() => toggleMobileStepExpanded(cardExpandKey)}
+            aria-expanded={isExpanded}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10.5px] font-medium border transition-colors ${
+              isExpanded
+                ? 'bg-sky-600/20 border-sky-500/50 text-sky-200'
+                : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+            }`}
+          >
+            {isExpanded ? (
+              <>
+                <ChevronUp className="w-3 h-3" />
+                <span>Done Editing</span>
+              </>
+            ) : (
+              <>
+                <Pencil className="w-3 h-3" />
+                <span>Edit</span>
+              </>
+            )}
+          </button>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => handleDuplicateStep(entry, idx)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10.5px]"
+            >
+              <Copy className="w-3 h-3" />
+              <span>Copy</span>
+            </button>
+            {deleteConfirmKey === rowKey ? (
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => handleDeleteStep(entry, idx)}
+                  className="px-2 py-1 rounded-md bg-rose-600 text-white text-[10.5px] font-semibold"
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeleteConfirmKey(null)}
+                  className="px-2 py-1 rounded-md bg-slate-800 text-slate-300 text-[10.5px]"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmKey(rowKey)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 text-[10.5px]"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>Delete</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderMobileStepList = (mode: 'process' | 'tools') => {
+    const totalMatches = visibleFlowEntries.reduce(
+      (sum, entry) => sum + (filteredStepsBySubId.get(entry.substrateId)?.length || 0),
+      0
+    );
+
+    if (hasStepFilters && totalMatches === 0) {
+      return (
+        <div className="p-8 text-center text-xs text-slate-400 space-y-2">
+          <p>No steps match your current search or filter criteria.</p>
+          <button
+            type="button"
+            onClick={clearFilters}
+            className="px-3 py-1.5 rounded-lg bg-slate-800 text-sky-300 font-medium"
+          >
+            Reset Filters
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div className="p-2.5 space-y-2.5">
+        {visibleFlowEntries.map((entry) => {
+          const isFlowCollapsed =
+            hasMultipleFlows && Boolean(collapsedFlowIds[entry.substrateId]);
+          const items = hasStepFilters
+            ? filteredStepsBySubId.get(entry.substrateId) || []
+            : null;
+          return (
+            <div key={`m_flow_${entry.substrateId}`} className="space-y-2">
+              {hasMultipleFlows && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCollapsedFlowIds((prev) => ({
+                      ...prev,
+                      [entry.substrateId]: !prev[entry.substrateId],
+                    }))
+                  }
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-800 text-left"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    {isFlowCollapsed ? (
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    )}
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: entry.color }}
+                    />
+                    <span className="font-mono text-[10px] text-slate-400 shrink-0">
+                      W{entry.seqNum}
+                    </span>
+                    <span className="text-xs font-semibold text-slate-100 truncate">
+                      {entry.name}
+                    </span>
+                  </div>
+                  <span className="font-mono text-[10px] text-slate-400 shrink-0">
+                    {entry.flow.steps.length}
+                  </span>
+                </button>
+              )}
+
+              {!isFlowCollapsed &&
+                (items ? (
+                  items.map(({ step, idx }) =>
+                    renderMobileStepCard(entry, step, idx, mode, entry.color)
+                  )
+                ) : entry.flow.steps.length === 0 ? (
+                  <div className="p-4 rounded-xl border border-slate-800/80 bg-slate-950/30 text-center text-xs italic text-slate-500">
+                    No fabrication steps yet. Tap Add Step below.
+                  </div>
+                ) : (
+                  entry.timelineItems.map((item) => {
+                    if (item.kind === 'block') {
+                      const isCollapsed = Boolean(item.block.collapsed);
+                      return (
+                        <div
+                          key={`m_blk_${entry.substrateId}_${item.block.id}`}
+                          className="space-y-1.5"
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateEntryFlow(
+                                entry,
+                                toggleBlockCollapsed(entry.flow, item.block.id)
+                              )
+                            }
+                            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800 text-left"
+                            style={{ borderLeft: `3px solid ${item.block.color}` }}
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              {isCollapsed ? (
+                                <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              )}
+                              <span className="text-[11px] font-semibold text-slate-200 truncate">
+                                {item.block.name}
+                              </span>
+                            </div>
+                            <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                              {item.steps.length}
+                            </span>
+                          </button>
+                          {!isCollapsed &&
+                            item.steps.map(({ step, idx }) =>
+                              renderMobileStepCard(
+                                entry,
+                                step,
+                                idx,
+                                mode,
+                                item.block.color
+                              )
+                            )}
+                        </div>
+                      );
+                    }
+                    return renderMobileStepCard(entry, item.step, item.idx, mode);
+                  })
+                ))}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-1 sm:p-2"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-0 sm:p-2"
       onClick={onClose}
     >
       <div
-        className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-[1920px] h-[94dvh] shadow-2xl flex flex-col overflow-hidden"
+        className="bg-slate-900 border-0 sm:border border-slate-800 rounded-none sm:rounded-2xl w-full max-w-[1920px] h-[100dvh] sm:h-[94dvh] shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Header */}
-        <div className="px-4 sm:px-5 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/70 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="p-2 rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-cyan-400 shrink-0">
-              <Table2 className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <h3 className="text-sm sm:text-base font-bold text-slate-50 truncate">
-                Process Properties Manager
-              </h3>
-              <p className="text-[11px] text-slate-400 truncate">
-                {hasMultipleFlows ? (
-                  effectiveFlowFilter === 'all' ? (
-                    <>
-                      {flowEntries.length} substrate flows · {totalStepsCount} total{' '}
-                      {totalStepsCount === 1 ? 'step' : 'steps'} · {totalBlocksCount}{' '}
-                      {totalBlocksCount === 1 ? 'module' : 'modules'}
-                    </>
+        <div className="px-3 sm:px-5 py-2 sm:py-3 border-b border-slate-800 bg-slate-950/70 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="p-1.5 sm:p-2 rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-cyan-400 shrink-0">
+                <Table2 className="w-4 h-4 sm:w-5 sm:h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-bold text-slate-50 truncate">
+                  <span className="sm:hidden">Process Properties</span>
+                  <span className="hidden sm:inline">Process Properties Manager</span>
+                </h3>
+                <p className="hidden sm:block text-[11px] text-slate-400 truncate">
+                  {hasMultipleFlows ? (
+                    effectiveFlowFilter === 'all' ? (
+                      <>
+                        {flowEntries.length} substrate flows · {totalStepsCount} total{' '}
+                        {totalStepsCount === 1 ? 'step' : 'steps'} · {totalBlocksCount}{' '}
+                        {totalBlocksCount === 1 ? 'module' : 'modules'}
+                      </>
+                    ) : (
+                      <>
+                        Filtered: W{visibleFlowEntries[0]?.seqNum} ({visibleFlowEntries[0]?.name}) ·{' '}
+                        {visibleSubLayersCount} substrate{' '}
+                        {visibleSubLayersCount === 1 ? 'layer' : 'layers'} ·{' '}
+                        {visibleStepsCount} fabrication{' '}
+                        {visibleStepsCount === 1 ? 'step' : 'steps'} ·{' '}
+                        {formatCleanDecimal((visibleFlowEntries[0]?.flow.substrateWidth || 10000) / 1000, 2)} µm
+                      </>
+                    )
                   ) : (
                     <>
-                      Filtered: W{visibleFlowEntries[0]?.seqNum} ({visibleFlowEntries[0]?.name}) ·{' '}
-                      {visibleSubLayersCount} substrate{' '}
-                      {visibleSubLayersCount === 1 ? 'layer' : 'layers'} ·{' '}
-                      {visibleStepsCount} fabrication{' '}
-                      {visibleStepsCount === 1 ? 'step' : 'steps'} ·{' '}
-                      {formatCleanDecimal((visibleFlowEntries[0]?.flow.substrateWidth || 10000) / 1000, 2)} µm
+                      {totalSubLayersCount} substrate{' '}
+                      {totalSubLayersCount === 1 ? 'layer' : 'layers'} ·{' '}
+                      {totalStepsCount} fabrication{' '}
+                      {totalStepsCount === 1 ? 'step' : 'steps'} ·{' '}
+                      {totalBlocksCount} {totalBlocksCount === 1 ? 'module' : 'modules'} · Wafer{' '}
+                      {formatCleanDecimal(flow.substrateWidth / 1000, 2)} µm
                     </>
-                  )
-                ) : (
-                  <>
-                    {totalSubLayersCount} substrate{' '}
-                    {totalSubLayersCount === 1 ? 'layer' : 'layers'} ·{' '}
-                    {totalStepsCount} fabrication{' '}
-                    {totalStepsCount === 1 ? 'step' : 'steps'} ·{' '}
-                    {totalBlocksCount} {totalBlocksCount === 1 ? 'module' : 'modules'} · Wafer{' '}
-                    {formatCleanDecimal(flow.substrateWidth / 1000, 2)} µm
-                  </>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            {/* Desktop Header Controls */}
+            <div className="hidden sm:flex flex-wrap items-center gap-1.5 shrink-0">
+              {/* Unit Switcher */}
+              <div
+                className="flex items-center bg-slate-900 p-0.5 rounded-lg border border-slate-700 text-[11px]"
+                title="Display & Input Length Unit"
+              >
+                <button
+                  type="button"
+                  onClick={() => onChangeThicknessUnit('nm')}
+                  className={`px-2 py-1 rounded-md font-mono font-semibold transition-colors ${
+                    thicknessUnit === 'nm'
+                      ? 'bg-sky-600 text-white'
+                      : 'text-slate-400 hover:text-slate-50'
+                  }`}
+                >
+                  nm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeThicknessUnit('um')}
+                  className={`px-2 py-1 rounded-md font-mono font-semibold transition-colors ${
+                    thicknessUnit === 'um'
+                      ? 'bg-sky-600 text-white'
+                      : 'text-slate-400 hover:text-slate-50'
+                  }`}
+                >
+                  µm
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={onOpenVariablesModal}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-violet-300 transition-colors"
+                title="Open Design Variables Manager"
+              >
+                <Variable className="w-3.5 h-3.5 text-violet-400" />
+                <span>Variables</span>
+                {variables.length > 0 && (
+                  <span className="px-1 rounded bg-violet-500/20 border border-violet-500/40 font-mono text-[10px]">
+                    {variables.length}
+                  </span>
                 )}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {/* Unit Switcher */}
-            <div
-              className="flex items-center bg-slate-900 p-0.5 rounded-lg border border-slate-700 text-[11px]"
-              title="Display & Input Length Unit"
-            >
-              <button
-                type="button"
-                onClick={() => onChangeThicknessUnit('nm')}
-                className={`px-2 py-1 rounded-md font-mono font-semibold transition-colors ${
-                  thicknessUnit === 'nm'
-                    ? 'bg-sky-600 text-white'
-                    : 'text-slate-400 hover:text-slate-50'
-                }`}
-              >
-                nm
               </button>
+
               <button
                 type="button"
-                onClick={() => onChangeThicknessUnit('um')}
-                className={`px-2 py-1 rounded-md font-mono font-semibold transition-colors ${
-                  thicknessUnit === 'um'
-                    ? 'bg-sky-600 text-white'
-                    : 'text-slate-400 hover:text-slate-50'
-                }`}
+                onClick={onOpenMaterialsModal}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-emerald-300 transition-colors"
+                title="Open Materials Library"
               >
-                µm
+                <Sliders className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Materials</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onExportCsv}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-emerald-300 transition-colors"
+                title="Export Process Flow CSV"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+                <span>CSV</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-50 border border-slate-700 transition-colors"
+                title="Close Properties Manager"
+              >
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={onOpenVariablesModal}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-violet-300 transition-colors"
-              title="Open Design Variables Manager"
-            >
-              <Variable className="w-3.5 h-3.5 text-violet-400" />
-              <span className="hidden sm:inline">Variables</span>
-              {variables.length > 0 && (
-                <span className="px-1 rounded bg-violet-500/20 border border-violet-500/40 font-mono text-[10px]">
-                  {variables.length}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenMaterialsModal}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-emerald-300 transition-colors"
-              title="Open Materials Library"
-            >
-              <Sliders className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="hidden sm:inline">Materials</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onExportCsv}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-emerald-300 transition-colors"
-              title="Export Process Flow CSV"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="hidden sm:inline">CSV</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-50 border border-slate-700 transition-colors"
-              title="Close Properties Manager"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            {/* Mobile Header Controls (compact single row) */}
+            <div className="flex sm:hidden items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setMobileActionsOpen((v) => !v)}
+                aria-expanded={mobileActionsOpen}
+                aria-label="Toggle tools and export actions"
+                className={`p-1.5 rounded-lg border transition-colors ${
+                  mobileActionsOpen
+                    ? 'bg-cyan-600/25 border-cyan-400/50 text-cyan-200'
+                    : 'bg-slate-800 border-slate-700 text-slate-300'
+                }`}
+              >
+                <MoreHorizontal className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 rounded-lg bg-slate-800 text-slate-300 border border-slate-700"
+                aria-label="Close Properties Manager"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
+
+          {/* Mobile Collapsible Quick Actions Row */}
+          {mobileActionsOpen && (
+            <div className="sm:hidden mt-2 pt-2 border-t border-slate-800/80 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <div className="flex items-center bg-slate-900 p-0.5 rounded-lg border border-slate-700 text-[11px] shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onChangeThicknessUnit('nm')}
+                  className={`px-2 py-1 rounded-md font-mono font-semibold ${
+                    thicknessUnit === 'nm'
+                      ? 'bg-sky-600 text-white'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  nm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeThicknessUnit('um')}
+                  className={`px-2 py-1 rounded-md font-mono font-semibold ${
+                    thicknessUnit === 'um'
+                      ? 'bg-sky-600 text-white'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  µm
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileActionsOpen(false);
+                  onOpenVariablesModal();
+                }}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[11px] font-medium text-violet-300 whitespace-nowrap shrink-0"
+              >
+                <Variable className="w-3.5 h-3.5 text-violet-400" />
+                <span>Variables{variables.length > 0 ? ` (${variables.length})` : ''}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileActionsOpen(false);
+                  onOpenMaterialsModal();
+                }}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[11px] font-medium text-emerald-300 whitespace-nowrap shrink-0"
+              >
+                <Sliders className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Materials</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileActionsOpen(false);
+                  onExportCsv();
+                }}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[11px] font-medium text-emerald-300 whitespace-nowrap shrink-0"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+                <span>CSV</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* View Tabs + Filter Toolbar */}
-        <div className="px-4 sm:px-5 py-2.5 border-b border-slate-800 bg-slate-900/90 flex flex-col gap-2 shrink-0">
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+        <div className="px-2.5 sm:px-5 py-1.5 sm:py-2.5 border-b border-slate-800 bg-slate-900/90 flex flex-col gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2.5">
+            <div className="grid grid-cols-3 sm:flex items-center gap-1 bg-slate-950 p-0.5 sm:p-1 rounded-xl border border-slate-800 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => setActiveTab('process')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                className={`flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg text-[11.5px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
                   activeTab === 'process'
                     ? 'bg-cyan-600 text-white shadow-sm'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
                 }`}
               >
-                <Sliders className="w-3.5 h-3.5" />
-                <span>Process Specs</span>
-                <span className="px-1.5 py-0.2 rounded bg-black/25 font-mono text-[10px]">
+                <Sliders className="w-3.5 h-3.5 shrink-0" />
+                <span className="sm:hidden">Steps</span>
+                <span className="hidden sm:inline">Process Specs</span>
+                <span className="px-1 sm:px-1.5 py-0.2 rounded bg-black/25 font-mono text-[10px]">
                   {visibleStepsCount}
                 </span>
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('tools')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                className={`flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg text-[11.5px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
                   activeTab === 'tools'
                     ? 'bg-sky-600 text-white shadow-sm'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
                 }`}
               >
-                <Wrench className="w-3.5 h-3.5" />
-                <span>Tool &amp; SOP</span>
+                <Wrench className="w-3.5 h-3.5 shrink-0" />
+                <span className="sm:hidden">Tools</span>
+                <span className="hidden sm:inline">Tool &amp; SOP</span>
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('substrate')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                className={`flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg text-[11.5px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
                   activeTab === 'substrate'
                     ? 'bg-emerald-600 text-white shadow-sm'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
                 }`}
               >
-                <Layers className="w-3.5 h-3.5" />
-                <span>Substrate &amp; Flow</span>
-                <span className="px-1.5 py-0.2 rounded bg-black/25 font-mono text-[10px]">
+                <Layers className="w-3.5 h-3.5 shrink-0" />
+                <span className="sm:hidden">Substrate</span>
+                <span className="hidden sm:inline">Substrate &amp; Flow</span>
+                <span className="px-1 sm:px-1.5 py-0.2 rounded bg-black/25 font-mono text-[10px]">
                   {visibleSubLayersCount}
                 </span>
               </button>
             </div>
 
+            {/* Mobile single-row Search + Filters button */}
             {activeTab !== 'substrate' && (
-              <div className="flex flex-wrap items-center gap-1.5 flex-1 justify-end min-w-[260px]">
+              <div className="flex sm:hidden items-center gap-1.5 w-full">
+                <div className="relative flex-1 min-w-0">
+                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search steps, materials..."
+                    className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 focus:border-sky-500 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMobileFiltersOpen((v) => !v)}
+                  aria-expanded={mobileFiltersOpen}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 ${
+                    mobileFiltersOpen || activeFilterCount > 0 || bulkEditOpen
+                      ? 'bg-cyan-600/20 border-cyan-500/50 text-cyan-200'
+                      : 'bg-slate-800 border-slate-700 text-slate-200'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Filters</span>
+                  {activeFilterCount > 0 && (
+                    <span className="px-1 rounded bg-cyan-500 text-slate-950 font-mono text-[10px] font-bold">
+                      {activeFilterCount}
+                    </span>
+                  )}
+                </button>
+                {hasFilters && !mobileFiltersOpen && (
+                  <button
+                    type="button"
+                    onClick={clearFilters}
+                    className="p-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-300 shrink-0"
+                    aria-label="Reset filters"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Mobile Substrate Flow filter button if multiple flows */}
+            {activeTab === 'substrate' && hasMultipleFlows && (
+              <div className="flex sm:hidden items-center gap-1.5 w-full overflow-x-auto pb-0.5">
+                <button
+                  type="button"
+                  onClick={() => setFlowFilter('all')}
+                  className={`px-2 py-1 rounded-lg border text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                    effectiveFlowFilter === 'all'
+                      ? 'bg-indigo-600/30 border-indigo-400/60 text-indigo-100'
+                      : 'bg-slate-950 border-slate-700/80 text-slate-300'
+                  }`}
+                >
+                  All ({flowEntries.length})
+                </button>
+                {flowEntries.map((entry) => {
+                  const selected = effectiveFlowFilter === entry.substrateId;
+                  return (
+                    <button
+                      key={`m_subf_${entry.substrateId}`}
+                      type="button"
+                      onClick={() =>
+                        setFlowFilter(selected ? 'all' : entry.substrateId)
+                      }
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                        selected
+                          ? 'bg-sky-600/25 border-sky-400/60 text-sky-100'
+                          : 'bg-slate-950 border-slate-700/80 text-slate-300'
+                      }`}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: entry.color }}
+                      />
+                      <span>W{entry.seqNum}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Desktop Filters (always visible on sm+) */}
+            {activeTab !== 'substrate' && (
+              <div className="hidden sm:flex flex-wrap items-center gap-1.5 flex-1 justify-end min-w-[260px]">
                 <div className="relative flex-1 min-w-[170px] max-w-[260px]">
                   <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
@@ -4767,7 +7038,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                     ) : (
                       <ChevronsDownUp className="w-3.5 h-3.5 text-slate-400" />
                     )}
-                    <span className="hidden sm:inline">
+                    <span>
                       {allVisibleBlocksCollapsed ? 'Expand All' : 'Collapse All'}
                     </span>
                   </button>
@@ -4814,9 +7085,178 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
             )}
           </div>
 
-          {/* Quick Flow Filter Strip (shown whenever project has multiple substrate flows) */}
+          {/* Mobile Collapsible Filter & View Drawer */}
+          {activeTab !== 'substrate' && mobileFiltersOpen && (
+            <div className="sm:hidden pt-2 border-t border-slate-800/80 space-y-2">
+              {hasMultipleFlows && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setFlowFilter('all')}
+                    className={`px-2 py-1 rounded-lg border text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                      effectiveFlowFilter === 'all'
+                        ? 'bg-indigo-600/30 border-indigo-400/60 text-indigo-100'
+                        : 'bg-slate-950 border-slate-700/80 text-slate-300'
+                    }`}
+                  >
+                    All ({flowEntries.length})
+                  </button>
+                  {flowEntries.map((entry) => {
+                    const selected = effectiveFlowFilter === entry.substrateId;
+                    return (
+                      <button
+                        key={`mf_${entry.substrateId}`}
+                        type="button"
+                        onClick={() =>
+                          setFlowFilter(selected ? 'all' : entry.substrateId)
+                        }
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                          selected
+                            ? 'bg-sky-600/25 border-sky-400/60 text-sky-100'
+                            : 'bg-slate-950 border-slate-700/80 text-slate-300'
+                        }`}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: entry.color }}
+                        />
+                        <span>W{entry.seqNum}</span>
+                        <span className="max-w-[90px] truncate">{entry.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <select
+                  value={typeFilter}
+                  onChange={(e) => setTypeFilter(e.target.value)}
+                  className="w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 text-xs text-slate-200 focus:outline-none"
+                >
+                  <option value="all">All Operations</option>
+                  <option value="deposition">Deposition</option>
+                  <option value="lithography">Lithography</option>
+                  <option value="etch">Etch</option>
+                  <option value="strip">Strip</option>
+                  <option value="liftoff">Lift-off</option>
+                  <option value="cmp">CMP / Grind</option>
+                  <option value="bonding">Bonding</option>
+                  <option value="dicing">Dicing</option>
+                  <option value="tape-frame">Tape &amp; Frame</option>
+                  <option value="edge-trim">Edge Trim</option>
+                  <option value="anneal">Anneal</option>
+                </select>
+
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+                  className="w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 text-xs text-slate-200 focus:outline-none"
+                >
+                  <option value="all">All Status</option>
+                  <option value="enabled">Enabled Only</option>
+                  <option value="disabled">Skipped Only</option>
+                  <option value="bound">Bound (fx) Only</option>
+                </select>
+
+                {visibleBlocks.length > 0 && (
+                  <select
+                    value={moduleFilter}
+                    onChange={(e) => setModuleFilter(e.target.value)}
+                    className="col-span-2 w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 text-xs text-slate-200 focus:outline-none"
+                  >
+                    <option value="all">All Modules</option>
+                    <option value="__ungrouped__">Ungrouped</option>
+                    {visibleBlocks.map(({ entry, block }) => (
+                      <option
+                        key={`m_mod_${entry.substrateId}::${block.id}`}
+                        value={`${entry.substrateId}::${block.id}`}
+                      >
+                        {hasMultipleFlows ? `W${entry.seqNum}: ` : ''}{block.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex items-center bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setMobileViewMode('cards')}
+                    className={`px-2 py-1 rounded-md font-medium ${
+                      mobileViewMode === 'cards'
+                        ? 'bg-cyan-600 text-white'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    Cards
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMobileViewMode('table')}
+                    className={`px-2 py-1 rounded-md font-medium ${
+                      mobileViewMode === 'table'
+                        ? 'bg-cyan-600 text-white'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    Table
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {visibleBlocks.length > 0 && !hasStepFilters && (
+                    <button
+                      type="button"
+                      onClick={handleToggleAllModulesCollapsed}
+                      className="p-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-200"
+                      aria-label={allVisibleBlocksCollapsed ? 'Expand all modules' : 'Collapse all modules'}
+                    >
+                      {allVisibleBlocksCollapsed ? (
+                        <ChevronsUpDown className="w-3.5 h-3.5 text-sky-400" />
+                      ) : (
+                        <ChevronsDownUp className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (effectiveSelectedStepKeys.size > 0) {
+                        clearStepSelection();
+                        setBulkEditOpen(false);
+                      } else {
+                        setBulkEditOpen((v) => !v);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-semibold ${
+                      bulkEditOpen || effectiveSelectedStepKeys.size > 0
+                        ? 'bg-indigo-600/25 border-indigo-400/60 text-indigo-100'
+                        : 'bg-slate-800 border-slate-700 text-slate-200'
+                    }`}
+                  >
+                    <CheckSquare className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>Bulk</span>
+                  </button>
+                  {hasFilters && (
+                    <button
+                      type="button"
+                      onClick={clearFilters}
+                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[11px] text-slate-300"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Desktop Quick Flow Filter Strip (shown whenever project has multiple substrate flows) */}
           {hasMultipleFlows && (
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-800/70">
+            <div className="hidden sm:flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-800/70">
               <div
                 className="flex flex-wrap items-center gap-1.5"
                 role="group"
@@ -4908,24 +7348,22 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         {/* Bulk Edit Action Bar (Step Tables) */}
         {activeTab !== 'substrate' &&
           (bulkEditOpen || effectiveSelectedStepKeys.size > 0) && (
-            <div className="px-4 sm:px-5 py-2 border-b border-indigo-500/35 bg-indigo-950/35 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-indigo-600/25 border border-indigo-400/50 text-indigo-100 font-semibold">
+            <div className="px-3 sm:px-5 py-1.5 sm:py-2 border-b border-indigo-500/35 bg-indigo-950/35 flex flex-nowrap overflow-x-auto sm:flex-wrap items-center justify-between gap-1.5 sm:gap-2 shrink-0 text-xs">
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-600/25 border border-indigo-400/50 text-indigo-100 font-semibold whitespace-nowrap">
                   <CheckSquare className="w-3.5 h-3.5 text-indigo-300" />
                   <span>
                     {effectiveSelectedStepKeys.size > 0
-                      ? `${effectiveSelectedStepKeys.size} step${
-                          effectiveSelectedStepKeys.size === 1 ? '' : 's'
-                        } selected${
+                      ? `${effectiveSelectedStepKeys.size} sel${
                           selectedSubstrateCount > 1
                             ? ` (${selectedSubstrateCount} flows)`
                             : ''
                         }`
-                      : 'Bulk Edit Mode'}
+                      : 'Bulk Edit'}
                   </span>
                 </span>
                 {effectiveSelectedStepKeys.size === 0 && (
-                  <span className="text-[11px] text-slate-300">
+                  <span className="hidden sm:inline text-[11px] text-slate-300">
                     Check steps below (Shift+Click for range) or select all visible.
                   </span>
                 )}
@@ -4942,28 +7380,28 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                         return next;
                       });
                     }}
-                    className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-sky-300 font-medium transition-colors"
+                    className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-sky-300 font-medium transition-colors whitespace-nowrap shrink-0"
                   >
-                    Select All Visible ({visibleStepItems.length})
+                    All ({visibleStepItems.length})
                   </button>
                 )}
                 {effectiveSelectedStepKeys.size > 0 && (
                   <button
                     type="button"
                     onClick={clearStepSelection}
-                    className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300 transition-colors"
+                    className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300 transition-colors whitespace-nowrap shrink-0"
                   >
-                    Clear Selection
+                    Clear
                   </button>
                 )}
               </div>
 
               {effectiveSelectedStepKeys.size > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => handleBulkToggleStepsEnabled(true)}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 text-[11px] font-medium transition-colors"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0"
                     title="Enable all selected steps"
                   >
                     <Eye className="w-3.5 h-3.5" />
@@ -4972,7 +7410,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   <button
                     type="button"
                     onClick={() => handleBulkToggleStepsEnabled(false)}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px] font-medium transition-colors"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0"
                     title="Skip (disable) all selected steps"
                   >
                     <EyeOff className="w-3.5 h-3.5" />
@@ -4985,7 +7423,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                       if (!e.target.value) return;
                       handleBulkSetStepsSide(e.target.value as ProcessSide);
                     }}
-                    className="px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-[11px] text-slate-200 focus:outline-none cursor-pointer"
+                    className="px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-[11px] text-slate-200 focus:outline-none cursor-pointer shrink-0"
                     title="Set wafer side for all selected steps"
                   >
                     <option value="">Set Side...</option>
@@ -5006,7 +7444,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                               : e.target.value
                           );
                         }}
-                        className="px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-[11px] text-slate-200 focus:outline-none cursor-pointer max-w-[175px]"
+                        className="px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-[11px] text-slate-200 focus:outline-none cursor-pointer max-w-[175px] shrink-0"
                         title="Assign all selected steps to a fabrication module"
                       >
                         <option value="">Move to Module...</option>
@@ -5022,7 +7460,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   <button
                     type="button"
                     onClick={handleBulkDuplicateSteps}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-[11px] font-medium transition-colors"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0"
                     title="Duplicate all selected steps"
                   >
                     <Copy className="w-3.5 h-3.5" />
@@ -5030,21 +7468,19 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   </button>
 
                   {bulkDeleteConfirm ? (
-                    <div className="inline-flex items-center gap-1 pl-1">
+                    <div className="inline-flex items-center gap-1 pl-1 shrink-0">
                       <button
                         type="button"
                         onClick={handleBulkDeleteSteps}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold shadow-sm transition-colors"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold shadow-sm transition-colors whitespace-nowrap"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>
-                          Confirm Delete ({effectiveSelectedStepKeys.size})
-                        </span>
+                        <span>Confirm ({effectiveSelectedStepKeys.size})</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setBulkDeleteConfirm(false)}
-                        className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px]"
+                        className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px] whitespace-nowrap"
                       >
                         Cancel
                       </button>
@@ -5053,7 +7489,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setBulkDeleteConfirm(true)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/45 text-rose-200 text-[11px] font-semibold transition-colors"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/45 text-rose-200 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0"
                       title="Delete all selected steps"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -5066,79 +7502,97 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
           )}
 
         {/* Main Scrollable Table / Editor Content */}
-        <div className="flex-1 overflow-auto bg-slate-950/50">
+        <div className="flex-1 overflow-auto overscroll-contain bg-slate-950/50">
           {activeTab === 'process' && (
-            <table className="w-full text-left border-collapse">
-              <thead className="sticky top-0 z-10 bg-slate-900 border-b border-slate-800 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                <tr>
-                  <th className="px-2 py-2.5 text-center w-9">
-                    <input
-                      type="checkbox"
-                      checked={allVisibleStepsSelected}
-                      ref={(el) => {
-                        if (el) el.indeterminate = someVisibleStepsSelected;
-                      }}
-                      onChange={handleToggleAllVisibleSteps}
-                      aria-label="Select all visible steps"
-                      title="Select / deselect all visible steps"
-                      className="rounded border-slate-600 bg-slate-950 text-indigo-500 focus:ring-0 cursor-pointer"
-                    />
-                  </th>
-                  <th className="px-2 py-2.5 text-center w-12">#</th>
-                  <th className="px-1.5 py-2.5 text-center w-10">On</th>
-                  <th className="px-2 py-2.5">Step Title &amp; Variant</th>
-                  <th className="px-2 py-2.5">Module</th>
-                  <th className="px-2 py-2.5">Operation / Method</th>
-                  <th className="px-2 py-2.5">Side</th>
-                  <th className="px-2 py-2.5">Material / Target / Mask</th>
-                  <th className="px-2 py-2.5">
-                    Thick / Depth / Dim ({thicknessUnit === 'um' ? 'µm' : 'nm'})
-                  </th>
-                  <th className="px-2 py-2.5">Key Process Parameters</th>
-                  <th className="px-2 py-2.5 text-right w-24">Actions</th>
-                </tr>
-              </thead>
-              <tbody>{renderStepTableBody('process', 11)}</tbody>
-            </table>
+            <>
+              {mobileViewMode === 'cards' && (
+                <div className="sm:hidden">{renderMobileStepList('process')}</div>
+              )}
+              <table
+                className={`${
+                  mobileViewMode === 'cards' ? 'hidden sm:table' : 'table'
+                } w-full text-left border-collapse`}
+              >
+                <thead className="sticky top-0 z-10 bg-slate-900 border-b border-slate-800 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  <tr>
+                    <th className="px-2 py-2.5 text-center w-9">
+                      <input
+                        type="checkbox"
+                        checked={allVisibleStepsSelected}
+                        ref={(el) => {
+                          if (el) el.indeterminate = someVisibleStepsSelected;
+                        }}
+                        onChange={handleToggleAllVisibleSteps}
+                        aria-label="Select all visible steps"
+                        title="Select / deselect all visible steps"
+                        className="rounded border-slate-600 bg-slate-950 text-indigo-500 focus:ring-0 cursor-pointer"
+                      />
+                    </th>
+                    <th className="px-2 py-2.5 text-center w-12">#</th>
+                    <th className="px-1.5 py-2.5 text-center w-10">On</th>
+                    <th className="px-2 py-2.5">Step Title &amp; Variant</th>
+                    <th className="px-2 py-2.5">Module</th>
+                    <th className="px-2 py-2.5">Operation / Method</th>
+                    <th className="px-2 py-2.5">Side</th>
+                    <th className="px-2 py-2.5">Material / Target / Mask</th>
+                    <th className="px-2 py-2.5">
+                      Thick / Depth / Dim ({thicknessUnit === 'um' ? 'µm' : 'nm'})
+                    </th>
+                    <th className="px-2 py-2.5">Key Process Parameters</th>
+                    <th className="px-2 py-2.5 text-right w-24">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>{renderStepTableBody('process', 11)}</tbody>
+              </table>
+            </>
           )}
 
           {activeTab === 'tools' && (
-            <table className="w-full text-left border-collapse">
-              <thead className="sticky top-0 z-10 bg-slate-900 border-b border-slate-800 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                <tr>
-                  <th className="px-2 py-2.5 text-center w-9">
-                    <input
-                      type="checkbox"
-                      checked={allVisibleStepsSelected}
-                      ref={(el) => {
-                        if (el) el.indeterminate = someVisibleStepsSelected;
-                      }}
-                      onChange={handleToggleAllVisibleSteps}
-                      aria-label="Select all visible steps"
-                      title="Select / deselect all visible steps"
-                      className="rounded border-slate-600 bg-slate-950 text-indigo-500 focus:ring-0 cursor-pointer"
-                    />
-                  </th>
-                  <th className="px-2 py-2.5 text-center w-12">#</th>
-                  <th className="px-1.5 py-2.5 text-center w-10">On</th>
-                  <th className="px-2 py-2.5">Step Title</th>
-                  <th className="px-2 py-2.5">Library Tool</th>
-                  <th className="px-2 py-2.5">Equipment / Tool Name</th>
-                  <th className="px-2 py-2.5">Temp</th>
-                  <th className="px-2 py-2.5">Pressure</th>
-                  <th className="px-2 py-2.5">Power / Dose</th>
-                  <th className="px-2 py-2.5">Time / Rate</th>
-                  <th className="px-2 py-2.5">Gases / Chemistry</th>
-                  <th className="px-2 py-2.5">SOP Metrology &amp; Notes</th>
-                  <th className="px-2 py-2.5 text-right w-14">View</th>
-                </tr>
-              </thead>
-              <tbody>{renderStepTableBody('tools', 13)}</tbody>
-            </table>
+            <>
+              {mobileViewMode === 'cards' && (
+                <div className="sm:hidden">{renderMobileStepList('tools')}</div>
+              )}
+              <table
+                className={`${
+                  mobileViewMode === 'cards' ? 'hidden sm:table' : 'table'
+                } w-full text-left border-collapse`}
+              >
+                <thead className="sticky top-0 z-10 bg-slate-900 border-b border-slate-800 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  <tr>
+                    <th className="px-2 py-2.5 text-center w-9">
+                      <input
+                        type="checkbox"
+                        checked={allVisibleStepsSelected}
+                        ref={(el) => {
+                          if (el) el.indeterminate = someVisibleStepsSelected;
+                        }}
+                        onChange={handleToggleAllVisibleSteps}
+                        aria-label="Select all visible steps"
+                        title="Select / deselect all visible steps"
+                        className="rounded border-slate-600 bg-slate-950 text-indigo-500 focus:ring-0 cursor-pointer"
+                      />
+                    </th>
+                    <th className="px-2 py-2.5 text-center w-12">#</th>
+                    <th className="px-1.5 py-2.5 text-center w-10">On</th>
+                    <th className="px-2 py-2.5">Step Title</th>
+                    <th className="px-2 py-2.5">Library Tool</th>
+                    <th className="px-2 py-2.5">Equipment / Tool Name</th>
+                    <th className="px-2 py-2.5">Temp</th>
+                    <th className="px-2 py-2.5">Pressure</th>
+                    <th className="px-2 py-2.5">Power / Dose</th>
+                    <th className="px-2 py-2.5">Time / Rate</th>
+                    <th className="px-2 py-2.5">Gases / Chemistry</th>
+                    <th className="px-2 py-2.5">SOP Metrology &amp; Notes</th>
+                    <th className="px-2 py-2.5 text-right w-14">View</th>
+                  </tr>
+                </thead>
+                <tbody>{renderStepTableBody('tools', 13)}</tbody>
+              </table>
+            </>
           )}
 
           {activeTab === 'substrate' && (
-            <div className="p-4 sm:p-5 space-y-6">
+            <div className="p-3 sm:p-5 space-y-4 sm:space-y-6">
               {visibleFlowEntries.map((entry) => {
                 const entryFlow = entry.flow;
                 const waferBindOpen = Boolean(waferBindOpenBySubId[entry.substrateId]);
@@ -5393,11 +7847,15 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
 
                     {/* Substrate Stack Table */}
                     <div className="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden">
-                      <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
-                        <div>
-                          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-                            Starting Substrate Stack (Bottom → Top Surface)
+                      <div className="px-3 sm:px-4 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <h4 className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-200 truncate">
+                            Starting Substrate Stack
+                            <span className="hidden sm:inline"> (Bottom → Top Surface)</span>
                           </h4>
+                          <span className="sm:hidden block text-[10px] text-slate-500">
+                            Bottom → Top Surface
+                          </span>
                         </div>
                         <button
                           type="button"
@@ -5413,14 +7871,167 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                               newLayer,
                             ]);
                           }}
-                          className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+                          className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 sm:py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
                         >
                           <Plus className="w-3.5 h-3.5" />
                           <span>Add Layer</span>
                         </button>
                       </div>
 
-                      <div className="overflow-x-auto">
+                      {/* Mobile Substrate Layer Cards */}
+                      <div className="sm:hidden divide-y divide-slate-800/80">
+                        {entry.subLayers.map((layer, lIdx) => (
+                          <div key={layer.id} className="p-3 space-y-2.5">
+                            <div className="flex items-center gap-2">
+                              <div className="shrink-0 flex items-center gap-1">
+                                <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 font-mono text-[10px] font-semibold text-slate-300">
+                                  L{lIdx + 1}
+                                </span>
+                                {lIdx === entry.subLayers.length - 1 && (
+                                  <span className="text-[9px] font-semibold uppercase tracking-wide text-emerald-400">
+                                    Top
+                                  </span>
+                                )}
+                                {lIdx === 0 && entry.subLayers.length > 1 && (
+                                  <span className="text-[9px] font-semibold uppercase tracking-wide text-slate-500">
+                                    Base
+                                  </span>
+                                )}
+                              </div>
+                              <input
+                                type="text"
+                                value={layer.name || ''}
+                                onChange={(e) =>
+                                  handleUpdateSubstrateLayerForEntry(entry, lIdx, {
+                                    name: e.target.value,
+                                  })
+                                }
+                                placeholder="Layer name"
+                                className="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700/80 focus:border-emerald-500 text-xs text-slate-100 focus:outline-none"
+                              />
+                              <div className="shrink-0 flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={lIdx === entry.subLayers.length - 1}
+                                  onClick={() =>
+                                    handleMoveSubstrateLayerForEntry(entry, lIdx, 'up')
+                                  }
+                                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 border border-slate-700 text-slate-300"
+                                  title="Move layer up (toward top surface)"
+                                >
+                                  <ArrowUp className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={lIdx === 0}
+                                  onClick={() =>
+                                    handleMoveSubstrateLayerForEntry(entry, lIdx, 'down')
+                                  }
+                                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 border border-slate-700 text-slate-300"
+                                  title="Move layer down (toward base)"
+                                >
+                                  <ArrowDown className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 gap-2">
+                              <div>
+                                <span className="block text-[10px] font-medium uppercase tracking-wider text-slate-500 mb-1">
+                                  Material
+                                </span>
+                                {renderMaterialSelect(
+                                  entryFlow.materials,
+                                  layer.materialId,
+                                  (matId) =>
+                                    handleUpdateSubstrateLayerForEntry(entry, lIdx, {
+                                      materialId: matId,
+                                    })
+                                )}
+                              </div>
+                              <div className="flex items-end gap-2">
+                                <div className="flex-1 min-w-0">
+                                  <span className="block text-[10px] font-medium uppercase tracking-wider text-slate-500 mb-1">
+                                    Thickness ({thicknessUnit === 'um' ? 'µm' : 'nm'})
+                                  </span>
+                                  <ParametricThicknessInput
+                                    valueNm={layer.thickness}
+                                    onChangeNm={(nm) =>
+                                      handleUpdateSubstrateLayerForEntry(entry, lIdx, {
+                                        thickness: Math.max(1, nm),
+                                      })
+                                    }
+                                    unit={thicknessUnit}
+                                    minNm={1}
+                                    stepNm={50}
+                                    expression={layer.paramBindings?.thickness}
+                                    variables={entry.variables}
+                                    waferWidth={entryFlow.substrateWidth}
+                                    suggestedVarName={`sub_l${lIdx + 1}_t`}
+                                    targetLabel={`${
+                                      layer.name || `Layer ${lIdx + 1}`
+                                    } Thickness`}
+                                    onChangeExpression={(expr) => {
+                                      const nextBindings = {
+                                        ...(layer.paramBindings || {}),
+                                      };
+                                      if (expr && expr.trim()) {
+                                        nextBindings.thickness = expr.trim();
+                                      } else {
+                                        delete nextBindings.thickness;
+                                      }
+                                      handleUpdateSubstrateLayerForEntry(entry, lIdx, {
+                                        paramBindings:
+                                          Object.keys(nextBindings).length > 0
+                                            ? nextBindings
+                                            : undefined,
+                                      });
+                                    }}
+                                    onCreateVariable={
+                                      entry.isActive ? onCreateVariable : undefined
+                                    }
+                                    onOpenVariablesModal={() => {
+                                      if (!entry.isActive && onSelectSubstrate) {
+                                        onSelectSubstrate(entry.substrateId);
+                                      }
+                                      onOpenVariablesModal();
+                                    }}
+                                  />
+                                </div>
+                                <div className="shrink-0 flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleDuplicateSubstrateLayerForEntry(entry, lIdx)
+                                    }
+                                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
+                                    title="Duplicate layer"
+                                  >
+                                    <Copy className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={entry.subLayers.length <= 1}
+                                    onClick={() => {
+                                      if (entry.subLayers.length <= 1) return;
+                                      handleUpdateLayersForEntry(
+                                        entry,
+                                        entry.subLayers.filter((_, i) => i !== lIdx)
+                                      );
+                                    }}
+                                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-500/20 disabled:opacity-35 border border-slate-700 text-slate-400 hover:text-rose-300"
+                                    title="Delete layer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="hidden sm:block overflow-x-auto">
                         <table className="w-full text-left border-collapse">
                           <thead className="bg-slate-950/70 border-b border-slate-800 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                             <tr>
@@ -5588,77 +8199,98 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
         </div>
 
         {/* Footer Bar */}
-        <div className="px-4 sm:px-5 py-2.5 border-t border-slate-800 bg-slate-950/80 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
-          {activeTab !== 'substrate' ? (
-            <div className="flex flex-wrap items-center gap-2">
-              {hasMultipleFlows && effectiveFlowFilter === 'all' && (
-                <select
-                  value={resolvedAddTargetEntry?.substrateId || ''}
-                  onChange={(e) => setAddTargetSubId(e.target.value)}
-                  className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100 focus:outline-none cursor-pointer max-w-[175px]"
-                  title="Choose which substrate flow receives the new step"
+        <div className="border-t border-slate-800 bg-slate-950/90 shrink-0 text-xs">
+          {/* Mobile expandable Add Step panel */}
+          {activeTab !== 'substrate' && mobileAddOpen && (
+            <div className="sm:hidden px-3 py-2.5 border-b border-slate-800 bg-slate-900 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-slate-200">
+                  Add Process Step
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMobileAddOpen(false)}
+                  className="text-slate-400 hover:text-slate-200"
+                  aria-label="Collapse add step panel"
                 >
-                  {flowEntries.map((entry) => (
-                    <option
-                      key={entry.substrateId}
-                      value={entry.substrateId}
-                      className="bg-slate-900"
-                    >
-                      W{entry.seqNum}: {entry.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-              <select
-                value={addStepType}
-                onChange={(e) =>
-                  setAddStepType(e.target.value as ProcessStepType)
-                }
-                className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200 focus:outline-none cursor-pointer"
-              >
-                {QUICK_ADD_TYPES.map((t) => (
-                  <option key={t} value={t} className="bg-slate-900">
-                    {STEP_TYPE_BADGES[t]?.label || t}
-                  </option>
-                ))}
-              </select>
-              {(resolvedAddTargetEntry?.flow.steps.length || 0) > 0 && (
+                  <ChevronDown className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {hasMultipleFlows && effectiveFlowFilter === 'all' && (
+                  <select
+                    value={resolvedAddTargetEntry?.substrateId || ''}
+                    onChange={(e) => setAddTargetSubId(e.target.value)}
+                    className="col-span-2 w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100 focus:outline-none"
+                  >
+                    {flowEntries.map((entry) => (
+                      <option
+                        key={`m_add_f_${entry.substrateId}`}
+                        value={entry.substrateId}
+                        className="bg-slate-900"
+                      >
+                        W{entry.seqNum}: {entry.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <select
-                  value={
-                    typeof addPlacement === 'number' &&
-                    addPlacement >= (resolvedAddTargetEntry?.flow.steps.length || 0)
-                      ? 'end'
-                      : String(addPlacement)
+                  value={addStepType}
+                  onChange={(e) =>
+                    setAddStepType(e.target.value as ProcessStepType)
                   }
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === 'end' || val === 'start') {
-                      setAddPlacement(val);
-                    } else {
-                      const idxNum = Number(val);
-                      setAddPlacement(Number.isFinite(idxNum) ? idxNum : 'end');
-                    }
-                  }}
-                  className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200 focus:outline-none cursor-pointer max-w-[230px]"
-                  title="Choose where to insert the new step in the process flow"
+                  className="w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 focus:outline-none"
                 >
-                  <option value="end" className="bg-slate-900">
-                    At End of Flow
-                  </option>
-                  <option value="start" className="bg-slate-900">
-                    Before Step 1 (Start)
-                  </option>
-                  {(resolvedAddTargetEntry?.flow.steps || []).map((s, sIdx) => (
-                    <option key={s.id} value={String(sIdx)} className="bg-slate-900">
-                      After Step {sIdx + 1}: {s.title}
+                  {QUICK_ADD_TYPES.map((t) => (
+                    <option key={`m_t_${t}`} value={t} className="bg-slate-900">
+                      {STEP_TYPE_BADGES[t]?.label || t}
                     </option>
                   ))}
                 </select>
-              )}
+                {(resolvedAddTargetEntry?.flow.steps.length || 0) > 0 && (
+                  <select
+                    value={
+                      typeof addPlacement === 'number' &&
+                      addPlacement >= (resolvedAddTargetEntry?.flow.steps.length || 0)
+                        ? 'end'
+                        : String(addPlacement)
+                    }
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === 'end' || val === 'start') {
+                        setAddPlacement(val);
+                      } else {
+                        const idxNum = Number(val);
+                        setAddPlacement(Number.isFinite(idxNum) ? idxNum : 'end');
+                      }
+                    }}
+                    className="w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 focus:outline-none"
+                  >
+                    <option value="end" className="bg-slate-900">
+                      At End
+                    </option>
+                    <option value="start" className="bg-slate-900">
+                      At Start
+                    </option>
+                    {(resolvedAddTargetEntry?.flow.steps || []).map((s, sIdx) => (
+                      <option
+                        key={`m_pl_${s.id}`}
+                        value={String(sIdx)}
+                        className="bg-slate-900"
+                      >
+                        After #{sIdx + 1}: {s.title}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
               <button
                 type="button"
-                onClick={handleQuickAddStep}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold transition-colors"
+                onClick={() => {
+                  handleQuickAddStep();
+                  setMobileAddOpen(false);
+                }}
+                className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>
@@ -5668,23 +8300,133 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                     : 'Insert Step'}
                 </span>
               </button>
-              <span className="text-[11px] text-slate-500 hidden xl:inline">
-                Tip: Click + on any row to insert right after that step.
-              </span>
             </div>
-          ) : (
-            <span className="text-[11px] text-slate-500">
-              All starting substrate edits immediately update downstream steps.
-            </span>
           )}
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold transition-colors ml-auto"
-          >
-            Done
-          </button>
+          <div className="px-3 sm:px-5 py-2 sm:py-2.5 flex items-center justify-between gap-2">
+            {/* Mobile compact footer row */}
+            <div className="flex sm:hidden items-center gap-2 min-w-0">
+              {activeTab !== 'substrate' ? (
+                <button
+                  type="button"
+                  onClick={() => setMobileAddOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Step</span>
+                  {mobileAddOpen ? (
+                    <ChevronDown className="w-3 h-3 opacity-80" />
+                  ) : (
+                    <ChevronUp className="w-3 h-3 opacity-80" />
+                  )}
+                </button>
+              ) : (
+                <span className="text-[11px] text-slate-400 truncate">
+                  {visibleSubLayersCount} substrate {visibleSubLayersCount === 1 ? 'layer' : 'layers'}
+                </span>
+              )}
+            </div>
+
+            {/* Desktop full footer controls */}
+            <div className="hidden sm:flex flex-wrap items-center gap-2">
+              {activeTab !== 'substrate' ? (
+                <>
+                  {hasMultipleFlows && effectiveFlowFilter === 'all' && (
+                    <select
+                      value={resolvedAddTargetEntry?.substrateId || ''}
+                      onChange={(e) => setAddTargetSubId(e.target.value)}
+                      className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100 focus:outline-none cursor-pointer max-w-[175px]"
+                      title="Choose which substrate flow receives the new step"
+                    >
+                      {flowEntries.map((entry) => (
+                        <option
+                          key={entry.substrateId}
+                          value={entry.substrateId}
+                          className="bg-slate-900"
+                        >
+                          W{entry.seqNum}: {entry.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <select
+                    value={addStepType}
+                    onChange={(e) =>
+                      setAddStepType(e.target.value as ProcessStepType)
+                    }
+                    className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200 focus:outline-none cursor-pointer"
+                  >
+                    {QUICK_ADD_TYPES.map((t) => (
+                      <option key={t} value={t} className="bg-slate-900">
+                        {STEP_TYPE_BADGES[t]?.label || t}
+                      </option>
+                    ))}
+                  </select>
+                  {(resolvedAddTargetEntry?.flow.steps.length || 0) > 0 && (
+                    <select
+                      value={
+                        typeof addPlacement === 'number' &&
+                        addPlacement >= (resolvedAddTargetEntry?.flow.steps.length || 0)
+                          ? 'end'
+                          : String(addPlacement)
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === 'end' || val === 'start') {
+                          setAddPlacement(val);
+                        } else {
+                          const idxNum = Number(val);
+                          setAddPlacement(Number.isFinite(idxNum) ? idxNum : 'end');
+                        }
+                      }}
+                      className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200 focus:outline-none cursor-pointer max-w-[230px]"
+                      title="Choose where to insert the new step in the process flow"
+                    >
+                      <option value="end" className="bg-slate-900">
+                        At End of Flow
+                      </option>
+                      <option value="start" className="bg-slate-900">
+                        Before Step 1 (Start)
+                      </option>
+                      {(resolvedAddTargetEntry?.flow.steps || []).map((s, sIdx) => (
+                        <option key={s.id} value={String(sIdx)} className="bg-slate-900">
+                          After Step {sIdx + 1}: {s.title}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleQuickAddStep}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>
+                      {addPlacement === 'end' ||
+                      (resolvedAddTargetEntry?.flow.steps.length || 0) === 0
+                        ? 'Add Step'
+                        : 'Insert Step'}
+                    </span>
+                  </button>
+                  <span className="text-[11px] text-slate-500 hidden xl:inline">
+                    Tip: Click + on any row to insert right after that step.
+                  </span>
+                </>
+              ) : (
+                <span className="text-[11px] text-slate-500">
+                  All starting substrate edits immediately update downstream steps.
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3.5 sm:px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold transition-colors ml-auto shrink-0"
+            >
+              Done
+            </button>
+          </div>
         </div>
       </div>
     </div>

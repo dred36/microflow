@@ -35,6 +35,10 @@ import {
   ArrowUpRight,
   FolderKanban,
   CheckSquare,
+  SlidersHorizontal,
+  MoreHorizontal,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 
 interface ProcessSpecModalProps {
@@ -557,6 +561,10 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
   const [selectedSpecIds, setSelectedSpecIds] = useState<Set<string>>(() => new Set());
   const [lastSelectedSpecId, setLastSelectedSpecId] = useState<string | null>(null);
   const [bulkDeleteConfirm, setBulkDeleteConfirm] = useState<boolean>(false);
+  const [mobileActionsOpen, setMobileActionsOpen] = useState<boolean>(false);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState<boolean>(false);
+  const [mobileViewMode, setMobileViewMode] = useState<'cards' | 'table'>('cards');
+  const [expandedMobileSpecIds, setExpandedMobileSpecIds] = useState<Record<string, boolean>>({});
 
   const effectiveFlowFilter =
     flowFilter === 'all' ||
@@ -996,6 +1004,13 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
     }
     return counts;
   }, [specsInFlowScope]);
+
+  const activeFilterCount =
+    (effectiveFlowFilter !== 'all' ? 1 : 0) +
+    (categoryFilter !== 'all' ? 1 : 0) +
+    (statusFilter !== 'all' ? 1 : 0);
+
+  const hasActiveFilters = activeFilterCount > 0 || searchQuery.trim().length > 0;
 
   const filteredSpecs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1859,132 +1874,978 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
     );
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-1 sm:p-2 bg-black/45 dark:bg-black/75 backdrop-blur-sm animate-in fade-in duration-100">
-      <div className="w-full max-w-[1920px] h-[94dvh] flex flex-col rounded-2xl bg-slate-900 border border-slate-700/90 shadow-2xl overflow-hidden text-slate-200">
-        {/* Top Modal Header */}
-        <div className="px-4 sm:px-5 py-3 bg-slate-950/90 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="w-8 h-8 rounded-xl bg-teal-500/15 border border-teal-500/40 flex items-center justify-center text-teal-300 shrink-0">
-              <Target className="w-4 h-4" />
-            </span>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-sm sm:text-base font-bold text-slate-50 tracking-tight">
-                  Process Specification Manager
-                </h2>
-                <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 font-mono text-[10.5px] text-teal-300">
-                  {specs.length} {specs.length === 1 ? 'spec' : 'specs'}
-                </span>
-                {hasMultipleFlows && (
-                  <span className="px-2 py-0.5 rounded-md bg-indigo-500/15 border border-indigo-500/35 font-mono text-[10.5px] text-indigo-300">
-                    {flowEntries.length} Wafers · Project
-                  </span>
-                )}
-                {summaryStats.alertCount > 0 && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/40 font-mono text-[10.5px] text-rose-300">
-                    <AlertTriangle className="w-3 h-3" />
-                    {summaryStats.alertCount} alert{summaryStats.alertCount > 1 ? 's' : ''}
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-400 truncate">
-                {hasMultipleFlows
-                  ? `Project-level Target, LSL, USL, and metrology specs across all ${flowEntries.length} wafers in ${projectTitle || flow.title}`
-                  : `Define Target, Lower Spec Limit (LSL), Upper Spec Limit (USL), and specification categories for ${projectTitle || flow.title}`}
-              </p>
-            </div>
+  const renderMobileSpecCard = (spec: ProcessSpecification) => {
+    const globalIdx = specs.findIndex((s) => s.id === spec.id);
+    const catMeta = CATEGORY_MAP.get(spec.category) || SPEC_CATEGORIES[0];
+    const linked = resolveLinkedStep(spec);
+    const ownerId = resolveOwnerSubstrateId(spec);
+    const ownerEntry = ownerId ? entryBySubId.get(ownerId) : undefined;
+    const diag = diagnosticsById.get(spec.id) || evaluateSpec(spec, linked?.step);
+    const isCustomUnitMode =
+      editingUnitIds[spec.id] || !SPEC_UNITS.includes(spec.unit);
+    const stepNominalAvailable =
+      linked !== undefined &&
+      getLinkedStepNominal(linked.step, spec.category, spec.unit) !== null;
+    const isSelected = effectiveSelectedSpecIds.has(spec.id);
+    const detailsOpen = Boolean(expandedMobileSpecIds[spec.id]);
+
+    const hasLsl = typeof spec.lsl === 'number' && Number.isFinite(spec.lsl);
+    const hasTarget = typeof spec.target === 'number' && Number.isFinite(spec.target);
+    const hasUsl = typeof spec.usl === 'number' && Number.isFinite(spec.usl);
+    const targetPct =
+      hasLsl && hasUsl && hasTarget && !diag.hasConflict && (spec.usl as number) > (spec.lsl as number)
+        ? Math.max(
+            0,
+            Math.min(
+              100,
+              (((spec.target as number) - (spec.lsl as number)) /
+                ((spec.usl as number) - (spec.lsl as number))) *
+                100
+            )
+          )
+        : 50;
+
+    return (
+      <div
+        key={`m_spec_${spec.id}`}
+        className={`rounded-xl border p-2.5 space-y-2 transition-colors ${
+          isSelected
+            ? 'bg-teal-950/35 border-teal-400/60'
+            : !spec.enabled
+            ? 'bg-slate-950/50 border-slate-800/70 opacity-65'
+            : diag.hasConflict || diag.nominalStatus === 'out-of-spec'
+            ? 'bg-rose-950/20 border-rose-500/45'
+            : 'bg-slate-900/85 border-slate-800'
+        }`}
+      >
+        {/* Row 1: Select / Toggle / # / Name / Expand details */}
+        <div className="flex items-center gap-1.5 min-w-0">
+          {(bulkEditOpen || effectiveSelectedSpecIds.size > 0) && (
+            <input
+              type="checkbox"
+              checked={isSelected}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleToggleSpecSelection(spec.id, e.shiftKey);
+              }}
+              onChange={() => {}}
+              aria-label={`Select specification ${spec.name || globalIdx + 1}`}
+              className="w-4 h-4 rounded border-slate-600 bg-slate-950 text-teal-500 focus:ring-0 cursor-pointer shrink-0"
+            />
+          )}
+          <button
+            type="button"
+            onClick={() => handleUpdateSpec(spec.id, { enabled: !spec.enabled })}
+            className={`p-1 rounded border shrink-0 ${
+              spec.enabled
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : 'bg-slate-800 border-slate-700 text-slate-500'
+            }`}
+            aria-label={spec.enabled ? 'Disable specification' : 'Enable specification'}
+          >
+            {spec.enabled ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+          </button>
+          <span className="font-mono text-[10.5px] text-slate-400 tabular-nums shrink-0">
+            #{globalIdx + 1}
+          </span>
+          <input
+            type="text"
+            value={spec.name}
+            onChange={(e) => handleUpdateSpec(spec.id, { name: e.target.value })}
+            placeholder="Specification name..."
+            className="flex-1 min-w-0 px-2 py-1 rounded-md bg-slate-950 border border-slate-700/80 text-xs font-semibold text-slate-50 placeholder-slate-500 focus:outline-none focus:border-teal-400"
+          />
+          <button
+            type="button"
+            onClick={() =>
+              setExpandedMobileSpecIds((prev) => ({
+                ...prev,
+                [spec.id]: !prev[spec.id],
+              }))
+            }
+            className={`p-1.5 rounded-md border shrink-0 ${
+              detailsOpen
+                ? 'bg-slate-700 border-slate-600 text-slate-100'
+                : 'bg-slate-800 border-slate-700 text-slate-400'
+            }`}
+            aria-label="Toggle category, link, and notes"
+          >
+            {detailsOpen ? (
+              <ChevronUp className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5" />
+            )}
+          </button>
+        </div>
+
+        {/* Row 2: LSL | Target | USL | Unit all visible without horizontal scroll */}
+        <div className="grid grid-cols-4 gap-1.5">
+          <div>
+            <label className="block text-[9.5px] font-mono text-slate-400 mb-0.5">
+              LSL
+            </label>
+            <input
+              type="number"
+              step="any"
+              value={spec.lsl ?? ''}
+              onChange={(e) => {
+                const raw = e.target.value;
+                const num = raw === '' ? undefined : Number(raw);
+                if (num === undefined || Number.isFinite(num)) {
+                  handleUpdateSpec(spec.id, { lsl: num });
+                }
+              }}
+              placeholder="—"
+              className={`w-full px-1.5 py-1 rounded-md bg-slate-950 border font-mono text-xs text-right tabular-nums focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
+                diag.hasConflict
+                  ? 'border-rose-500/70 text-rose-200'
+                  : 'border-slate-700/80 text-slate-100 focus:border-teal-400'
+              }`}
+            />
           </div>
-
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <button
-              type="button"
-              onClick={handleAutoGenerateFromFlow}
-              disabled={totalFlowStepsCount === 0}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-xs font-medium disabled:opacity-40 transition-colors"
-              title={
-                hasMultipleFlows
-                  ? 'Auto-create draft specs from enabled steps across project flows'
-                  : 'Auto-create draft specs from enabled deposition, etch, lithography, and CMP steps'
-              }
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>
-                {hasMultipleFlows && effectiveFlowFilter === 'all'
-                  ? 'Pull from All Flows'
-                  : 'Pull from Flow'}
-              </span>
-            </button>
-
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setShowPresetMenu((v) => !v)}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium transition-colors"
+          <div>
+            <label className="block text-[9.5px] font-mono text-teal-400/90 mb-0.5">
+              Target
+            </label>
+            <input
+              type="number"
+              step="any"
+              value={spec.target ?? ''}
+              onChange={(e) => {
+                const raw = e.target.value;
+                const num = raw === '' ? undefined : Number(raw);
+                if (num === undefined || Number.isFinite(num)) {
+                  handleUpdateSpec(spec.id, { target: num });
+                }
+              }}
+              placeholder="—"
+              className={`w-full px-1.5 py-1 rounded-md bg-slate-950 border font-mono text-xs font-semibold text-right tabular-nums focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
+                diag.hasConflict
+                  ? 'border-rose-500/70 text-rose-200'
+                  : 'border-teal-500/45 text-teal-200 focus:border-teal-400'
+              }`}
+            />
+          </div>
+          <div>
+            <label className="block text-[9.5px] font-mono text-slate-400 mb-0.5">
+              USL
+            </label>
+            <input
+              type="number"
+              step="any"
+              value={spec.usl ?? ''}
+              onChange={(e) => {
+                const raw = e.target.value;
+                const num = raw === '' ? undefined : Number(raw);
+                if (num === undefined || Number.isFinite(num)) {
+                  handleUpdateSpec(spec.id, { usl: num });
+                }
+              }}
+              placeholder="—"
+              className={`w-full px-1.5 py-1 rounded-md bg-slate-950 border font-mono text-xs text-right tabular-nums focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
+                diag.hasConflict
+                  ? 'border-rose-500/70 text-rose-200'
+                  : 'border-slate-700/80 text-slate-100 focus:border-teal-400'
+              }`}
+            />
+          </div>
+          <div>
+            <label className="block text-[9.5px] font-mono text-slate-400 mb-0.5">
+              Unit
+            </label>
+            {isCustomUnitMode ? (
+              <div className="flex items-center gap-0.5">
+                <input
+                  type="text"
+                  value={spec.unit}
+                  onChange={(e) => handleUpdateSpec(spec.id, { unit: e.target.value })}
+                  placeholder="unit"
+                  className="w-full min-w-0 px-1 py-1 rounded-md bg-slate-950 border border-slate-700 font-mono text-xs text-slate-100 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingUnitIds((prev) => ({ ...prev, [spec.id]: false }));
+                    if (!SPEC_UNITS.includes(spec.unit)) {
+                      handleUpdateSpec(spec.id, { unit: 'nm' });
+                    }
+                  }}
+                  className="p-1 rounded bg-slate-800 text-slate-400 text-[10px] shrink-0"
+                >
+                  ×
+                </button>
+              </div>
+            ) : (
+              <select
+                value={spec.unit}
+                onChange={(e) => {
+                  if (e.target.value === '__custom__') {
+                    setEditingUnitIds((prev) => ({ ...prev, [spec.id]: true }));
+                  } else {
+                    handleUpdateSpec(spec.id, { unit: e.target.value });
+                  }
+                }}
+                className="w-full px-1 py-1 rounded-md bg-slate-950 border border-slate-700/80 font-mono text-xs text-slate-100 focus:outline-none"
               >
-                <Layers className="w-3.5 h-3.5 text-indigo-400" />
-                <span>Templates</span>
-              </button>
-              {showPresetMenu && (
-                <div className="absolute right-0 mt-1.5 w-64 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl py-1.5 z-30 text-xs">
-                  <div className="px-3 py-1 text-[10px] font-mono uppercase tracking-wider text-slate-500">
-                    Add Spec Starter Pack
-                  </div>
-                  {SPEC_PRESET_PACKS.map((pack) => (
-                    <button
-                      key={pack.id}
-                      type="button"
-                      onClick={() => handleApplyPresetPack(pack.id)}
-                      className="w-full px-3 py-2 text-left hover:bg-slate-800 text-slate-200 flex items-center justify-between gap-2"
-                    >
-                      <span>{pack.label}</span>
-                      <span className="text-[10px] font-mono text-slate-400">
-                        +{pack.specs.length}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={handleExportSpecsCsv}
-              disabled={specs.length === 0}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 text-xs font-medium disabled:opacity-40 transition-colors"
-              title="Export Process Specifications table as CSV"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>CSV</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                handleAddSpec(categoryFilter === 'all' ? 'film-thickness' : categoryFilter)
-              }
-              className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-md transition-colors"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Spec</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-slate-50 transition-colors ml-1"
-              aria-label="Close Process Specification Manager"
-            >
-              <X className="w-4 h-4" />
-            </button>
+                {SPEC_UNITS.map((u) => (
+                  <option key={u} value={u}>
+                    {u}
+                  </option>
+                ))}
+                <option value="__custom__">Custom...</option>
+              </select>
+            )}
           </div>
         </div>
 
+        {/* Row 3: Compact tolerance summary & gauge */}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2 text-[10.5px]">
+            <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+              <span className={`px-1.5 py-0.5 rounded border text-[9.5px] font-mono font-semibold shrink-0 ${catMeta.badgeClass}`}>
+                {spec.category === 'custom' && spec.customCategory
+                  ? spec.customCategory
+                  : catMeta.shortLabel}
+              </span>
+              {hasMultipleFlows && ownerEntry && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-mono text-slate-300 shrink-0">
+                  <span
+                    className="w-1.5 h-1.5 rounded-full"
+                    style={{ backgroundColor: ownerEntry.color }}
+                  />
+                  W{ownerEntry.seqNum}
+                </span>
+              )}
+              {linked && (
+                <span className="text-[10px] font-mono text-slate-400 truncate max-w-[110px]">
+                  #{linked.index + 1}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1 font-mono shrink-0">
+              <span
+                className={
+                  diag.hasConflict || diag.nominalStatus === 'out-of-spec'
+                    ? 'text-rose-300 font-semibold'
+                    : 'text-slate-300'
+                }
+              >
+                {diag.hasConflict ? diag.conflictMessage : diag.toleranceText}
+              </span>
+              {diag.hasConflict || diag.nominalStatus === 'out-of-spec' ? (
+                <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+              ) : diag.nominalStatus === 'in-spec' ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              ) : null}
+            </div>
+          </div>
+          <div className="h-1.5 rounded-full bg-slate-950 border border-slate-800 relative overflow-hidden">
+            {(hasLsl || hasUsl) && !diag.hasConflict && (
+              <div
+                className={`absolute inset-y-0 rounded-full ${
+                  diag.nominalStatus === 'out-of-spec'
+                    ? 'bg-rose-500/35'
+                    : 'bg-teal-500/30'
+                }`}
+                style={{
+                  left: hasLsl ? '10%' : '0%',
+                  right: hasUsl ? '10%' : '0%',
+                }}
+              />
+            )}
+            {hasTarget && !diag.hasConflict && (
+              <div
+                className="absolute top-0 bottom-0 w-1 -ml-0.5 rounded-full bg-teal-300"
+                style={{ left: `${10 + targetPct * 0.8}%` }}
+              />
+            )}
+          </div>
+          {diag.nominalLabel && (
+            <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+              <span
+                className={
+                  diag.nominalStatus === 'out-of-spec'
+                    ? 'text-rose-300 font-semibold'
+                    : diag.nominalStatus === 'in-spec'
+                    ? 'text-emerald-300'
+                    : 'text-slate-400'
+                }
+              >
+                Step nominal: {diag.nominalLabel}
+              </span>
+              {stepNominalAvailable && (
+                <button
+                  type="button"
+                  onClick={() => handlePullTargetFromStep(spec)}
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-teal-300"
+                >
+                  <RefreshCw className="w-2.5 h-2.5" />
+                  <span>Sync</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Expanded metadata & actions drawer */}
+        {detailsOpen && (
+          <div className="pt-2 border-t border-slate-800/80 space-y-2">
+            <div className="grid grid-cols-1 gap-1.5">
+              <select
+                value={spec.category}
+                onChange={(e) => {
+                  const nextCat = e.target.value as ProcessSpecCategory;
+                  const nextMeta = CATEGORY_MAP.get(nextCat);
+                  const patch: Partial<ProcessSpecification> = { category: nextCat };
+                  if (nextMeta && !spec.metrologyMethod?.trim()) {
+                    patch.metrologyMethod = nextMeta.defaultMetrology;
+                  }
+                  if (nextMeta && nextCat !== 'custom') {
+                    const prevMeta = CATEGORY_MAP.get(spec.category);
+                    if (!spec.unit || (prevMeta && spec.unit === prevMeta.defaultUnit)) {
+                      patch.unit =
+                        nextMeta.defaultUnit === 'nm' && thicknessUnit === 'um'
+                          ? 'µm'
+                          : nextMeta.defaultUnit;
+                    }
+                  }
+                  handleUpdateSpec(spec.id, patch);
+                }}
+                className="w-full px-2 py-1.5 rounded-md bg-slate-950 border border-slate-700/80 text-xs text-slate-100 focus:outline-none"
+              >
+                {SPEC_CATEGORIES.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.label}
+                  </option>
+                ))}
+              </select>
+
+              {spec.category === 'custom' && (
+                <input
+                  type="text"
+                  value={spec.customCategory || ''}
+                  onChange={(e) =>
+                    handleUpdateSpec(spec.id, { customCategory: e.target.value })
+                  }
+                  placeholder="Custom category name..."
+                  className="w-full px-2 py-1.5 rounded-md bg-slate-950 border border-slate-700 text-xs text-slate-200 focus:outline-none"
+                />
+              )}
+
+              <div className="flex items-center gap-1.5">
+                {hasMultipleFlows ? (
+                  <select
+                    value={
+                      linked
+                        ? `${linked.entry.substrateId}::${linked.step.id}`
+                        : ownerEntry
+                        ? `__sub__::${ownerEntry.substrateId}`
+                        : ''
+                    }
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) {
+                        handleUpdateSpec(spec.id, {
+                          substrateId: undefined,
+                          stepId: undefined,
+                        });
+                      } else if (val.startsWith('__sub__::')) {
+                        handleUpdateSpec(spec.id, {
+                          substrateId: val.slice('__sub__::'.length),
+                          stepId: undefined,
+                        });
+                      } else {
+                        const sep = val.indexOf('::');
+                        handleUpdateSpec(spec.id, {
+                          substrateId: val.slice(0, sep),
+                          stepId: val.slice(sep + 2),
+                        });
+                      }
+                    }}
+                    className="flex-1 min-w-0 px-2 py-1.5 rounded-md bg-slate-950 border border-slate-700/80 text-xs text-slate-200 focus:outline-none"
+                  >
+                    <option value="">Project-level (All Wafers)</option>
+                    {flowEntries.map((entry) => (
+                      <optgroup
+                        key={entry.substrateId}
+                        label={`W${entry.seqNum} · ${entry.name}`}
+                      >
+                        <option value={`__sub__::${entry.substrateId}`}>
+                          W{entry.seqNum} · {entry.name} (General)
+                        </option>
+                        {entry.flow.steps.map((st, idx) => (
+                          <option key={st.id} value={`${entry.substrateId}::${st.id}`}>
+                            W{entry.seqNum} · Step {idx + 1}: {st.title}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                ) : (
+                  <select
+                    value={spec.stepId || ''}
+                    onChange={(e) =>
+                      handleUpdateSpec(spec.id, {
+                        substrateId: e.target.value ? flowEntries[0]?.substrateId : undefined,
+                        stepId: e.target.value || undefined,
+                      })
+                    }
+                    className="flex-1 min-w-0 px-2 py-1.5 rounded-md bg-slate-950 border border-slate-700/80 text-xs text-slate-200 focus:outline-none"
+                  >
+                    <option value="">Flow-level (General)</option>
+                    {flow.steps.map((st, idx) => (
+                      <option key={st.id} value={st.id}>
+                        Step {idx + 1}: {st.title}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {linked && (onSelectSubstrateStep || onSelectStepIndex) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onSelectSubstrateStep) {
+                        onSelectSubstrateStep(linked.entry.substrateId, linked.index);
+                      } else if (onSelectStepIndex) {
+                        onSelectStepIndex(linked.index);
+                      }
+                      onClose();
+                    }}
+                    className="p-1.5 rounded-md bg-slate-800 border border-slate-700 text-sky-400 shrink-0"
+                    title="Jump to linked step"
+                  >
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <input
+                  type="text"
+                  value={spec.metrologyMethod || ''}
+                  onChange={(e) =>
+                    handleUpdateSpec(spec.id, { metrologyMethod: e.target.value })
+                  }
+                  placeholder="Metrology method"
+                  className="w-full px-2 py-1.5 rounded-md bg-slate-950 border border-slate-800 text-xs text-slate-300 placeholder-slate-600 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={spec.notes || ''}
+                  onChange={(e) => handleUpdateSpec(spec.id, { notes: e.target.value })}
+                  placeholder="Notes / sampling"
+                  className="w-full px-2 py-1.5 rounded-md bg-slate-950 border border-slate-800 text-xs text-slate-300 placeholder-slate-600 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-800/70">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => handleMoveSpec(spec.id, -1)}
+                  disabled={globalIdx === 0}
+                  className="p-1.5 rounded-md bg-slate-800 text-slate-300 disabled:opacity-30"
+                  aria-label="Move up"
+                >
+                  <ArrowUp className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleMoveSpec(spec.id, 1)}
+                  disabled={globalIdx === specs.length - 1}
+                  className="p-1.5 rounded-md bg-slate-800 text-slate-300 disabled:opacity-30"
+                  aria-label="Move down"
+                >
+                  <ArrowDown className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleDuplicateSpec(spec.id)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 text-slate-300 text-[11px]"
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>Copy</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteSpec(spec.id)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-rose-500/20 text-rose-300 text-[11px]"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Delete</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-2 bg-black/45 dark:bg-black/75 backdrop-blur-sm animate-in fade-in duration-100">
+      <div className="w-full max-w-[1920px] h-[100dvh] sm:h-[94dvh] flex flex-col rounded-none sm:rounded-2xl bg-slate-900 border-0 sm:border border-slate-700/90 shadow-2xl overflow-hidden text-slate-200">
+        {/* Top Modal Header */}
+        <div className="px-3 sm:px-5 py-2 sm:py-3 bg-slate-950/90 border-b border-slate-800 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl bg-teal-500/15 border border-teal-500/40 flex items-center justify-center text-teal-300 shrink-0">
+                <Target className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 sm:gap-2 flex-nowrap sm:flex-wrap">
+                  <h2 className="text-sm sm:text-base font-bold text-slate-50 tracking-tight truncate">
+                    <span className="sm:hidden">Process Specs</span>
+                    <span className="hidden sm:inline">Process Specification Manager</span>
+                  </h2>
+                  <span className="px-1.5 sm:px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 font-mono text-[10px] sm:text-[10.5px] text-teal-300 shrink-0">
+                    {specs.length}
+                    <span className="hidden sm:inline">
+                      {' '}{specs.length === 1 ? 'spec' : 'specs'}
+                    </span>
+                  </span>
+                  {hasMultipleFlows && (
+                    <span className="hidden sm:inline-flex px-2 py-0.5 rounded-md bg-indigo-500/15 border border-indigo-500/35 font-mono text-[10.5px] text-indigo-300">
+                      {flowEntries.length} Wafers · Project
+                    </span>
+                  )}
+                  {summaryStats.alertCount > 0 && (
+                    <span className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/40 font-mono text-[10px] sm:text-[10.5px] text-rose-300 shrink-0">
+                      <AlertTriangle className="w-3 h-3" />
+                      <span>{summaryStats.alertCount}</span>
+                      <span className="hidden sm:inline">
+                        alert{summaryStats.alertCount > 1 ? 's' : ''}
+                      </span>
+                    </span>
+                  )}
+                </div>
+                <p className="hidden sm:block text-[11px] text-slate-400 truncate">
+                  {hasMultipleFlows
+                    ? `Project-level Target, LSL, USL, and metrology specs across all ${flowEntries.length} wafers in ${projectTitle || flow.title}`
+                    : `Define Target, Lower Spec Limit (LSL), Upper Spec Limit (USL), and specification categories for ${projectTitle || flow.title}`}
+                </p>
+              </div>
+            </div>
+
+            {/* Desktop Header Buttons */}
+            <div className="hidden sm:flex items-center gap-1.5 flex-wrap shrink-0">
+              <button
+                type="button"
+                onClick={handleAutoGenerateFromFlow}
+                disabled={totalFlowStepsCount === 0}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-xs font-medium disabled:opacity-40 transition-colors"
+                title={
+                  hasMultipleFlows
+                    ? 'Auto-create draft specs from enabled steps across project flows'
+                    : 'Auto-create draft specs from enabled deposition, etch, lithography, and CMP steps'
+                }
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>
+                  {hasMultipleFlows && effectiveFlowFilter === 'all'
+                    ? 'Pull from All Flows'
+                    : 'Pull from Flow'}
+                </span>
+              </button>
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowPresetMenu((v) => !v)}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium transition-colors"
+                >
+                  <Layers className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>Templates</span>
+                </button>
+                {showPresetMenu && (
+                  <div className="absolute right-0 mt-1.5 w-64 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl py-1.5 z-30 text-xs">
+                    <div className="px-3 py-1 text-[10px] font-mono uppercase tracking-wider text-slate-500">
+                      Add Spec Starter Pack
+                    </div>
+                    {SPEC_PRESET_PACKS.map((pack) => (
+                      <button
+                        key={pack.id}
+                        type="button"
+                        onClick={() => handleApplyPresetPack(pack.id)}
+                        className="w-full px-3 py-2 text-left hover:bg-slate-800 text-slate-200 flex items-center justify-between gap-2"
+                      >
+                        <span>{pack.label}</span>
+                        <span className="text-[10px] font-mono text-slate-400">
+                          +{pack.specs.length}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleExportSpecsCsv}
+                disabled={specs.length === 0}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 text-xs font-medium disabled:opacity-40 transition-colors"
+                title="Export Process Specifications table as CSV"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>CSV</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  handleAddSpec(categoryFilter === 'all' ? 'film-thickness' : categoryFilter)
+                }
+                className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-md transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Spec</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-slate-50 transition-colors ml-1"
+                aria-label="Close Process Specification Manager"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Mobile Compact Header Actions */}
+            <div className="flex sm:hidden items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  handleAddSpec(categoryFilter === 'all' ? 'film-thickness' : categoryFilter)
+                }
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-teal-600 text-white text-xs font-semibold shrink-0"
+                aria-label="Add specification"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileActionsOpen((v) => !v)}
+                aria-expanded={mobileActionsOpen}
+                aria-label="Toggle spec actions"
+                className={`p-1.5 rounded-lg border shrink-0 ${
+                  mobileActionsOpen
+                    ? 'bg-teal-600/25 border-teal-400/50 text-teal-200'
+                    : 'bg-slate-800 border-slate-700 text-slate-300'
+                }`}
+              >
+                <MoreHorizontal className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-300 shrink-0"
+                aria-label="Close Process Specification Manager"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Mobile Collapsible Quick Actions Row */}
+          {mobileActionsOpen && (
+            <div className="sm:hidden mt-2 pt-2 border-t border-slate-800/80 flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  handleAutoGenerateFromFlow();
+                  setMobileActionsOpen(false);
+                }}
+                disabled={totalFlowStepsCount === 0}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-sky-300 text-[11px] font-medium disabled:opacity-40 whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Pull from Flow</span>
+              </button>
+              {SPEC_PRESET_PACKS.map((pack) => (
+                <button
+                  key={`m_pack_${pack.id}`}
+                  type="button"
+                  onClick={() => {
+                    handleApplyPresetPack(pack.id);
+                    setMobileActionsOpen(false);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 text-[11px] whitespace-nowrap"
+                >
+                  <Layers className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>{pack.label.replace(' Pack', '')}</span>
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  handleExportSpecsCsv();
+                  setMobileActionsOpen(false);
+                }}
+                disabled={specs.length === 0}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-emerald-300 text-[11px] font-medium disabled:opacity-40 whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>CSV</span>
+              </button>
+            </div>
+          )}
+        </div>
+
         {/* Summary & Filter Toolbar */}
-        <div className="px-4 sm:px-5 py-2.5 bg-slate-900/95 border-b border-slate-800 space-y-2 shrink-0">
-          {/* Project Flow Filter Strip (multi-substrate) */}
+        <div className="px-2.5 sm:px-5 py-1.5 sm:py-2.5 bg-slate-900/95 border-b border-slate-800 space-y-1.5 sm:space-y-2 shrink-0">
+          {/* Mobile Single-Row Search + Filters Button */}
+          <div className="flex sm:hidden items-center gap-1.5">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search specs, steps..."
+                className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-teal-400"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobileFiltersOpen((v) => !v)}
+              aria-expanded={mobileFiltersOpen}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 ${
+                mobileFiltersOpen || activeFilterCount > 0 || bulkEditOpen
+                  ? 'bg-teal-600/20 border-teal-500/50 text-teal-200'
+                  : 'bg-slate-800 border-slate-700 text-slate-200'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Filters</span>
+              {activeFilterCount > 0 && (
+                <span className="px-1 rounded bg-teal-500 text-slate-950 font-mono text-[10px] font-bold">
+                  {activeFilterCount}
+                </span>
+              )}
+            </button>
+            {hasActiveFilters && !mobileFiltersOpen && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFlowFilter('all');
+                  setSearchQuery('');
+                  setCategoryFilter('all');
+                  setStatusFilter('all');
+                }}
+                className="p-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-300 shrink-0"
+                aria-label="Reset filters"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Mobile Collapsible Filter Drawer */}
+          {mobileFiltersOpen && (
+            <div className="sm:hidden pt-1.5 border-t border-slate-800/80 space-y-2">
+              {/* Flow Scope (multi-substrate) */}
+              {hasMultipleFlows && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setFlowFilter('all')}
+                    className={`px-2 py-1 rounded-lg border text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                      effectiveFlowFilter === 'all'
+                        ? 'bg-teal-600 border-teal-500 text-white'
+                        : 'bg-slate-950 border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    All ({specs.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFlowFilter(
+                        effectiveFlowFilter === '__project__' ? 'all' : '__project__'
+                      )
+                    }
+                    className={`px-2 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                      effectiveFlowFilter === '__project__'
+                        ? 'bg-teal-600 border-teal-500 text-white'
+                        : 'bg-slate-950 border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    Project ({flowSpecCounts.projectGeneralCount})
+                  </button>
+                  {flowEntries.map((entry) => {
+                    const count = flowSpecCounts.bySubId.get(entry.substrateId) || 0;
+                    const isSelected = effectiveFlowFilter === entry.substrateId;
+                    return (
+                      <button
+                        key={`m_fl_${entry.substrateId}`}
+                        type="button"
+                        onClick={() =>
+                          setFlowFilter(isSelected ? 'all' : entry.substrateId)
+                        }
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                          isSelected
+                            ? 'bg-teal-600 border-teal-500 text-white'
+                            : 'bg-slate-950 border-slate-800 text-slate-200'
+                        }`}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: entry.color }}
+                        />
+                        <span>W{entry.seqNum}</span>
+                        <span className="font-mono text-[10px] opacity-80">({count})</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Status segmented bar */}
+              <div className="flex items-center gap-1 overflow-x-auto bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[11px]">
+                {(
+                  [
+                    { id: 'all', label: `All (${summaryStats.total})` },
+                    { id: 'enabled', label: `Active (${summaryStats.activeCount})` },
+                    {
+                      id: 'disabled',
+                      label: `Off (${summaryStats.total - summaryStats.activeCount})`,
+                    },
+                    { id: 'alerts', label: `Alerts (${summaryStats.alertCount})` },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={`m_st_${tab.id}`}
+                    type="button"
+                    onClick={() => setStatusFilter(tab.id)}
+                    className={`flex-1 px-2 py-1 rounded-md font-medium whitespace-nowrap transition-colors ${
+                      statusFilter === tab.id
+                        ? tab.id === 'alerts' && summaryStats.alertCount > 0
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-teal-600 text-white'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Category select */}
+              <select
+                value={categoryFilter}
+                onChange={(e) =>
+                  setCategoryFilter(e.target.value as ProcessSpecCategory | 'all')
+                }
+                className="w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 focus:outline-none"
+              >
+                <option value="all">All Categories</option>
+                {SPEC_CATEGORIES.map((cat) => {
+                  const count = categoryCounts.get(cat.id) || 0;
+                  return (
+                    <option key={`m_cat_${cat.id}`} value={cat.id}>
+                      {cat.shortLabel} {count > 0 ? `(${count})` : ''}
+                    </option>
+                  );
+                })}
+              </select>
+
+              {/* View / Group / Bulk controls */}
+              <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                <div className="flex items-center bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setMobileViewMode('cards')}
+                    className={`px-2 py-1 rounded-md font-medium ${
+                      mobileViewMode === 'cards'
+                        ? 'bg-teal-600 text-white'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    Cards
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMobileViewMode('table')}
+                    className={`px-2 py-1 rounded-md font-medium ${
+                      mobileViewMode === 'table'
+                        ? 'bg-teal-600 text-white'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    Table
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setGroupMode((v) =>
+                        v === 'none'
+                          ? 'category'
+                          : v === 'category' && hasMultipleFlows
+                          ? 'flow'
+                          : 'none'
+                      )
+                    }
+                    className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-medium ${
+                      groupMode !== 'none'
+                        ? 'bg-teal-600/20 border-teal-500/50 text-teal-200'
+                        : 'bg-slate-800 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    <FolderKanban className="w-3.5 h-3.5" />
+                    <span>
+                      {groupMode === 'none'
+                        ? 'Group'
+                        : groupMode === 'category'
+                        ? 'By Cat.'
+                        : 'By Wafer'}
+                    </span>
+                  </button>
+                  {specs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (bulkEditOpen) {
+                          setBulkEditOpen(false);
+                          setBulkDeleteConfirm(false);
+                        } else {
+                          setBulkEditOpen(true);
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-semibold ${
+                        bulkEditOpen || effectiveSelectedSpecIds.size > 0
+                          ? 'bg-teal-600/25 border-teal-400/60 text-teal-100'
+                          : 'bg-slate-800 border-slate-700 text-slate-200'
+                      }`}
+                    >
+                      <CheckSquare className="w-3.5 h-3.5" />
+                      <span>Bulk</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Desktop Project Flow Filter Strip (multi-substrate) */}
           {hasMultipleFlows && (
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <div className="hidden sm:flex items-center gap-1.5 overflow-x-auto pb-0.5">
               <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500 shrink-0 mr-1">
                 Flow Scope:
               </span>
@@ -2057,7 +2918,8 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* Desktop Search, Status, Group & Bulk row */}
+          <div className="hidden sm:flex flex-wrap items-center justify-between gap-2">
             {/* Search & Status Filters */}
             <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
               <div className="relative flex-1 max-w-xs">
@@ -2190,8 +3052,8 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
             </div>
           </div>
 
-          {/* Category Filter Strip */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          {/* Desktop Category Filter Strip */}
+          <div className="hidden sm:flex items-center gap-1.5 overflow-x-auto pb-0.5">
             <button
               type="button"
               onClick={() => setCategoryFilter('all')}
@@ -2236,20 +3098,18 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
         {/* Bulk Edit Action Bar */}
         {specs.length > 0 &&
           (bulkEditOpen || effectiveSelectedSpecIds.size > 0) && (
-            <div className="px-4 sm:px-5 py-2 border-b border-teal-500/35 bg-teal-950/30 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-teal-600/25 border border-teal-400/50 text-teal-100 font-semibold">
+            <div className="px-3 sm:px-5 py-1.5 sm:py-2 border-b border-teal-500/35 bg-teal-950/30 flex flex-nowrap overflow-x-auto sm:flex-wrap items-center justify-between gap-1.5 sm:gap-2 shrink-0 text-xs">
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-600/25 border border-teal-400/50 text-teal-100 font-semibold whitespace-nowrap">
                   <CheckSquare className="w-3.5 h-3.5 text-teal-300" />
                   <span>
                     {effectiveSelectedSpecIds.size > 0
-                      ? `${effectiveSelectedSpecIds.size} spec${
-                          effectiveSelectedSpecIds.size === 1 ? '' : 's'
-                        } selected`
-                      : 'Bulk Edit Mode'}
+                      ? `${effectiveSelectedSpecIds.size} sel`
+                      : 'Bulk Edit'}
                   </span>
                 </span>
                 {effectiveSelectedSpecIds.size === 0 && (
-                  <span className="text-[11px] text-slate-300">
+                  <span className="hidden sm:inline text-[11px] text-slate-300">
                     Check specs below (Shift+Click for range) or select all visible.
                   </span>
                 )}
@@ -2266,28 +3126,28 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
                         return next;
                       });
                     }}
-                    className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-sky-300 font-medium transition-colors"
+                    className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-sky-300 font-medium transition-colors whitespace-nowrap shrink-0"
                   >
-                    Select All Visible ({filteredSpecs.length})
+                    All ({filteredSpecs.length})
                   </button>
                 )}
                 {effectiveSelectedSpecIds.size > 0 && (
                   <button
                     type="button"
                     onClick={clearSpecSelection}
-                    className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300 transition-colors"
+                    className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300 transition-colors whitespace-nowrap shrink-0"
                   >
-                    Clear Selection
+                    Clear
                   </button>
                 )}
               </div>
 
               {effectiveSelectedSpecIds.size > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => handleBulkToggleSpecsEnabled(true)}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 text-[11px] font-medium transition-colors"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0"
                     title="Enable all selected specifications"
                   >
                     <Eye className="w-3.5 h-3.5" />
@@ -2296,7 +3156,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
                   <button
                     type="button"
                     onClick={() => handleBulkToggleSpecsEnabled(false)}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px] font-medium transition-colors"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0"
                     title="Disable all selected specifications"
                   >
                     <EyeOff className="w-3.5 h-3.5" />
@@ -2311,7 +3171,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
                         e.target.value as ProcessSpecCategory
                       );
                     }}
-                    className="px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-[11px] text-slate-200 focus:outline-none cursor-pointer max-w-[160px]"
+                    className="px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-[11px] text-slate-200 focus:outline-none cursor-pointer max-w-[160px] shrink-0"
                     title="Set category for all selected specifications"
                   >
                     <option value="">Set Category...</option>
@@ -2328,7 +3188,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
                       if (!e.target.value) return;
                       handleBulkSetSpecUnit(e.target.value);
                     }}
-                    className="px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-[11px] text-slate-200 focus:outline-none cursor-pointer"
+                    className="px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-[11px] text-slate-200 focus:outline-none cursor-pointer shrink-0"
                     title="Set unit for all selected specifications"
                   >
                     <option value="">Set Unit...</option>
@@ -2346,7 +3206,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
                         if (!e.target.value) return;
                         handleBulkSetSpecSubstrate(e.target.value);
                       }}
-                      className="px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-[11px] text-slate-200 focus:outline-none cursor-pointer max-w-[180px]"
+                      className="px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-[11px] text-slate-200 focus:outline-none cursor-pointer max-w-[180px] shrink-0"
                       title="Assign selected specifications to a wafer flow or project scope"
                     >
                       <option value="">Set Wafer Scope...</option>
@@ -2363,18 +3223,18 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
                     <button
                       type="button"
                       onClick={handleBulkSyncFromSteps}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-200 text-[11px] font-medium transition-colors"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-200 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0"
                       title="Pull nominal target and default ±tolerance from linked process steps"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
-                      <span>Sync Targets ({syncableSelectedCount})</span>
+                      <span>Sync ({syncableSelectedCount})</span>
                     </button>
                   )}
 
                   <button
                     type="button"
                     onClick={handleBulkDuplicateSpecs}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-[11px] font-medium transition-colors"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0"
                     title="Duplicate all selected specifications"
                   >
                     <Copy className="w-3.5 h-3.5" />
@@ -2382,21 +3242,19 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
                   </button>
 
                   {bulkDeleteConfirm ? (
-                    <div className="inline-flex items-center gap-1 pl-1">
+                    <div className="inline-flex items-center gap-1 pl-1 shrink-0">
                       <button
                         type="button"
                         onClick={handleBulkDeleteSpecs}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold shadow-sm transition-colors"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold shadow-sm transition-colors whitespace-nowrap"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>
-                          Confirm Delete ({effectiveSelectedSpecIds.size})
-                        </span>
+                        <span>Confirm ({effectiveSelectedSpecIds.size})</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setBulkDeleteConfirm(false)}
-                        className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px]"
+                        className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px] whitespace-nowrap"
                       >
                         Cancel
                       </button>
@@ -2405,7 +3263,7 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setBulkDeleteConfirm(true)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/45 text-rose-200 text-[11px] font-semibold transition-colors"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/45 text-rose-200 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0"
                       title="Delete all selected specifications"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -2417,10 +3275,10 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
             </div>
           )}
 
-        {/* Specifications Table Body */}
-        <div className="flex-1 overflow-auto bg-slate-950/40">
+        {/* Specifications Table / Mobile Card Body */}
+        <div className="flex-1 overflow-auto overscroll-contain bg-slate-950/40">
           {specs.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center p-8 text-center space-y-4">
+            <div className="h-full flex flex-col items-center justify-center p-6 sm:p-8 text-center space-y-4">
               <div className="w-12 h-12 rounded-2xl bg-teal-500/10 border border-teal-500/30 flex items-center justify-center text-teal-400">
                 <Target className="w-6 h-6" />
               </div>
@@ -2484,107 +3342,162 @@ export const ProcessSpecModal: React.FC<ProcessSpecModalProps> = ({
               </button>
             </div>
           ) : (
-            <table className="w-full min-w-[1180px] border-collapse text-left">
-              <thead className="sticky top-0 z-10 bg-slate-900/95 backdrop-blur-sm border-b border-slate-800 text-[10.5px] font-mono uppercase tracking-wider text-slate-400">
-                <tr>
-                  <th className="px-2 py-2 text-center w-9">
-                    <input
-                      type="checkbox"
-                      checked={allFilteredSpecsSelected}
-                      ref={(el) => {
-                        if (el) el.indeterminate = someFilteredSpecsSelected;
-                      }}
-                      onChange={handleToggleAllFilteredSpecs}
-                      aria-label="Select all visible specifications"
-                      title="Select / deselect all visible specifications"
-                      className="rounded border-slate-600 bg-slate-950 text-teal-500 focus:ring-0 cursor-pointer"
-                    />
-                  </th>
-                  <th className="px-2.5 py-2 w-16"># / On</th>
-                  <th className="px-2.5 py-2">Specification / Metrology / Notes</th>
-                  <th className="px-2.5 py-2">Category</th>
-                  <th className="px-2.5 py-2">
-                    {hasMultipleFlows ? 'Linked Flow / Step' : 'Linked Step'}
-                  </th>
-                  <th className="px-2 py-2 text-right min-w-[116px]">LSL</th>
-                  <th className="px-2 py-2 text-right text-teal-300 min-w-[120px]">Target</th>
-                  <th className="px-2 py-2 text-right min-w-[116px]">USL</th>
-                  <th className="px-2 py-2 min-w-[110px]">Unit</th>
-                  <th className="px-2.5 py-2">Spec Window</th>
-                  <th className="px-2 py-2 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {groupedSpecs.map((group) => {
-                  const groupIds = group.items.map((s) => s.id);
-                  const allGroupSelected =
-                    groupIds.length > 0 &&
-                    groupIds.every((id) => effectiveSelectedSpecIds.has(id));
-                  const someGroupSelected =
-                    groupIds.some((id) => effectiveSelectedSpecIds.has(id)) &&
-                    !allGroupSelected;
-
-                  return (
-                    <React.Fragment key={group.key}>
-                      {groupMode !== 'none' && (
-                        <tr className="bg-slate-900/80 border-b border-slate-800">
-                          <td colSpan={11} className="px-2 py-1.5">
-                            <div className="flex items-center gap-2">
+            <>
+              {/* Mobile Card List (zero horizontal scrolling) */}
+              {mobileViewMode === 'cards' && (
+                <div className="sm:hidden p-2.5 space-y-2.5">
+                  {groupedSpecs.map((group) => {
+                    const groupIds = group.items.map((s) => s.id);
+                    const allGroupSelected =
+                      groupIds.length > 0 &&
+                      groupIds.every((id) => effectiveSelectedSpecIds.has(id));
+                    return (
+                      <div key={`m_grp_${group.key}`} className="space-y-2">
+                        {groupMode !== 'none' && (
+                          <div className="flex items-center gap-2 px-1">
+                            {(bulkEditOpen || effectiveSelectedSpecIds.size > 0) && (
                               <input
                                 type="checkbox"
                                 checked={allGroupSelected}
-                                ref={(el) => {
-                                  if (el) el.indeterminate = someGroupSelected;
-                                }}
                                 onChange={() => handleToggleGroupSpecs(groupIds)}
-                                aria-label={`Select all specifications in ${group.label}`}
-                                title={`Select / deselect all specifications in ${group.label}`}
-                                className="rounded border-slate-600 bg-slate-950 text-teal-500 focus:ring-0 cursor-pointer ml-1.5 mr-0.5"
+                                className="rounded border-slate-600 bg-slate-950 text-teal-500"
                               />
-                              <span
-                                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[10px] font-mono font-semibold ${group.badgeClass}`}
-                              >
-                                {group.accentColor && (
-                                  <span
-                                    className="w-2 h-2 rounded-full shrink-0"
-                                    style={{ backgroundColor: group.accentColor }}
-                                  />
-                                )}
-                                <span>{group.label}</span>
-                              </span>
-                              <span className="text-[10.5px] font-mono text-slate-400">
-                                {group.items.length}{' '}
-                                {group.items.length === 1 ? 'spec' : 'specs'}
-                              </span>
-                            </div>
-                          </td>
-                        </tr>
-                      )}
-                      {group.items.map((spec) => renderSpecRow(spec))}
-                    </React.Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
+                            )}
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[10px] font-mono font-semibold ${group.badgeClass}`}
+                            >
+                              {group.accentColor && (
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: group.accentColor }}
+                                />
+                              )}
+                              <span>{group.label}</span>
+                            </span>
+                            <span className="text-[10px] font-mono text-slate-400">
+                              {group.items.length}
+                            </span>
+                          </div>
+                        )}
+                        {group.items.map((spec) => renderMobileSpecCard(spec))}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Desktop Table (and optional mobile Table mode) */}
+              <table
+                className={`${
+                  mobileViewMode === 'cards' ? 'hidden sm:table' : 'table'
+                } w-full min-w-[1180px] border-collapse text-left`}
+              >
+                <thead className="sticky top-0 z-10 bg-slate-900/95 backdrop-blur-sm border-b border-slate-800 text-[10.5px] font-mono uppercase tracking-wider text-slate-400">
+                  <tr>
+                    <th className="px-2 py-2 text-center w-9">
+                      <input
+                        type="checkbox"
+                        checked={allFilteredSpecsSelected}
+                        ref={(el) => {
+                          if (el) el.indeterminate = someFilteredSpecsSelected;
+                        }}
+                        onChange={handleToggleAllFilteredSpecs}
+                        aria-label="Select all visible specifications"
+                        title="Select / deselect all visible specifications"
+                        className="rounded border-slate-600 bg-slate-950 text-teal-500 focus:ring-0 cursor-pointer"
+                      />
+                    </th>
+                    <th className="px-2.5 py-2 w-16"># / On</th>
+                    <th className="px-2.5 py-2">Specification / Metrology / Notes</th>
+                    <th className="px-2.5 py-2">Category</th>
+                    <th className="px-2.5 py-2">
+                      {hasMultipleFlows ? 'Linked Flow / Step' : 'Linked Step'}
+                    </th>
+                    <th className="px-2 py-2 text-right min-w-[116px]">LSL</th>
+                    <th className="px-2 py-2 text-right text-teal-300 min-w-[120px]">Target</th>
+                    <th className="px-2 py-2 text-right min-w-[116px]">USL</th>
+                    <th className="px-2 py-2 min-w-[110px]">Unit</th>
+                    <th className="px-2.5 py-2">Spec Window</th>
+                    <th className="px-2 py-2 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {groupedSpecs.map((group) => {
+                    const groupIds = group.items.map((s) => s.id);
+                    const allGroupSelected =
+                      groupIds.length > 0 &&
+                      groupIds.every((id) => effectiveSelectedSpecIds.has(id));
+                    const someGroupSelected =
+                      groupIds.some((id) => effectiveSelectedSpecIds.has(id)) &&
+                      !allGroupSelected;
+
+                    return (
+                      <React.Fragment key={group.key}>
+                        {groupMode !== 'none' && (
+                          <tr className="bg-slate-900/80 border-b border-slate-800">
+                            <td colSpan={11} className="px-2 py-1.5">
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={allGroupSelected}
+                                  ref={(el) => {
+                                    if (el) el.indeterminate = someGroupSelected;
+                                  }}
+                                  onChange={() => handleToggleGroupSpecs(groupIds)}
+                                  aria-label={`Select all specifications in ${group.label}`}
+                                  title={`Select / deselect all specifications in ${group.label}`}
+                                  className="rounded border-slate-600 bg-slate-950 text-teal-500 focus:ring-0 cursor-pointer ml-1.5 mr-0.5"
+                                />
+                                <span
+                                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[10px] font-mono font-semibold ${group.badgeClass}`}
+                                >
+                                  {group.accentColor && (
+                                    <span
+                                      className="w-2 h-2 rounded-full shrink-0"
+                                      style={{ backgroundColor: group.accentColor }}
+                                    />
+                                  )}
+                                  <span>{group.label}</span>
+                                </span>
+                                <span className="text-[10.5px] font-mono text-slate-400">
+                                  {group.items.length}{' '}
+                                  {group.items.length === 1 ? 'spec' : 'specs'}
+                                </span>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                        {group.items.map((spec) => renderSpecRow(spec))}
+                      </React.Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </>
           )}
         </div>
 
         {/* Footer */}
-        <div className="px-4 sm:px-5 py-2.5 bg-slate-950/90 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 shrink-0">
-          <div className="flex items-center gap-3 flex-wrap">
-            <span>
+        <div className="px-3 sm:px-5 py-2 sm:py-2.5 bg-slate-950/90 border-t border-slate-800 flex items-center justify-between gap-2 text-[11px] text-slate-400 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="sm:hidden font-mono text-[10.5px] text-slate-400 truncate">
+              {filteredSpecs.length === specs.length
+                ? `${specs.length} ${specs.length === 1 ? 'spec' : 'specs'}`
+                : `${filteredSpecs.length} of ${specs.length}`}
+            </span>
+            <span className="hidden sm:inline">
               Leave <strong className="text-slate-300">LSL</strong> or{' '}
               <strong className="text-slate-300">USL</strong> blank for one-sided specifications (e.g. max roughness or min selectivity).
             </span>
-            <span className="hidden sm:inline text-slate-600">|</span>
-            <span className="hidden sm:inline">
+            <span className="hidden md:inline text-slate-600">|</span>
+            <span className="hidden md:inline">
               Saved at project level with your JSON.
             </span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-xs transition-colors"
+            className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-xs transition-colors shrink-0"
           >
             Done
           </button>

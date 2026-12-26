@@ -3173,6 +3173,12 @@ export default function App() {
             setShowMultiStep(false);
             setShowEdgeSimulator(true);
           }}
+          onSaveFlowchartDisplaySettings={(nextSettings) => {
+            setProjectRaw((prev) => ({
+              ...prev,
+              flowchartDisplaySettings: nextSettings,
+            }));
+          }}
           onClose={() => setShowMultiStep(false)}
         />
       )}

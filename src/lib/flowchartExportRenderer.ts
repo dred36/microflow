@@ -96,11 +96,13 @@ export interface FlowchartExportOptions {
     substrateId: string;
     variants: ProcessFlowVariant[];
   };
+  fontScale?: number;
 }
 
 export interface LaneZProfile {
   bounds: { minY: number; maxY: number; span: number };
   availPolyH: number;
+  headerH: number;
   cardH: number;
   sharedZTransform: PiecewiseZTransform;
 }
@@ -236,6 +238,7 @@ function buildStagesForFlow(
     letterPrefix?: string;
     includeAltVariants?: boolean;
     baselineFlowVariant?: ProcessFlowVariant;
+    fontScale?: number;
   }
 ): FlowchartStage[] {
   const targetFlow = resolveFlowParameters(rawFlow);
@@ -314,6 +317,19 @@ function buildStagesForFlow(
 
   const letterOffset = list.length;
 
+  const fcFontScale = Math.max(0.7, Math.min(1.6, opts.fontScale ?? 1));
+  const blkFontNum = 8.5 * fcFontScale;
+  const maxBlockChars = Math.max(
+    14,
+    Math.floor((CARD_W - PAD_X * 2 - 4) / Math.max(3.5, blkFontNum * 0.62))
+  );
+  const maxBlockIndentedChars = Math.max(
+    12,
+    Math.floor((CARD_W - PAD_X * 2 - 12) / Math.max(3.5, blkFontNum * 0.62))
+  );
+  const blkLnStep = Math.max(12, Math.ceil(blkFontNum * 1.32));
+  const blkTopPad = Math.max(12, Math.ceil(blkFontNum + 4));
+
   const buildBlockStepLines = (
     entries: typeof enabledEntries
   ): NonNullable<FlowchartStage['blockStepLines']> => {
@@ -331,15 +347,22 @@ function buildStagesForFlow(
         undefined,
         bReticle
       );
-      const combined = `${bIdx + 1}. ${bStep.title} · ${baseSpec}`;
-      if (combined.length <= 66) {
+      const titleLine = `${bIdx + 1}. ${bStep.title}`;
+      const combined = `${titleLine} · ${baseSpec}`;
+      if (combined.length <= maxBlockChars) {
         lines.push({ text: combined, kind: 'step' });
       } else {
-        wrapSvgTextLines(`${bIdx + 1}. ${bStep.title}`, 66).forEach((ln) =>
+        wrapSvgTextLines(titleLine, maxBlockChars).forEach((ln) =>
           lines.push({ text: ln, kind: 'step' })
         );
-        wrapSvgTextLines(`   ${baseSpec}`, 68).forEach((ln) =>
+        wrapSvgTextLines(baseSpec, maxBlockIndentedChars).forEach((ln) =>
           lines.push({ text: ln, kind: 'spec' })
+        );
+      }
+      const noteText = bStep.notes?.trim();
+      if (noteText) {
+        wrapSvgTextLines(`Note: ${noteText}`, maxBlockIndentedChars).forEach((ln) =>
+          lines.push({ text: ln, kind: 'note' })
         );
       }
     });
@@ -492,7 +515,7 @@ function buildStagesForFlow(
       }
     }
 
-    const extraDescH = maxLineCount > 0 ? 14 + maxLineCount * 12 + 8 : 0;
+    const extraDescH = maxLineCount > 0 ? blkTopPad + maxLineCount * blkLnStep + 10 : 0;
     const bondSourceLabel =
       step.type === 'bonding' &&
       step.bonding?.sourceType === 'project-substrate' &&
@@ -575,6 +598,7 @@ export function buildFlowchartScene(options: FlowchartExportOptions): FlowchartS
         thicknessUnit: options.thicknessUnit,
         includeAltVariants: false,
         baselineFlowVariant: idx > 0 ? baselineFv : undefined,
+        fontScale: options.fontScale,
       });
       const enabledCount = fvFlow.steps.filter((s) => s.enabled).length;
       return {
@@ -610,6 +634,7 @@ export function buildFlowchartScene(options: FlowchartExportOptions): FlowchartS
         thicknessUnit: options.thicknessUnit,
         letterPrefix: isMultiSubstrate ? `W${idx + 1}·` : undefined,
         includeAltVariants: Boolean(options.includeAltVariants),
+        fontScale: options.fontScale,
       });
       const enabledCount = resolvedFlow.steps.filter((s) => s.enabled).length;
       return {
@@ -733,7 +758,66 @@ export function buildFlowchartScene(options: FlowchartExportOptions): FlowchartS
     }
     const bounds = { minY, maxY, span: Math.max(1000, maxY - minY) };
     const availPolyH = BASE_AVAIL_POLY_H;
-    const cardH = CARD_HEADER_H + availPolyH + PAD_Y;
+    const fcFontScale = Math.max(0.7, Math.min(1.6, options.fontScale ?? 1));
+    const subFontPx = +(8.8 * fcFontScale).toFixed(2);
+    const titleFontPx = +(11 * fcFontScale).toFixed(2);
+    const subLineH = Math.ceil(subFontPx * 1.24);
+    const titleBaseY = Math.max(17, Math.min(24, Math.round(titleFontPx + 8)));
+    const subBaseY = Math.min(
+      Math.max(35, titleBaseY + Math.ceil(subFontPx * 1.18) + 2),
+      45
+    );
+    const subAvailW = Math.max(120, CARD_W - PAD_X * 2 + 4);
+    const maxSubChars = Math.max(8, Math.floor(subAvailW / Math.max(3.5, subFontPx * 0.61)));
+    let maxSubLines = 0;
+    const measureSub = (text: string) => {
+      if (!text) return;
+      const lines = wrapSvgTextLines(text, maxSubChars);
+      if (lines.length > maxSubLines) maxSubLines = lines.length;
+    };
+    lane.stages.forEach((st) => {
+      const isBlockCard = Boolean(options.blockLastStepOnly && st.blockName);
+      if (isBlockCard) {
+        const hasTrunkList = Boolean(st.blockStepLines && st.blockStepLines.length > 0);
+        if (!hasTrunkList) {
+          measureSub(st.blockStepsSummary || '');
+        }
+        st.altVariants.forEach((av) => {
+          const hasVarList = Boolean(
+            (av.blockStepLines && av.blockStepLines.length > 0) || hasTrunkList
+          );
+          if (!hasVarList) {
+            measureSub(av.blockVariantSummary || st.blockStepsSummary || '');
+          }
+        });
+      } else {
+        measureSub(
+          formatFlowchartStepSubtitle(
+            st.step,
+            options.thicknessUnit,
+            substrateNameById,
+            st.customSubtitle,
+            st.reticleName
+          )
+        );
+        st.altVariants.forEach((av) =>
+          measureSub(
+            formatFlowchartStepSubtitle(
+              av.step,
+              options.thicknessUnit,
+              substrateNameById,
+              undefined,
+              av.reticleName
+            )
+          )
+        );
+      }
+    });
+    const headerH =
+      maxSubLines > 0
+        ? Math.max(CARD_HEADER_H, subBaseY + (maxSubLines - 1) * subLineH + 12)
+        : CARD_HEADER_H;
+    const cardH = headerH + availPolyH + PAD_Y;
     const sharedZTransform = computePiecewiseZTransform({
       mode: piecewiseMode,
       polygons: allPolys,
@@ -743,7 +827,7 @@ export function buildFlowchartScene(options: FlowchartExportOptions): FlowchartS
       autoCompression: 0.72,
       customConfig: options.customZConfig,
     });
-    return { bounds, availPolyH, cardH, sharedZTransform };
+    return { bounds, availPolyH, headerH, cardH, sharedZTransform };
   });
 
   const lanes: FlowchartLane[] = baseLanes.map((lane, idx) => ({
@@ -777,16 +861,22 @@ export function buildFlowchartScene(options: FlowchartExportOptions): FlowchartS
     getMaterialById(mergedMaterials, id)
   );
 
+  const fontScaleForScene = Math.max(0.7, Math.min(1.6, options.fontScale ?? 1));
   const legendRows: Material[][] = [];
   if (options.showLegend && usedMaterials.length > 0) {
-    const itemW = 165;
-    const usableW = Math.max(320, layoutGeometry.contentWidth - 150);
+    const itemW = Math.round(165 * Math.max(1, fontScaleForScene * 0.96));
+    const leadW = Math.round(150 * Math.max(1, fontScaleForScene));
+    const usableW = Math.max(260, layoutGeometry.contentWidth - leadW);
     const itemsPerRow = Math.max(1, Math.floor(usableW / itemW));
     for (let i = 0; i < usedMaterials.length; i += itemsPerRow) {
       legendRows.push(usedMaterials.slice(i, i + itemsPerRow));
     }
   }
-  const legendH = legendRows.length > 0 ? legendRows.length * 22 + 34 : 0;
+  const legendRowStep = Math.round(22 * Math.max(1, fontScaleForScene * 1.05));
+  const legendH =
+    legendRows.length > 0
+      ? legendRows.length * legendRowStep + Math.round(34 * Math.max(1, fontScaleForScene * 0.88))
+      : 0;
 
   return {
     lanes,
@@ -802,9 +892,47 @@ export function buildFlowchartScene(options: FlowchartExportOptions): FlowchartS
   };
 }
 
+function wrapFlowchartLines(
+  text: string,
+  maxWidthPx: number,
+  fontSizePx: number,
+  charFactor: number,
+  maxLines: number
+): string[] {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  const estCharW = Math.max(2.5, fontSizePx * charFactor);
+  const maxChars = Math.max(5, Math.floor(maxWidthPx / estCharW));
+  if (clean.length <= maxChars) return [clean];
+  const words = clean.split(' ');
+  const lines: string[] = [];
+  let i = 0;
+  while (i < words.length && lines.length < maxLines) {
+    const isLast = lines.length === maxLines - 1;
+    let line = words[i];
+    i++;
+    while (i < words.length && `${line} ${words[i]}`.length <= maxChars) {
+      line = `${line} ${words[i]}`;
+      i++;
+    }
+    if (isLast && i < words.length) {
+      const rem = `${line} ${words.slice(i).join(' ')}`;
+      line = rem.length > maxChars ? `${rem.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…` : rem;
+      i = words.length;
+    } else if (line.length > maxChars) {
+      line = `${line.slice(0, Math.max(1, maxChars - 1))}…`;
+    }
+    lines.push(line);
+  }
+  return lines;
+}
+
 export function renderFlowchartSvg(
   options: FlowchartExportOptions
 ): { svg: string; width: number; height: number; scene: FlowchartScene } {
+  const fontScale = Math.max(0.7, Math.min(1.6, options.fontScale ?? 1));
+  const fszNum = (base: number) => +(base * fontScale).toFixed(2);
+  const fsz = (base: number) => String(fszNum(base));
   const scene = buildFlowchartScene(options);
   const {
     lanes,
@@ -859,39 +987,53 @@ export function renderFlowchartSvg(
   );
 
   // Layer 0: Swimlanes (Multi-substrate or Flow Variant comparison)
+  const pillScale = Math.max(1, fontScale);
+  const lanePillH = Math.max(18, Math.ceil(fszNum(8.5) * 1.6));
+  const laneHeaderH = Math.max(30, lanePillH + 10);
   for (const lb of layoutGeometry.laneBoxes) {
     const headerInnerW = Math.max(220, lb.width - 24);
     const badgeStr = lb.badgeText || '';
-    const badgeW = badgeStr ? Math.min(130, Math.max(48, badgeStr.length * 6 + 14)) : 0;
+    const badgeW = badgeStr
+      ? Math.min(175, Math.max(48, Math.ceil(badgeStr.length * 6 * pillScale + 14)))
+      : 0;
     const subStr = lb.subBadgeText || '';
-    const subW = subStr ? Math.min(115, Math.max(44, subStr.length * 5.8 + 14)) : 0;
+    const subW = subStr
+      ? Math.min(155, Math.max(44, Math.ceil(subStr.length * 5.8 * pillScale + 14)))
+      : 0;
     const rightPillsW = badgeW + (subW ? subW + (badgeW ? 5 : 0) : 0);
-    const maxTitleChars = Math.max(
-      10,
-      Math.floor((headerInnerW - 28 - rightPillsW - 10) / 6.6)
-    );
+    const titleFont = fszNum(11);
     const displayLaneTitle =
-      lb.title.length > maxTitleChars
-        ? `${lb.title.slice(0, Math.max(8, maxTitleChars - 1))}…`
-        : lb.title;
+      wrapFlowchartLines(
+        lb.title,
+        Math.max(80, headerInnerW - 28 - rightPillsW - 10),
+        titleFont,
+        0.58,
+        1
+      )[0] || '';
     const badgeX = lb.x + lb.width - 20 - badgeW;
     const subBadgeX = badgeX - (badgeW ? 5 : 0) - subW;
+    const headerMidY = lb.y + 8 + laneHeaderH / 2;
+    const pillY = headerMidY - lanePillH / 2;
 
     parts.push(`<g>
       <rect x="${lb.x}" y="${lb.y}" width="${lb.width}" height="${lb.height}" rx="16" fill="${escapeXml(lb.color)}" fill-opacity="${lb.isActive ? (isPaper ? '0.04' : '0.08') : isPaper ? '0.025' : '0.045'}" stroke="${escapeXml(lb.color)}" stroke-opacity="${lb.isActive ? '0.75' : '0.45'}" stroke-width="${lb.isActive ? '1.8' : '1.3'}"${lb.isActive ? '' : ' stroke-dasharray="6 4"'} />
-      <rect x="${lb.x + 12}" y="${lb.y + 8}" width="${headerInnerW}" height="30" rx="8" fill="${isPaper ? '#ffffff' : '#0f172a'}" stroke="${escapeXml(lb.color)}" stroke-opacity="0.55" stroke-width="1" />
-      <circle cx="${lb.x + 24}" cy="${lb.y + 23}" r="4.5" fill="${escapeXml(lb.color)}" />
-      <text x="${lb.x + 35}" y="${lb.y + 27}" fill="${isPaper ? '#0f172a' : '#f8fafc'}" font-size="11" font-weight="700" font-family="system-ui, -apple-system, sans-serif">${escapeXml(displayLaneTitle)}</text>`);
+      <rect x="${lb.x + 12}" y="${lb.y + 8}" width="${headerInnerW}" height="${laneHeaderH}" rx="8" fill="${isPaper ? '#ffffff' : '#0f172a'}" stroke="${escapeXml(lb.color)}" stroke-opacity="0.55" stroke-width="1" />
+      <circle cx="${lb.x + 24}" cy="${headerMidY}" r="4.5" fill="${escapeXml(lb.color)}" />
+      <text x="${lb.x + 35}" y="${(headerMidY + titleFont * 0.35).toFixed(1)}" fill="${isPaper ? '#0f172a' : '#f8fafc'}" font-size="${fsz(11)}" font-weight="700" font-family="system-ui, -apple-system, sans-serif">${escapeXml(displayLaneTitle)}</text>`);
     if (subStr) {
-      parts.push(`<g transform="translate(${subBadgeX}, ${lb.y + 14})">
-        <rect width="${subW}" height="18" rx="4" fill="${isPaper ? '#f1f5f9' : '#1e293b'}" />
-        <text x="${subW / 2}" y="12.5" text-anchor="middle" fill="${isPaper ? '#475569' : '#cbd5e1'}" font-size="8.5" font-weight="600" font-family="monospace">${escapeXml(subStr)}</text>
+      const clippedSub =
+        wrapFlowchartLines(subStr, Math.max(24, subW - 8), fszNum(8.5), 0.61, 1)[0] || subStr;
+      parts.push(`<g transform="translate(${subBadgeX}, ${pillY})">
+        <rect width="${subW}" height="${lanePillH}" rx="4" fill="${isPaper ? '#f1f5f9' : '#1e293b'}" />
+        <text x="${subW / 2}" y="${(lanePillH / 2 + fszNum(8.5) * 0.34).toFixed(1)}" text-anchor="middle" fill="${isPaper ? '#475569' : '#cbd5e1'}" font-size="${fsz(8.5)}" font-weight="600" font-family="monospace">${escapeXml(clippedSub)}</text>
       </g>`);
     }
     if (badgeStr) {
-      parts.push(`<g transform="translate(${badgeX}, ${lb.y + 14})">
-        <rect width="${badgeW}" height="18" rx="4" fill="${escapeXml(lb.color)}" fill-opacity="${isPaper ? '0.14' : '0.26'}" stroke="${escapeXml(lb.color)}" stroke-opacity="0.5" stroke-width="0.7" />
-        <text x="${badgeW / 2}" y="12.5" text-anchor="middle" fill="${escapeXml(lb.color)}" font-size="8.5" font-weight="700" font-family="monospace">${escapeXml(badgeStr)}</text>
+      const clippedBadge =
+        wrapFlowchartLines(badgeStr, Math.max(24, badgeW - 8), fszNum(8.5), 0.61, 1)[0] || badgeStr;
+      parts.push(`<g transform="translate(${badgeX}, ${pillY})">
+        <rect width="${badgeW}" height="${lanePillH}" rx="4" fill="${escapeXml(lb.color)}" fill-opacity="${isPaper ? '0.14' : '0.26'}" stroke="${escapeXml(lb.color)}" stroke-opacity="0.5" stroke-width="0.7" />
+        <text x="${badgeW / 2}" y="${(lanePillH / 2 + fszNum(8.5) * 0.34).toFixed(1)}" text-anchor="middle" fill="${escapeXml(lb.color)}" font-size="${fsz(8.5)}" font-weight="700" font-family="monospace">${escapeXml(clippedBadge)}</text>
       </g>`);
     }
     parts.push(`</g>`);
@@ -899,13 +1041,16 @@ export function renderFlowchartSvg(
 
   // Layer 1: Process Block / Module boxes
   if (!options.blockLastStepOnly) {
+    const blkFont = fszNum(9.5);
+    const blkH = Math.max(18, Math.ceil(blkFont * 1.65));
     for (const box of layoutGeometry.blockBoxes) {
-      const labelW = Math.min(box.width - 24, Math.max(120, box.name.length * 6.5 + 24));
-      const labelText = box.name.length > 42 ? `${box.name.slice(0, 40)}…` : box.name;
+      const labelW = Math.min(box.width - 24, Math.max(120, Math.ceil(box.name.length * blkFont * 0.62 + 24)));
+      const labelText =
+        wrapFlowchartLines(box.name, Math.max(40, labelW - 18), blkFont, 0.58, 1)[0] || '';
       parts.push(`<g>
         <rect x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}" rx="14" fill="${escapeXml(box.color)}" fill-opacity="${isPaper ? '0.04' : '0.06'}" stroke="${escapeXml(box.color)}" stroke-opacity="0.5" stroke-width="1.2" stroke-dasharray="6 4" />
-        <rect x="${box.x + 12}" y="${box.y - 9}" width="${labelW}" height="18" rx="5" fill="${isPaper ? '#ffffff' : '#0f172a'}" stroke="${escapeXml(box.color)}" stroke-width="1" />
-        <text x="${box.x + 20}" y="${box.y + 3}" fill="${isPaper ? '#1e293b' : '#e2e8f0'}" font-size="9.5" font-weight="700" font-family="system-ui, -apple-system, sans-serif">${escapeXml(labelText)}</text>
+        <rect x="${box.x + 12}" y="${box.y - blkH / 2}" width="${labelW}" height="${blkH}" rx="5" fill="${isPaper ? '#ffffff' : '#0f172a'}" stroke="${escapeXml(box.color)}" stroke-width="1" />
+        <text x="${box.x + 20}" y="${(box.y + blkFont * 0.34).toFixed(1)}" fill="${isPaper ? '#1e293b' : '#e2e8f0'}" font-size="${fsz(9.5)}" font-weight="700" font-family="system-ui, -apple-system, sans-serif">${escapeXml(labelText)}</text>
       </g>`);
     }
   }
@@ -928,13 +1073,15 @@ export function renderFlowchartSvg(
   }
 
   // Layer 2B: Cross-substrate Bonding Connectors
+  const bondFont = fszNum(8);
+  const bondPillH = Math.max(18, Math.ceil(bondFont * 1.75));
   for (const bc of layoutGeometry.bondConnectors) {
-    const pillW = Math.max(78, bc.label.length * 5.6 + 14);
+    const pillW = Math.max(78, Math.ceil(bc.label.length * bondFont * 0.64 + 16));
     parts.push(`<g>
       <path d="${bc.d}" fill="none" stroke="${bondStroke}" stroke-width="2.1" stroke-dasharray="6 3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#fc-arrow-bond)" />
-      <g transform="translate(${bc.labelX - pillW / 2}, ${bc.labelY - 9})">
-        <rect width="${pillW}" height="18" rx="9" fill="${isPaper ? '#eef2ff' : '#1e1b4b'}" stroke="${bondStroke}" stroke-width="1" />
-        <text x="${pillW / 2}" y="12" text-anchor="middle" fill="${isPaper ? '#4338ca' : '#c7d2fe'}" font-size="8" font-weight="700" font-family="monospace">${escapeXml(bc.label)}</text>
+      <g transform="translate(${bc.labelX - pillW / 2}, ${bc.labelY - bondPillH / 2})">
+        <rect width="${pillW}" height="${bondPillH}" rx="${bondPillH / 2}" fill="${isPaper ? '#eef2ff' : '#1e1b4b'}" stroke="${bondStroke}" stroke-width="1" />
+        <text x="${pillW / 2}" y="${(bondPillH / 2 + bondFont * 0.34).toFixed(1)}" text-anchor="middle" fill="${isPaper ? '#4338ca' : '#c7d2fe'}" font-size="${fsz(8)}" font-weight="700" font-family="monospace">${escapeXml(bc.label)}</text>
       </g>
     </g>`);
   }
@@ -943,8 +1090,8 @@ export function renderFlowchartSvg(
   for (const dm of layoutGeometry.diamonds) {
     parts.push(`<g transform="translate(${dm.cx}, ${dm.cy})">
       <path d="M 0 -13 L 15 0 L 0 13 L -15 0 Z" fill="${isPaper ? '#f5f3ff' : '#1e1b4b'}" stroke="${branchStroke}" stroke-width="1.6" />
-      <text x="0" y="3.5" text-anchor="middle" fill="${isPaper ? '#5b21b6' : '#ddd6fe'}" font-size="8.5" font-weight="700" font-family="monospace">${dm.count}×</text>
-      <text x="-21" y="3.5" text-anchor="end" fill="${isPaper ? '#6d28d9' : '#c4b5fd'}" font-size="8.5" font-weight="600" font-family="monospace">BRANCH</text>
+      <text x="0" y="3.5" text-anchor="middle" fill="${isPaper ? '#5b21b6' : '#ddd6fe'}" font-size="${fsz(8.5)}" font-weight="700" font-family="monospace">${dm.count}×</text>
+      <text x="-21" y="3.5" text-anchor="end" fill="${isPaper ? '#6d28d9' : '#c4b5fd'}" font-size="${fsz(8.5)}" font-weight="600" font-family="monospace">BRANCH</text>
     </g>`);
   }
 
@@ -1113,18 +1260,30 @@ export function renderFlowchartSvg(
       : isPaper
       ? '#475569'
       : '#94a3b8';
-    const badgeWidth = showBadge ? Math.min(138, Math.max(52, badgeText.length * 5.8 + 14)) : 0;
-    const maxTitleChars = Math.max(
-      20,
-      Math.floor((CARD_W - badgeWidth - PAD_X - (showBadge ? 18 : 6)) / 6.4)
-    );
+    const badgeFont = fszNum(8.5);
+    const badgeH = Math.max(16, Math.ceil(badgeFont * 1.65));
+    const badgeWidth = showBadge
+      ? Math.min(Math.floor(CARD_W * 0.44), Math.max(52, Math.ceil(badgeText.length * badgeFont * 0.62 + 14)))
+      : 0;
+    const clippedBadge = showBadge
+      ? wrapFlowchartLines(badgeText, Math.max(26, badgeWidth - 10), badgeFont, 0.61, 1)[0] || badgeText
+      : '';
+    const titleFont = fszNum(11);
+    const subFont = fszNum(8.8);
     const cardTitleLabel =
       isBlockCard && stage.blockName ? stage.blockName : renderStep.title;
     const rawTitle = `${stage.letter} ${cardTitleLabel}`;
+    const titleAvailW = Math.max(80, CARD_W - badgeWidth - PAD_X - (showBadge ? 18 : 6));
     const displayTitle =
-      rawTitle.length > maxTitleChars ? `${rawTitle.slice(0, maxTitleChars - 1)}…` : rawTitle;
+      wrapFlowchartLines(rawTitle, titleAvailW, titleFont, 0.57, 1)[0] || rawTitle;
 
-    const subtitleText = isBlockCard
+    const blockStepLines = isAltVariant
+      ? altVar?.blockStepLines ?? stage.blockStepLines
+      : stage.blockStepLines;
+    const hideRedundantBlockSub = Boolean(isBlockCard && blockStepLines && blockStepLines.length > 0);
+    const subtitleText = hideRedundantBlockSub
+      ? ''
+      : isBlockCard
       ? isAltVariant && altVar?.blockVariantSummary
         ? altVar.blockVariantSummary
         : stage.blockStepsSummary || ''
@@ -1135,13 +1294,16 @@ export function renderFlowchartSvg(
           isAltVariant ? undefined : stage.customSubtitle,
           renderReticle
         );
-    const displaySub =
-      subtitleText.length > 58 ? `${subtitleText.slice(0, 56)}…` : subtitleText;
-
-    const blockStepLines = isAltVariant
-      ? altVar?.blockStepLines ?? stage.blockStepLines
-      : stage.blockStepLines;
+    const subAvailW = Math.max(120, CARD_W - PAD_X * 2 + 4);
+    const maxSubChars = Math.max(8, Math.floor(subAvailW / Math.max(3.5, subFont * 0.61)));
+    const subLines = subtitleText ? wrapSvgTextLines(subtitleText, maxSubChars) : [];
+    const subLineH = Math.ceil(subFont * 1.24);
     const nodeH = laneCardH + stage.extraDescH;
+    const titleBaseY = Math.max(17, Math.min(24, Math.round(titleFont + 8)));
+    const subBaseY = Math.min(
+      Math.max(35, titleBaseY + Math.ceil(subFont * 1.18) + 2),
+      45
+    );
     parts.push(`<g transform="translate(${node.x}, ${node.y})">
       <rect width="${CARD_W}" height="${nodeH}" rx="10" fill="${cardBg}" stroke="${escapeXml(cardBorder)}" stroke-width="${
       isAltVariant || renderStep.bookmarked || stage.kind === 'substrate' || stage.variantDiffersFromBaseline
@@ -1152,22 +1314,28 @@ export function renderFlowchartSvg(
         <rect x="0" y="0" width="5" height="${nodeH}" fill="${escapeXml(accentColor)}" />`);
 
     if (showBadge) {
-      const clippedBadge = badgeText.length > 20 ? `${badgeText.slice(0, 18)}…` : badgeText;
       const badgeStroke = isAltVariant
         ? branchStroke
         : stage.variantDiffersFromBaseline
         ? lane.color
         : 'none';
-      parts.push(`<rect x="${CARD_W - badgeWidth - 10}" y="9" width="${badgeWidth}" height="16" rx="4" fill="${badgeFill}" stroke="${escapeXml(badgeStroke)}" stroke-width="0.6" />
-        <text x="${CARD_W - 10 - badgeWidth / 2}" y="20" text-anchor="middle" fill="${escapeXml(badgeTextFill)}" font-size="8.5" font-weight="700" font-family="monospace">${escapeXml(clippedBadge)}</text>`);
+      const badgeY = Math.max(6, Math.round(titleBaseY - badgeH * 0.72));
+      parts.push(`<rect x="${CARD_W - badgeWidth - 10}" y="${badgeY}" width="${badgeWidth}" height="${badgeH}" rx="4" fill="${badgeFill}" stroke="${escapeXml(badgeStroke)}" stroke-width="0.6" />
+        <text x="${CARD_W - 10 - badgeWidth / 2}" y="${(badgeY + badgeH / 2 + badgeFont * 0.34).toFixed(1)}" text-anchor="middle" fill="${escapeXml(badgeTextFill)}" font-size="${fsz(8.5)}" font-weight="700" font-family="monospace">${escapeXml(clippedBadge)}</text>`);
     }
 
     parts.push(
-      `<text x="${PAD_X - 4}" y="21" fill="${isPaper ? '#0f172a' : '#f8fafc'}" font-size="11" font-weight="700" font-family="system-ui, -apple-system, sans-serif">${escapeXml(displayTitle)}</text>`
+      `<text x="${PAD_X - 4}" y="${titleBaseY}" fill="${isPaper ? '#0f172a' : '#f8fafc'}" font-size="${fsz(11)}" font-weight="700" font-family="system-ui, -apple-system, sans-serif">${escapeXml(displayTitle)}</text>`
     );
-    if (displaySub) {
+    if (subLines.length > 0) {
+      const subTspans = subLines
+        .map(
+          (ln, li) =>
+            `<tspan x="${PAD_X - 4}" y="${subBaseY + li * subLineH}">${escapeXml(ln)}</tspan>`
+        )
+        .join('');
       parts.push(
-        `<text x="${PAD_X - 4}" y="35" fill="${isPaper ? '#64748b' : '#94a3b8'}" font-size="8.8" font-family="monospace">${escapeXml(displaySub)}</text>`
+        `<text fill="${isPaper ? '#64748b' : '#94a3b8'}" font-size="${fsz(8.8)}" font-family="monospace">${subTspans}</text>`
       );
     }
 
@@ -1205,8 +1373,13 @@ export function renderFlowchartSvg(
       parts.push(
         `<line x1="${PAD_X - 4}" y1="${laneCardH - 4}" x2="${CARD_W - PAD_X + 4}" y2="${laneCardH - 4}" stroke="${isPaper ? '#e2e8f0' : '#1e293b'}" stroke-width="1" />`
       );
-      blockStepLines.forEach((ln, lIdx) => {
-        const ly = laneCardH + 10 + lIdx * 12;
+      const blkFontNum = fszNum(8.5);
+      const lnStep = Math.max(12, Math.ceil(blkFontNum * 1.32));
+      const topPad = Math.max(12, Math.ceil(blkFontNum + 4));
+      for (let lIdx = 0; lIdx < blockStepLines.length; lIdx++) {
+        const ln = blockStepLines[lIdx];
+        const isIndented = ln.kind === 'spec' || ln.kind === 'note';
+        const ly = laneCardH + topPad + lIdx * lnStep;
         const fill =
           ln.kind === 'header'
             ? stage.blockColor || accentColor
@@ -1214,32 +1387,44 @@ export function renderFlowchartSvg(
             ? isPaper
               ? '#0f172a'
               : '#e2e8f0'
+            : ln.kind === 'note'
+            ? isPaper
+              ? '#0369a1'
+              : '#7dd3fc'
             : isPaper
             ? '#64748b'
             : '#94a3b8';
         parts.push(
-          `<text x="${PAD_X - 2}" y="${ly}" fill="${escapeXml(fill)}" font-size="${ln.kind === 'header' ? '8.2' : '8.5'}" font-weight="${ln.kind === 'header' ? '700' : ln.kind === 'step' ? '600' : '400'}" font-family="monospace">${escapeXml(ln.text)}</text>`
+          `<text x="${isIndented ? PAD_X + 6 : PAD_X - 2}" y="${ly}" fill="${escapeXml(fill)}" font-size="${fsz(ln.kind === 'header' ? 8.2 : 8.5)}" font-weight="${ln.kind === 'header' ? '700' : ln.kind === 'step' ? '600' : '400'}"${ln.kind === 'note' ? ' font-style="italic"' : ''} font-family="monospace">${escapeXml(ln.text)}</text>`
         );
-      });
+      }
     }
 
     parts.push(`</g></g>`);
   }
 
   // Layer 5: End Badges
+  const ebFont = fszNum(9.5);
   for (const eb of layoutGeometry.endBadges) {
-    const label = eb.label.length > 28 ? `${eb.label.slice(0, 26)}…` : eb.label;
+    const ebW = Math.max(eb.width, Math.ceil(Math.min(eb.label.length, 28) * ebFont * 0.62 + 24));
+    const ebH = Math.max(eb.height, Math.ceil(ebFont * 1.9));
+    const label =
+      wrapFlowchartLines(eb.label, Math.max(60, ebW - 18), ebFont, 0.61, 1)[0] || eb.label;
     parts.push(`<g transform="translate(${eb.x}, ${eb.y})">
-      <rect width="${eb.width}" height="${eb.height}" rx="${eb.height / 2}" fill="${isPaper ? '#ecfdf5' : '#064e3b'}" stroke="#10b981" stroke-width="1.4" />
-      <text x="${eb.width / 2}" y="${eb.height / 2 + 3.5}" text-anchor="middle" fill="${isPaper ? '#047857' : '#a7f3d0'}" font-size="9.5" font-weight="700" font-family="monospace">${escapeXml(label)}</text>
+      <rect width="${ebW}" height="${ebH}" rx="${ebH / 2}" fill="${isPaper ? '#ecfdf5' : '#064e3b'}" stroke="#10b981" stroke-width="1.4" />
+      <text x="${ebW / 2}" y="${(ebH / 2 + ebFont * 0.34).toFixed(1)}" text-anchor="middle" fill="${isPaper ? '#047857' : '#a7f3d0'}" font-size="${fsz(9.5)}" font-weight="700" font-family="monospace">${escapeXml(label)}</text>
     </g>`);
   }
 
   // Layer 6: Materials Legend
   if (options.showLegend && legendRows.length > 0) {
+    const legLeadX = Math.round(124 * Math.max(1, fontScale));
+    const legItemW = Math.round(165 * Math.max(1, fontScale * 0.96));
+    const legRowStep = Math.round(22 * Math.max(1, fontScale * 1.05));
+    const legFont = fszNum(10);
     parts.push(`<g transform="translate(24, ${layoutGeometry.contentHeight + 12})">`);
     parts.push(
-      `<text x="0" y="12" fill="${isPaper ? '#334155' : '#94a3b8'}" font-size="11" font-weight="700" font-family="system-ui, -apple-system, sans-serif">Materials Legend:</text>`
+      `<text x="0" y="${Math.round(fszNum(11) + 1)}" fill="${isPaper ? '#334155' : '#94a3b8'}" font-size="${fsz(11)}" font-weight="700" font-family="system-ui, -apple-system, sans-serif">Materials Legend:</text>`
     );
     legendRows.forEach((rowMats, rIdx) => {
       rowMats.forEach((mat, cIdx) => {
@@ -1247,10 +1432,12 @@ export function renderFlowchartSvg(
           options.renderMode === 'hatch'
             ? `url(#mat-fill-${escapeXml(mat.id)})`
             : escapeXml(mat.color || '#64748b');
-        const label = mat.name.length > 21 ? `${mat.name.slice(0, 19)}…` : mat.name;
-        parts.push(`<g transform="translate(${124 + cIdx * 165}, ${rIdx * 22})">
+        const label =
+          wrapFlowchartLines(mat.name, Math.max(50, legItemW - 28), legFont, 0.56, 1)[0] ||
+          mat.name;
+        parts.push(`<g transform="translate(${legLeadX + cIdx * legItemW}, ${rIdx * legRowStep})">
           <rect width="14" height="14" rx="2" fill="${fill}" stroke="${isPaper ? '#334155' : '#64748b'}" stroke-width="1" />
-          <text x="20" y="11" fill="${isPaper ? '#0f172a' : '#e2e8f0'}" font-size="10" font-family="system-ui, -apple-system, sans-serif">${escapeXml(label)}</text>
+          <text x="20" y="${Math.round(Math.max(11, legFont * 0.95 + 1))}" fill="${isPaper ? '#0f172a' : '#e2e8f0'}" font-size="${fsz(10)}" font-family="system-ui, -apple-system, sans-serif">${escapeXml(label)}</text>
         </g>`);
       });
     });
@@ -1314,7 +1501,9 @@ export function drawFlowchartToPdf(
   const py = (vy: number) => oy + vy * scale;
   const ps = (v: number) => v * scale;
 
-  const ptFont = (svgPx: number) => Math.max(3.2, Math.min(12, svgPx * scale * 72 * 0.88));
+  const fontScale = Math.max(0.7, Math.min(1.6, options.fontScale ?? 1));
+  const ptFont = (svgPx: number) =>
+    Math.max(3.2, Math.min(18, svgPx * fontScale * scale * 72 * 0.88));
 
   const substrateNameById = new Map<string, string>();
   options.substrates.forEach((s) => substrateNameById.set(s.id, s.name));
@@ -1381,13 +1570,14 @@ export function drawFlowchartToPdf(
       doc.setLineWidth(Math.max(0.004, ps(1.1)));
       doc.roundedRect(px(box.x), py(box.y), ps(box.width), ps(box.height), ps(12), ps(12), 'S');
 
-      const labelW = Math.min(box.width - 24, Math.max(120, box.name.length * 6.5 + 24));
+      const labelW = Math.min(box.width - 24, Math.max(120, box.name.length * 6.5 * Math.max(1, fontScale) + 24));
       doc.setFillColor(...hexToRgb(isPaper ? '#ffffff' : '#0f172a'));
       doc.roundedRect(px(box.x + 12), py(box.y - 9), ps(labelW), ps(18), ps(5), ps(5), 'FD');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(ptFont(9));
       doc.setTextColor(...hexToRgb(isPaper ? '#1e293b' : '#e2e8f0'));
-      doc.text(box.name.slice(0, 36), px(box.x + 18), py(box.y + 3));
+      const fittedBoxName = doc.splitTextToSize(box.name, Math.max(0.2, ps(labelW - 14)))[0] || '';
+      doc.text(fittedBoxName, px(box.x + 18), py(box.y + 3));
     }
   }
 
@@ -1437,7 +1627,7 @@ export function drawFlowchartToPdf(
   for (const bc of layoutGeometry.bondConnectors) {
     const bondCol = isPaper ? '#4f46e5' : '#818cf8';
     drawPolyline(parsePolylinePath(bc.d), bondCol, 2.0);
-    const pillW = Math.max(78, bc.label.length * 5.6 + 14);
+    const pillW = Math.max(78, bc.label.length * 5.6 * Math.max(1, fontScale) + 14);
     doc.setFillColor(...hexToRgb(isPaper ? '#eef2ff' : '#1e1b4b'));
     doc.setDrawColor(...hexToRgb(bondCol));
     doc.setLineWidth(Math.max(0.004, ps(1)));
@@ -1560,9 +1750,10 @@ export function drawFlowchartToPdf(
         ? `Δ · ${variantLabel}`
         : `ACTIVE · ${variantLabel}`
       : '';
+    let pdfBadgeW = 0;
     if (badgeText) {
-      const bw = Math.min(138, Math.max(52, badgeText.length * 5.8 + 14));
-      const bx = node.x + CARD_W - bw - 10;
+      pdfBadgeW = Math.min(CARD_W * 0.44, Math.max(52, badgeText.length * 5.8 * Math.max(1, fontScale) + 14));
+      const bx = node.x + CARD_W - pdfBadgeW - 10;
       const bFill = isAltVariant
         ? isPaper
           ? '#ede9fe'
@@ -1586,11 +1777,12 @@ export function drawFlowchartToPdf(
       doc.setFillColor(...hexToRgb(bFill));
       doc.setDrawColor(...hexToRgb(isAltVariant ? branchStrokeHex : accentColor));
       doc.setLineWidth(Math.max(0.003, ps(0.6)));
-      doc.roundedRect(px(bx), py(node.y + 9), ps(bw), ps(16), ps(4), ps(4), 'FD');
+      doc.roundedRect(px(bx), py(node.y + 9), ps(pdfBadgeW), ps(16), ps(4), ps(4), 'FD');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(ptFont(7.8));
       doc.setTextColor(...hexToRgb(bText));
-      doc.text(badgeText.slice(0, 20), px(bx + bw / 2), py(node.y + 19.5), {
+      const fittedBadge = doc.splitTextToSize(badgeText, Math.max(0.2, ps(pdfBadgeW - 8)))[0] || '';
+      doc.text(fittedBadge, px(bx + pdfBadgeW / 2), py(node.y + 19.5), {
         align: 'center',
       });
     }
@@ -1601,9 +1793,17 @@ export function drawFlowchartToPdf(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(ptFont(10.5));
     doc.setTextColor(...hexToRgb(isPaper ? '#0f172a' : '#f8fafc'));
-    doc.text(rawTitle.slice(0, badgeText ? 26 : 36), px(node.x + PAD_X - 4), py(node.y + 21));
+    const titleMaxIn = Math.max(0.2, ps(CARD_W - pdfBadgeW - PAD_X - (badgeText ? 18 : 6)));
+    const fittedTitle = doc.splitTextToSize(rawTitle, titleMaxIn)[0] || '';
+    doc.text(fittedTitle, px(node.x + PAD_X - 4), py(node.y + 21));
 
-    const subtitleText = isBlockCard
+    const blockStepLines = isAltVariant
+      ? altVar?.blockStepLines ?? stage.blockStepLines
+      : stage.blockStepLines;
+    const hideRedundantBlockSub = Boolean(isBlockCard && blockStepLines && blockStepLines.length > 0);
+    const subtitleText = hideRedundantBlockSub
+      ? ''
+      : isBlockCard
       ? isAltVariant && altVar?.blockVariantSummary
         ? altVar.blockVariantSummary
         : stage.blockStepsSummary || ''
@@ -1618,7 +1818,20 @@ export function drawFlowchartToPdf(
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(ptFont(8.2));
       doc.setTextColor(...hexToRgb(isPaper ? '#64748b' : '#94a3b8'));
-      doc.text(subtitleText.slice(0, 48), px(node.x + PAD_X - 4), py(node.y + 34));
+      const subMaxIn = Math.max(0.2, ps(CARD_W - PAD_X * 2 + 4));
+      const subLines = doc.splitTextToSize(subtitleText, subMaxIn) as string[];
+      const subLineStep = Math.max(9.5, 8.8 * fontScale * 1.24);
+      const subStartY = Math.min(
+        Math.max(35, Math.max(17, Math.min(24, Math.round(11 * fontScale + 8))) + Math.ceil(8.8 * fontScale * 1.18) + 2),
+        45
+      );
+      const maxPdfSubLines = Math.max(
+        1,
+        Math.floor(Math.max(subLineStep, laneProfile.headerH - subStartY) / subLineStep)
+      );
+      subLines.slice(0, maxPdfSubLines).forEach((ln, li) => {
+        doc.text(ln, px(node.x + PAD_X - 4), py(node.y + subStartY + li * subLineStep));
+      });
     }
 
     const stageWaferW = stage.waferWidth || 10000;
@@ -1698,6 +1911,49 @@ export function drawFlowchartToPdf(
       px(node.x + CARD_W - PAD_X),
       py(node.y + laneCardH - PAD_Y)
     );
+
+    if (blockStepLines && blockStepLines.length > 0) {
+      doc.setDrawColor(...hexToRgb(isPaper ? '#e2e8f0' : '#1e293b'));
+      doc.setLineWidth(Math.max(0.002, ps(0.8)));
+      doc.line(
+        px(node.x + PAD_X - 4),
+        py(node.y + laneCardH - 4),
+        px(node.x + CARD_W - PAD_X + 4),
+        py(node.y + laneCardH - 4)
+      );
+      const blkFontNum = 8.5 * fontScale;
+      const lnStep = Math.max(12, Math.ceil(blkFontNum * 1.32));
+      const topPad = Math.max(12, Math.ceil(blkFontNum + 4));
+      blockStepLines.forEach((ln, lIdx) => {
+        const isIndented = ln.kind === 'spec' || ln.kind === 'note';
+        const ly = node.y + laneCardH + topPad + lIdx * lnStep;
+        const fill =
+          ln.kind === 'header'
+            ? stage.blockColor || accentColor
+            : ln.kind === 'step'
+            ? isPaper
+              ? '#0f172a'
+              : '#e2e8f0'
+            : ln.kind === 'note'
+            ? isPaper
+              ? '#0369a1'
+              : '#7dd3fc'
+            : isPaper
+            ? '#64748b'
+            : '#94a3b8';
+        doc.setFont(
+          'courier',
+          ln.kind === 'header' || ln.kind === 'step'
+            ? 'bold'
+            : ln.kind === 'note'
+            ? 'italic'
+            : 'normal'
+        );
+        doc.setFontSize(ptFont(ln.kind === 'header' ? 8.2 : 8.5));
+        doc.setTextColor(...hexToRgb(fill));
+        doc.text(ln.text, px(node.x + (isIndented ? PAD_X + 6 : PAD_X - 2)), py(ly));
+      });
+    }
   }
 
   // Layer 5: End Badges

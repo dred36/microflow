@@ -10,6 +10,7 @@ import {
   ProcessProject,
   ProcessStep,
   ProcessZScalingSettings,
+  ProjectFlowchartDisplaySettings,
   ProjectSubstrate,
   CrossSectionMesh,
   RenderedPolygon,
@@ -120,6 +121,7 @@ interface MultiStepFlowViewProps {
   onUpdateProject?: (updatedProject: ProcessProject) => void;
   onOpenBatchExport?: () => void;
   onOpenBevelSimulator?: () => void;
+  onSaveFlowchartDisplaySettings?: (settings: ProjectFlowchartDisplaySettings) => void;
   onClose: () => void;
 }
 
@@ -227,6 +229,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
   onUpdateProject,
   onOpenBatchExport,
   onOpenBevelSimulator,
+  onSaveFlowchartDisplaySettings,
   onClose,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -284,32 +287,190 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
   const flowVariants = effectiveProject.flowVariants || [];
   const activeFlowVariantId = effectiveProject.activeFlowVariantId;
 
-  const [flowMode, setFlowMode] = useState<FlowchartMode>('vertical');
-  const [snakeCols, setSnakeCols] = useState<number>(3);
-  const [viewScaleMode, setViewScaleMode] = useState<'fit' | 'fit-width' | 'manual'>(() =>
-    typeof window !== 'undefined' && window.innerWidth < 768 ? 'fit-width' : 'manual'
-  );
-  const [manualScale, setManualScale] = useState<number>(1);
+  const [initialDisplaySettings] = useState<ProjectFlowchartDisplaySettings>(() => {
+    const saved = project?.flowchartDisplaySettings ?? flow.flowchartDisplaySettings;
+    return saved && typeof saved === 'object' ? saved : {};
+  });
+
+  const [flowMode, setFlowMode] = useState<FlowchartMode>(() => {
+    const m = initialDisplaySettings.flowMode;
+    return m === 'vertical' || m === 'horizontal' || m === 'snake-2' || m === 'snake-3'
+      ? m
+      : 'vertical';
+  });
+  const [snakeCols, setSnakeCols] = useState<number>(() => {
+    const c = initialDisplaySettings.snakeCols;
+    return typeof c === 'number' && Number.isFinite(c)
+      ? Math.max(2, Math.min(12, Math.round(c)))
+      : 3;
+  });
+  const [viewScaleMode, setViewScaleMode] = useState<'fit' | 'fit-width' | 'manual'>(() => {
+    const vm = initialDisplaySettings.viewScaleMode;
+    if (vm === 'fit' || vm === 'fit-width' || vm === 'manual') return vm;
+    return typeof window !== 'undefined' && window.innerWidth < 768 ? 'fit-width' : 'manual';
+  });
+  const [manualScale, setManualScale] = useState<number>(() => {
+    const ms = initialDisplaySettings.manualScale;
+    return typeof ms === 'number' && Number.isFinite(ms)
+      ? Math.max(0.1, Math.min(2.5, Math.round(ms * 100) / 100))
+      : 1;
+  });
   const [showMobileControls, setShowMobileControls] = useState<boolean>(false);
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 1200, h: 800 });
   const [chartCardHeight, setChartCardHeight] = useState<number>(0);
-  const [theme, setTheme] = useState<'dark' | 'paper'>('paper');
-  const [showParallelFlows, setShowParallelFlows] = useState<boolean>(
-    () => hasMultipleSubstrates
+  const [theme, setTheme] = useState<'dark' | 'paper'>(() =>
+    initialDisplaySettings.theme === 'dark' || initialDisplaySettings.theme === 'paper'
+      ? initialDisplaySettings.theme
+      : 'paper'
+  );
+  const [showParallelFlows, setShowParallelFlows] = useState<boolean>(() =>
+    typeof initialDisplaySettings.showParallelFlows === 'boolean'
+      ? initialDisplaySettings.showParallelFlows
+      : hasMultipleSubstrates
   );
   // 'live' = active flow; 'compare-all' = parallel lanes for all ProcessFlowVariants; or specific flowVariantId
-  const [flowVariantView, setFlowVariantView] = useState<string>('live');
-  const [showVariants, setShowVariants] = useState<boolean>(true);
-  const [showToolInfo, setShowToolInfo] = useState<boolean>(true);
+  const [flowVariantView, setFlowVariantView] = useState<string>(() => {
+    const saved = initialDisplaySettings.flowVariantView;
+    if (!saved) return 'live';
+    if (saved === 'live' || saved === 'compare-all') return saved;
+    return flowVariants.some((fv) => fv.id === saved) ? saved : 'live';
+  });
+  const [showVariants, setShowVariants] = useState<boolean>(
+    () => initialDisplaySettings.showVariants ?? true
+  );
+  const [showToolInfo, setShowToolInfo] = useState<boolean>(
+    () => initialDisplaySettings.showToolInfo ?? true
+  );
   const [showLegend] = useState<boolean>(true);
-  const [includeSubstrateFrame, setIncludeSubstrateFrame] = useState<boolean>(true);
-  const [milestonesOnly, setMilestonesOnly] = useState<boolean>(false);
-  const [blockLastStepOnly, setBlockLastStepOnly] = useState<boolean>(false);
-  const [includeBlockStepsDesc, setIncludeBlockStepsDesc] = useState<boolean>(false);
-  const [renderMode, setRenderMode] = useState<'hatch' | 'solid'>(defaultRenderMode);
-  const [showOutlines, setShowOutlines] = useState<boolean>(defaultShowOutlines);
-  const [chartSource, setChartSource] = useState<'slice' | 'bevel'>('slice');
-  const [showBevelWarnings, setShowBevelWarnings] = useState<boolean>(false);
+  const [includeSubstrateFrame, setIncludeSubstrateFrame] = useState<boolean>(
+    () => initialDisplaySettings.includeSubstrateFrame ?? true
+  );
+  const [milestonesOnly, setMilestonesOnly] = useState<boolean>(
+    () => initialDisplaySettings.milestonesOnly ?? false
+  );
+  const [blockLastStepOnly, setBlockLastStepOnly] = useState<boolean>(
+    () => initialDisplaySettings.blockLastStepOnly ?? false
+  );
+  const [includeBlockStepsDesc, setIncludeBlockStepsDesc] = useState<boolean>(
+    () => initialDisplaySettings.includeBlockStepsDesc ?? false
+  );
+  const [renderMode, setRenderMode] = useState<'hatch' | 'solid'>(() =>
+    initialDisplaySettings.renderMode === 'hatch' || initialDisplaySettings.renderMode === 'solid'
+      ? initialDisplaySettings.renderMode
+      : defaultRenderMode
+  );
+  const [showOutlines, setShowOutlines] = useState<boolean>(
+    () => initialDisplaySettings.showOutlines ?? defaultShowOutlines
+  );
+  const [chartSource, setChartSource] = useState<'slice' | 'bevel'>(() =>
+    initialDisplaySettings.chartSource === 'slice' || initialDisplaySettings.chartSource === 'bevel'
+      ? initialDisplaySettings.chartSource
+      : 'slice'
+  );
+  const [showBevelWarnings, setShowBevelWarnings] = useState<boolean>(
+    () => initialDisplaySettings.showBevelWarnings ?? false
+  );
+  const [fontScale, setFontScale] = useState<number>(() => {
+    const v = initialDisplaySettings.fontScale;
+    return typeof v === 'number' && Number.isFinite(v)
+      ? Math.max(0.75, Math.min(1.5, v))
+      : 1;
+  });
+  const fs = (base: number) => String(+(base * fontScale).toFixed(2));
+
+  // Persist display settings inside the current project (debounced + flushed on close)
+  const onSaveFlowchartDisplaySettingsRef = useRef(onSaveFlowchartDisplaySettings);
+  onSaveFlowchartDisplaySettingsRef.current = onSaveFlowchartDisplaySettings;
+  const latestDisplaySettingsRef = useRef<ProjectFlowchartDisplaySettings>({
+    flowMode,
+    snakeCols,
+    viewScaleMode,
+    manualScale,
+    theme,
+    showParallelFlows: hasMultipleSubstrates
+      ? showParallelFlows
+      : initialDisplaySettings.showParallelFlows,
+    flowVariantView,
+    showVariants,
+    showToolInfo,
+    includeSubstrateFrame,
+    milestonesOnly,
+    blockLastStepOnly,
+    includeBlockStepsDesc,
+    renderMode,
+    showOutlines,
+    chartSource,
+    showBevelWarnings,
+    fontScale,
+  });
+  latestDisplaySettingsRef.current = {
+    flowMode,
+    snakeCols,
+    viewScaleMode,
+    manualScale,
+    theme,
+    showParallelFlows: hasMultipleSubstrates
+      ? showParallelFlows
+      : initialDisplaySettings.showParallelFlows,
+    flowVariantView,
+    showVariants,
+    showToolInfo,
+    includeSubstrateFrame,
+    milestonesOnly,
+    blockLastStepOnly,
+    includeBlockStepsDesc,
+    renderMode,
+    showOutlines,
+    chartSource,
+    showBevelWarnings,
+    fontScale,
+  };
+  const didMountPersistRef = useRef(false);
+  const hasPendingPersistRef = useRef(false);
+
+  useEffect(() => {
+    if (!didMountPersistRef.current) {
+      didMountPersistRef.current = true;
+      return;
+    }
+    if (!onSaveFlowchartDisplaySettingsRef.current) return;
+    hasPendingPersistRef.current = true;
+    const timer = window.setTimeout(() => {
+      hasPendingPersistRef.current = false;
+      onSaveFlowchartDisplaySettingsRef.current?.(latestDisplaySettingsRef.current);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [
+    flowMode,
+    snakeCols,
+    viewScaleMode,
+    manualScale,
+    theme,
+    showParallelFlows,
+    hasMultipleSubstrates,
+    initialDisplaySettings.showParallelFlows,
+    flowVariantView,
+    showVariants,
+    showToolInfo,
+    includeSubstrateFrame,
+    milestonesOnly,
+    blockLastStepOnly,
+    includeBlockStepsDesc,
+    renderMode,
+    showOutlines,
+    chartSource,
+    showBevelWarnings,
+    fontScale,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (hasPendingPersistRef.current && onSaveFlowchartDisplaySettingsRef.current) {
+        hasPendingPersistRef.current = false;
+        onSaveFlowchartDisplaySettingsRef.current(latestDisplaySettingsRef.current);
+      }
+    };
+  }, []);
 
   const [internalZScale, setInternalZScale] = useState<number>(2.0);
   const zScale = zScaleProp ?? internalZScale;
@@ -806,6 +967,15 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                 activeVar.id !== baselineVarId
             );
 
+        const blkFontNum = 8.5 * fontScale;
+        const maxBlockChars = Math.max(
+          14,
+          Math.floor((CARD_W - PAD_X * 2 - 4) / Math.max(3.5, blkFontNum * 0.62))
+        );
+        const maxBlockIndentedChars = Math.max(
+          12,
+          Math.floor((CARD_W - PAD_X * 2 - 12) / Math.max(3.5, blkFontNum * 0.62))
+        );
         const buildBlockStepLines = (
           entries: typeof blockEntries
         ): NonNullable<FlowchartStage['blockStepLines']> => {
@@ -844,19 +1014,19 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
             const specText = matLabel ? `${matLabel} · ${baseSpec}` : baseSpec;
             const titleLine = `${bIdx + 1}. ${bStep.title}`;
             const combinedOneLine = `${titleLine} · ${specText}`;
-            if (combinedOneLine.length <= 66) {
+            if (combinedOneLine.length <= maxBlockChars) {
               lines.push({ text: combinedOneLine, kind: 'step' });
             } else {
-              wrapSvgTextLines(titleLine, 66).forEach((ln) =>
+              wrapSvgTextLines(titleLine, maxBlockChars).forEach((ln) =>
                 lines.push({ text: ln, kind: 'step' })
               );
-              wrapSvgTextLines(`   ${specText}`, 68).forEach((ln) =>
+              wrapSvgTextLines(specText, maxBlockIndentedChars).forEach((ln) =>
                 lines.push({ text: ln, kind: 'spec' })
               );
             }
             const noteText = bStep.notes?.trim();
             if (noteText) {
-              wrapSvgTextLines(`   Note: ${noteText}`, 68).forEach((ln) =>
+              wrapSvgTextLines(`Note: ${noteText}`, maxBlockIndentedChars).forEach((ln) =>
                 lines.push({ text: ln, kind: 'note' })
               );
             }
@@ -956,7 +1126,9 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
           }
         }
 
-        const extraDescH = maxLineCount > 0 ? 14 + maxLineCount * 12 + 8 : 0;
+        const blkLnStep = Math.max(12, Math.ceil(blkFontNum * 1.32));
+        const blkTopPad = Math.max(12, Math.ceil(blkFontNum + 4));
+        const extraDescH = maxLineCount > 0 ? blkTopPad + maxLineCount * blkLnStep + 10 : 0;
 
         const bondSourceLabel =
           step.type === 'bonding' &&
@@ -1003,6 +1175,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
       thicknessUnit,
       formatStepSubtitle,
       substrateNameById,
+      fontScale,
     ]
   );
 
@@ -1213,7 +1386,51 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
       const availPolyH = zConfig.zAspect1to1
         ? Math.round(Math.max(48, Math.min(460, trueAspectPolyH)))
         : Math.round(BASE_AVAIL_POLY_H * Math.max(0.35, zConfig.zScale / 2.0));
-      const cardH = CARD_HEADER_H + availPolyH + PAD_Y;
+      const subFontNum = 8.8 * fontScale;
+      const titleFontNum = 11 * fontScale;
+      const subLineH = Math.ceil(subFontNum * 1.24);
+      const cardTitleY = Math.max(17, Math.min(24, Math.round(titleFontNum + 8)));
+      const cardSubY = Math.min(
+        Math.max(35, cardTitleY + Math.ceil(subFontNum * 1.18) + 2),
+        45
+      );
+      const maxSubChars = Math.max(
+        8,
+        Math.floor((CARD_W - PAD_X * 2 + 4) / Math.max(3.5, subFontNum * 0.61))
+      );
+      let maxSubLines = 0;
+      const measureSub = (text: string) => {
+        if (!text) return;
+        const lines = wrapSvgTextLines(text, maxSubChars);
+        if (lines.length > maxSubLines) maxSubLines = lines.length;
+      };
+      lane.stages.forEach((st) => {
+        const isBlockCard = Boolean(blockLastStepOnly && st.blockName);
+        if (isBlockCard) {
+          const hasTrunkList = Boolean(st.blockStepLines && st.blockStepLines.length > 0);
+          if (!hasTrunkList) {
+            measureSub(st.blockStepsSummary || '');
+          }
+          st.altVariants.forEach((av) => {
+            const hasVarList = Boolean(
+              (av.blockStepLines && av.blockStepLines.length > 0) || hasTrunkList
+            );
+            if (!hasVarList) {
+              measureSub(av.blockVariantSummary || st.blockStepsSummary || '');
+            }
+          });
+        } else if (showToolInfo) {
+          measureSub(formatStepSubtitle(st.step, st.customSubtitle, st.reticleName));
+          st.altVariants.forEach((av) =>
+            measureSub(formatStepSubtitle(av.step, undefined, av.reticleName))
+          );
+        }
+      });
+      const headerH =
+        maxSubLines > 0
+          ? Math.max(CARD_HEADER_H, cardSubY + (maxSubLines - 1) * subLineH + 12)
+          : CARD_HEADER_H;
+      const cardH = headerH + availPolyH + PAD_Y;
 
       const sharedZTransform = computePiecewiseZTransform({
         mode: zConfig.piecewiseMode,
@@ -1255,6 +1472,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
         zConfig,
         bounds,
         availPolyH,
+        headerH,
         cardH,
         isTrueAspectClamped,
         sharedZTransform,
@@ -1268,6 +1486,10 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
     activeZConfig,
     getZConfigForSubstrate,
     waferWidth,
+    fontScale,
+    blockLastStepOnly,
+    showToolInfo,
+    formatStepSubtitle,
   ]);
 
   const lanes = useMemo<FlowchartLane[]>(
@@ -1681,20 +1903,26 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
   // Wrapped Materials Legend computation
   const legendLayout = useMemo(() => {
     if (!showLegend || allUsedMaterials.length === 0) {
-      return { rows: [], height: 0 };
+      return { rows: [], height: 0, itemW: 165, rowStep: 22, leadX: 124 };
     }
-    const itemW = 165;
-    const usableW = Math.max(320, layoutGeometry.contentWidth - 150);
+    const legScale = Math.max(1, fontScale);
+    const itemW = Math.round(165 * Math.max(1, fontScale * 0.96));
+    const leadX = Math.round(124 * legScale);
+    const usableW = Math.max(260, layoutGeometry.contentWidth - (leadX + 26));
     const itemsPerRow = Math.max(1, Math.floor(usableW / itemW));
     const rows: typeof allUsedMaterials[] = [];
     for (let i = 0; i < allUsedMaterials.length; i += itemsPerRow) {
       rows.push(allUsedMaterials.slice(i, i + itemsPerRow));
     }
+    const rowStep = Math.round(22 * Math.max(1, fontScale * 1.05));
     return {
       rows,
-      height: rows.length * 22 + 34,
+      height: rows.length * rowStep + Math.round(34 * Math.max(1, fontScale * 0.88)),
+      itemW,
+      rowStep,
+      leadX,
     };
-  }, [showLegend, allUsedMaterials, layoutGeometry.contentWidth]);
+  }, [showLegend, allUsedMaterials, layoutGeometry.contentWidth, fontScale]);
 
   const masterSvgWidth = layoutGeometry.contentWidth;
   const masterSvgHeight = layoutGeometry.contentHeight + legendLayout.height;
@@ -2579,6 +2807,47 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
               <FileText className="w-3.5 h-3.5" />
               <span className="hidden lg:inline">Specs</span>
             </button>
+            <div
+              className="inline-flex items-center h-full px-0.5 gap-0.5 bg-slate-800/80"
+              title="Adjust chart font size (click % to reset to 100%)"
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  setFontScale((v) => Math.max(0.75, +(v - 0.1).toFixed(2)))
+                }
+                disabled={fontScale <= 0.75}
+                className="px-1.5 h-full text-[10.5px] font-semibold text-slate-300 hover:text-white hover:bg-slate-700/60 disabled:opacity-35 transition-colors"
+                aria-label="Decrease font size"
+                title="Decrease font size"
+              >
+                A−
+              </button>
+              <button
+                type="button"
+                onClick={() => setFontScale(1)}
+                className={`px-1 h-full text-[10.5px] font-mono tabular-nums transition-colors ${
+                  Math.abs(fontScale - 1) > 0.005
+                    ? 'text-sky-300 font-semibold'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+                title="Reset font size to 100%"
+              >
+                {Math.round(fontScale * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setFontScale((v) => Math.min(1.5, +(v + 0.1).toFixed(2)))
+                }
+                disabled={fontScale >= 1.5}
+                className="px-1.5 h-full text-[10.5px] font-semibold text-slate-300 hover:text-white hover:bg-slate-700/60 disabled:opacity-35 transition-colors"
+                aria-label="Increase font size"
+                title="Increase font size"
+              >
+                A+
+              </button>
+            </div>
           </div>
 
           {/* 5. Scale & Z-Axis Group (Per-Substrate in Parallel Flows Mode) */}
@@ -3063,24 +3332,35 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
 
             {/* Layer 0: Multi-Substrate / Multi-Variant Parallel Lane Swimlanes */}
             {layoutGeometry.laneBoxes.map((lb) => {
+              const pScale = Math.max(1, fontScale);
               const headerInnerW = Math.max(220, lb.width - 24);
               const badgeStr = lb.badgeText || '';
-              const badgeW = badgeStr ? Math.min(130, Math.max(48, badgeStr.length * 6 + 14)) : 0;
+              const badgeW = badgeStr
+                ? Math.min(175, Math.max(48, Math.ceil(badgeStr.length * 6 * pScale + 14)))
+                : 0;
               const zStr = lb.zBadgeText || '';
-              const zW = zStr ? Math.min(148, Math.max(66, zStr.length * 5.6 + 14)) : 0;
+              const zW = zStr
+                ? Math.min(195, Math.max(66, Math.ceil(zStr.length * 5.6 * pScale + 14)))
+                : 0;
               const subStr = lb.subBadgeText || '';
-              const subW = subStr ? Math.min(115, Math.max(44, subStr.length * 5.8 + 14)) : 0;
+              const subW = subStr
+                ? Math.min(155, Math.max(44, Math.ceil(subStr.length * 5.8 * pScale + 14)))
+                : 0;
               const rightPillsW =
                 badgeW +
                 (zW ? zW + (badgeW ? 5 : 0) : 0) +
                 (subW ? subW + (badgeW || zW ? 5 : 0) : 0);
+              const lanePillH = Math.max(18, Math.ceil(8.5 * fontScale * 1.6));
+              const laneHeaderH = Math.max(30, lanePillH + 10);
+              const laneHeaderMidY = lb.y + 8 + laneHeaderH / 2;
+              const lanePillY = laneHeaderMidY - lanePillH / 2;
               const maxTitleChars = Math.max(
-                10,
-                Math.floor((headerInnerW - 28 - rightPillsW - 10) / 6.6)
+                8,
+                Math.floor((headerInnerW - 28 - rightPillsW - 12) / Math.max(4.5, 6.6 * fontScale))
               );
               const displayLaneTitle =
                 lb.title.length > maxTitleChars
-                  ? `${lb.title.slice(0, Math.max(8, maxTitleChars - 1))}…`
+                  ? `${lb.title.slice(0, Math.max(6, maxTitleChars - 1))}…`
                   : lb.title;
               const clickableHeader = Boolean(lb.flowVariantId || lb.substrateId);
               const isZTarget = Boolean(
@@ -3124,19 +3404,19 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                       x={lb.x + 12}
                       y={lb.y + 8}
                       width={headerInnerW}
-                      height="30"
+                      height={laneHeaderH}
                       rx="8"
                       fill={theme === 'paper' ? '#ffffff' : '#0f172a'}
                       stroke={lb.color}
                       strokeOpacity="0.55"
                       strokeWidth="1"
                     />
-                    <circle cx={lb.x + 24} cy={lb.y + 23} r="4.5" fill={lb.color} />
+                    <circle cx={lb.x + 24} cy={laneHeaderMidY} r="4.5" fill={lb.color} />
                     <text
                       x={lb.x + 35}
-                      y={lb.y + 27}
+                      y={+(laneHeaderMidY + 11 * fontScale * 0.35).toFixed(1)}
                       fill={theme === 'paper' ? '#0f172a' : '#f8fafc'}
-                      fontSize="11"
+                      fontSize={fs(11)}
                       fontWeight="700"
                       fontFamily="Plus Jakarta Sans, sans-serif"
                     >
@@ -3144,30 +3424,32 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                     </text>
 
                     {subStr && (
-                      <g transform={`translate(${subBadgeX}, ${lb.y + 14})`}>
+                      <g transform={`translate(${subBadgeX}, ${lanePillY})`}>
                         <rect
                           width={subW}
-                          height="18"
+                          height={lanePillH}
                           rx="4"
                           fill={theme === 'paper' ? '#f1f5f9' : '#1e293b'}
                         />
                         <text
                           x={subW / 2}
-                          y="12.5"
+                          y={+(lanePillH / 2 + 8.5 * fontScale * 0.34).toFixed(1)}
                           textAnchor="middle"
                           fill={theme === 'paper' ? '#475569' : '#cbd5e1'}
-                          fontSize="8.5"
+                          fontSize={fs(8.5)}
                           fontWeight="600"
                           fontFamily="JetBrains Mono, monospace"
                         >
-                          {subStr.length > 16 ? `${subStr.slice(0, 14)}…` : subStr}
+                          {subStr.length > Math.max(6, Math.floor((subW - 8) / Math.max(3.5, 8.5 * fontScale * 0.61)))
+                            ? `${subStr.slice(0, Math.max(5, Math.floor((subW - 8) / Math.max(3.5, 8.5 * fontScale * 0.61)) - 1))}…`
+                            : subStr}
                         </text>
                       </g>
                     )}
 
                     {zStr && (
                       <g
-                        transform={`translate(${zBadgeX}, ${lb.y + 14})`}
+                        transform={`translate(${zBadgeX}, ${lanePillY})`}
                         className="cursor-pointer"
                         onClick={(e) => {
                           e.stopPropagation();
@@ -3179,7 +3461,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                         <title>Click to adjust Z-scale and Shared Y for this substrate</title>
                         <rect
                           width={zW}
-                          height="18"
+                          height={lanePillH}
                           rx="4"
                           fill={
                             isZTarget
@@ -3201,7 +3483,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                         />
                         <text
                           x={zW / 2}
-                          y="12.5"
+                          y={+(lanePillH / 2 + 8 * fontScale * 0.34).toFixed(1)}
                           textAnchor="middle"
                           fill={
                             isZTarget
@@ -3212,20 +3494,22 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                               ? '#475569'
                               : '#cbd5e1'
                           }
-                          fontSize="8"
+                          fontSize={fs(8)}
                           fontWeight="600"
                           fontFamily="JetBrains Mono, monospace"
                         >
-                          {zStr.length > 24 ? `${zStr.slice(0, 22)}…` : zStr}
+                          {zStr.length > Math.max(8, Math.floor((zW - 8) / Math.max(3.5, 8 * fontScale * 0.61)))
+                            ? `${zStr.slice(0, Math.max(7, Math.floor((zW - 8) / Math.max(3.5, 8 * fontScale * 0.61)) - 1))}…`
+                            : zStr}
                         </text>
                       </g>
                     )}
 
                     {badgeStr && (
-                      <g transform={`translate(${badgeX}, ${lb.y + 14})`}>
+                      <g transform={`translate(${badgeX}, ${lanePillY})`}>
                         <rect
                           width={badgeW}
-                          height="18"
+                          height={lanePillH}
                           rx="4"
                           fill={lb.color}
                           fillOpacity={theme === 'paper' ? '0.14' : '0.26'}
@@ -3235,14 +3519,16 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                         />
                         <text
                           x={badgeW / 2}
-                          y="12.5"
+                          y={+(lanePillH / 2 + 8.5 * fontScale * 0.34).toFixed(1)}
                           textAnchor="middle"
                           fill={lb.color}
-                          fontSize="8.5"
+                          fontSize={fs(8.5)}
                           fontWeight="700"
                           fontFamily="JetBrains Mono, monospace"
                         >
-                          {badgeStr.length > 18 ? `${badgeStr.slice(0, 16)}…` : badgeStr}
+                          {badgeStr.length > Math.max(6, Math.floor((badgeW - 8) / Math.max(3.5, 8.5 * fontScale * 0.61)))
+                            ? `${badgeStr.slice(0, Math.max(5, Math.floor((badgeW - 8) / Math.max(3.5, 8.5 * fontScale * 0.61)) - 1))}…`
+                            : badgeStr}
                         </text>
                       </g>
                     )}
@@ -3267,26 +3553,43 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                   strokeWidth="1.2"
                   strokeDasharray="6 4"
                 />
-                <rect
-                  x={box.x + 12}
-                  y={box.y - 9}
-                  width={Math.min(box.width - 24, Math.max(120, box.name.length * 6.5 + 24))}
-                  height="18"
-                  rx="5"
-                  fill={theme === 'paper' ? '#ffffff' : '#0f172a'}
-                  stroke={box.color}
-                  strokeWidth="1"
-                />
-                <text
-                  x={box.x + 20}
-                  y={box.y + 3}
-                  fill={theme === 'paper' ? '#1e293b' : '#e2e8f0'}
-                  fontSize="9.5"
-                  fontWeight="700"
-                  fontFamily="Plus Jakarta Sans, sans-serif"
-                >
-                  {box.name.length > 42 ? `${box.name.slice(0, 40)}…` : box.name}
-                </text>
+                {(() => {
+                  const blkFont = 9.5 * fontScale;
+                  const blkH = Math.max(18, Math.ceil(blkFont * 1.65));
+                  const blkW = Math.min(
+                    box.width - 24,
+                    Math.max(120, Math.ceil(box.name.length * blkFont * 0.62 + 24))
+                  );
+                  const maxBlkChars = Math.max(8, Math.floor((blkW - 18) / Math.max(4, blkFont * 0.58)));
+                  const blkLabel =
+                    box.name.length > maxBlkChars
+                      ? `${box.name.slice(0, maxBlkChars - 1)}…`
+                      : box.name;
+                  return (
+                    <>
+                      <rect
+                        x={box.x + 12}
+                        y={box.y - blkH / 2}
+                        width={blkW}
+                        height={blkH}
+                        rx="5"
+                        fill={theme === 'paper' ? '#ffffff' : '#0f172a'}
+                        stroke={box.color}
+                        strokeWidth="1"
+                      />
+                      <text
+                        x={box.x + 20}
+                        y={+(box.y + blkFont * 0.34).toFixed(1)}
+                        fill={theme === 'paper' ? '#1e293b' : '#e2e8f0'}
+                        fontSize={fs(9.5)}
+                        fontWeight="700"
+                        fontFamily="Plus Jakarta Sans, sans-serif"
+                      >
+                        {blkLabel}
+                      </text>
+                    </>
+                  );
+                })()}
               </g>
             ))}
 
@@ -3337,7 +3640,9 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
 
             {/* Layer 2B: Cross-Substrate Wafer Bonding Bridge Connectors */}
             {layoutGeometry.bondConnectors.map((bc) => {
-              const pillW = Math.max(78, bc.label.length * 5.6 + 14);
+              const pillFontNum = 8 * fontScale;
+              const pillW = Math.max(78, bc.label.length * 5.6 * Math.max(1, fontScale) + 14);
+              const pillH = Math.max(18, Math.ceil(pillFontNum * 1.75));
               return (
                 <g key={bc.id}>
                   <path
@@ -3350,21 +3655,21 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                     strokeLinejoin="round"
                     markerEnd="url(#fc-arrow-bond)"
                   />
-                  <g transform={`translate(${bc.labelX - pillW / 2}, ${bc.labelY - 9})`}>
+                  <g transform={`translate(${bc.labelX - pillW / 2}, ${bc.labelY - pillH / 2})`}>
                     <rect
                       width={pillW}
-                      height="18"
-                      rx="9"
+                      height={pillH}
+                      rx={pillH / 2}
                       fill={theme === 'paper' ? '#eef2ff' : '#1e1b4b'}
                       stroke={bondStrokeColor}
                       strokeWidth="1"
                     />
                     <text
                       x={pillW / 2}
-                      y="12"
+                      y={pillH / 2 + pillFontNum * 0.35}
                       textAnchor="middle"
                       fill={theme === 'paper' ? '#4338ca' : '#c7d2fe'}
-                      fontSize="8"
+                      fontSize={fs(8)}
                       fontWeight="700"
                       fontFamily="JetBrains Mono, monospace"
                     >
@@ -3389,7 +3694,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                   y="3.5"
                   textAnchor="middle"
                   fill={theme === 'paper' ? '#5b21b6' : '#ddd6fe'}
-                  fontSize="8.5"
+                  fontSize={fs(8.5)}
                   fontWeight="700"
                   fontFamily="JetBrains Mono, monospace"
                 >
@@ -3400,7 +3705,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                   y="3.5"
                   textAnchor="end"
                   fill={theme === 'paper' ? '#6d28d9' : '#c4b5fd'}
-                  fontSize="8.5"
+                  fontSize={fs(8.5)}
                   fontWeight="600"
                   fontFamily="JetBrains Mono, monospace"
                 >
@@ -3579,12 +3884,25 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                 ? '#475569'
                 : '#94a3b8';
 
+              const badgeFontNum = 8.5 * fontScale;
+              const badgeHNum = Math.max(16, Math.ceil(badgeFontNum * 1.65));
               const badgeWidth = showBadge
-                ? Math.min(138, Math.max(52, badgeText.length * 5.8 + 14))
+                ? Math.min(Math.floor(CARD_W * 0.44), Math.max(52, Math.ceil(badgeText.length * badgeFontNum * 0.62 + 14)))
                 : 0;
+              const maxBadgeChars = Math.max(5, Math.floor((badgeWidth - 10) / Math.max(3.5, badgeFontNum * 0.61)));
+              const clippedCardBadge = showBadge
+                ? badgeText.length > maxBadgeChars
+                  ? `${badgeText.slice(0, maxBadgeChars - 1)}…`
+                  : badgeText
+                : '';
+              const titleFontNum = 11 * fontScale;
+              const subFontNum = 8.8 * fontScale;
               const maxTitleChars = Math.max(
-                20,
-                Math.floor((CARD_W - badgeWidth - PAD_X - (showBadge ? 18 : 6)) / 6.4)
+                8,
+                Math.floor(
+                  (CARD_W - badgeWidth - PAD_X - (showBadge ? 18 : 6)) /
+                    Math.max(4.5, titleFontNum * 0.58)
+                )
               );
               const cardTitleLabel =
                 isBlockCard && stage.blockName ? stage.blockName : renderStep.title;
@@ -3597,6 +3915,12 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                 rawTitleText.length > maxTitleChars
                   ? `${rawTitleText.slice(0, maxTitleChars - 1)}…`
                   : rawTitleText;
+              const cardTitleY = Math.max(17, Math.min(24, Math.round(titleFontNum + 8)));
+              const cardSubY = Math.min(
+                Math.max(35, cardTitleY + Math.ceil(subFontNum * 1.18) + 2),
+                45
+              );
+              const cardBadgeY = Math.max(6, Math.round(cardTitleY - badgeHNum * 0.72));
               const subtitleText = isBlockCard
                 ? isAltVariant && altVar?.blockVariantSummary
                   ? altVar.blockVariantSummary
@@ -3680,9 +4004,9 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                       <>
                         <rect
                           x={CARD_W - badgeWidth - 10}
-                          y="9"
+                          y={cardBadgeY}
                           width={badgeWidth}
-                          height="16"
+                          height={badgeHNum}
                           rx="4"
                           fill={badgeFill}
                           stroke={
@@ -3696,14 +4020,14 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                         />
                         <text
                           x={CARD_W - 10 - badgeWidth / 2}
-                          y="20"
+                          y={+(cardBadgeY + badgeHNum / 2 + badgeFontNum * 0.34).toFixed(1)}
                           textAnchor="middle"
                           fill={badgeTextFill}
-                          fontSize="8.5"
+                          fontSize={fs(8.5)}
                           fontWeight="700"
                           fontFamily="JetBrains Mono, monospace"
                         >
-                          {badgeText.length > 20 ? `${badgeText.slice(0, 18)}…` : badgeText}
+                          {clippedCardBadge}
                         </text>
                       </>
                     )}
@@ -3711,29 +4035,43 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                     {/* Node Title */}
                     <text
                       x={PAD_X - 4}
-                      y="21"
+                      y={cardTitleY}
                       fill={theme === 'paper' ? '#0f172a' : '#f8fafc'}
-                      fontSize="11"
+                      fontSize={fs(11)}
                       fontWeight="700"
                       fontFamily="Plus Jakarta Sans, sans-serif"
                     >
                       {displayTitleText}
                     </text>
 
-                    {/* Subtitle / Process Specs (replaced by block steps list in By Block mode) */}
-                    {(isBlockCard ? Boolean(subtitleText) : showToolInfo) && (
-                      <text
-                        x={PAD_X - 4}
-                        y="35"
-                        fill={theme === 'paper' ? '#64748b' : '#94a3b8'}
-                        fontSize="8.8"
-                        fontFamily="JetBrains Mono, monospace"
-                      >
-                        {subtitleText.length > 58
-                          ? `${subtitleText.slice(0, 56)}…`
-                          : subtitleText}
-                      </text>
-                    )}
+                    {/* Subtitle / Process Specs (hidden in By Block mode when step details list is visible) */}
+                    {(isBlockCard
+                      ? Boolean(subtitleText) && !(blockStepLines && blockStepLines.length > 0)
+                      : showToolInfo) && (() => {
+                      const maxSubChars = Math.max(
+                        8,
+                        Math.floor((CARD_W - PAD_X * 2 + 4) / Math.max(3.5, subFontNum * 0.61))
+                      );
+                      const subLines = wrapSvgTextLines(subtitleText, maxSubChars);
+                      const subLineH = Math.ceil(subFontNum * 1.24);
+                      return (
+                        <text
+                          fill={theme === 'paper' ? '#64748b' : '#94a3b8'}
+                          fontSize={fs(8.8)}
+                          fontFamily="JetBrains Mono, monospace"
+                        >
+                          {subLines.map((ln, li) => (
+                            <tspan
+                              key={li}
+                              x={PAD_X - 4}
+                              y={cardSubY + li * subLineH}
+                            >
+                              {ln}
+                            </tspan>
+                          ))}
+                        </text>
+                      );
+                    })()}
 
                     {/* Cross-Section Polygons or Bevel Simulator Snapshot */}
                     {chartSource === 'bevel' ? (() => {
@@ -3751,7 +4089,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                       const nominalHalfUm = Math.max(1, sim.nominalWaferThicknessUm / 2);
                       const visualHalfUm = 30;
                       const boxX = PAD_X;
-                      const boxY = CARD_HEADER_H + 10;
+                      const boxY = (laneProfile.headerH ?? CARD_HEADER_H) + 10;
                       const boxW = CARD_W - PAD_X * 2;
                       const boxH = Math.max(48, laneCardH - PAD_Y - boxY);
                       const rightMargin = 8;
@@ -4089,7 +4427,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                               : '#6ee7b7';
                             const pillW = Math.max(
                               isCrit ? 76 : isCaut ? 74 : 58,
-                              badgeText.length * 4.9 + 12
+                              badgeText.length * 4.9 * Math.max(1, fontScale) + 12
                             );
                             return (
                               <g>
@@ -4121,7 +4459,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                                   y={boxY + 7}
                                   textAnchor="middle"
                                   fill={badgeTextColor}
-                                  fontSize="7.4"
+                                  fontSize={fs(7.4)}
                                   fontWeight="700"
                                   fontFamily="JetBrains Mono, monospace"
                                 >
@@ -4135,7 +4473,7 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                             y={boxY + 7}
                             textAnchor="end"
                             fill={theme === 'paper' ? '#64748b' : '#94a3b8'}
-                            fontSize="8.5"
+                            fontSize={fs(8.5)}
                             fontFamily="JetBrains Mono, monospace"
                           >
                             {spanMm.toFixed(1)} mm bevel
@@ -4201,43 +4539,49 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                           stroke={theme === 'paper' ? '#e2e8f0' : '#1e293b'}
                           strokeWidth="1"
                         />
-                        {blockStepLines.map((ln, lIdx) => {
-                          const ly = laneCardH + 10 + lIdx * 12;
-                          const fill =
-                            ln.kind === 'header'
-                              ? stage.blockColor || accentColor
-                              : ln.kind === 'step'
-                              ? theme === 'paper'
-                                ? '#0f172a'
-                                : '#e2e8f0'
-                              : ln.kind === 'note'
-                              ? theme === 'paper'
-                                ? '#0369a1'
-                                : '#7dd3fc'
-                              : theme === 'paper'
-                              ? '#64748b'
-                              : '#94a3b8';
-                          return (
-                            <text
-                              key={`blk_line_${lIdx}`}
-                              x={PAD_X - 2}
-                              y={ly}
-                              fill={fill}
-                              fontSize={ln.kind === 'header' ? '8.2' : '8.5'}
-                              fontWeight={
-                                ln.kind === 'header'
-                                  ? '700'
-                                  : ln.kind === 'step'
-                                  ? '600'
-                                  : '400'
-                              }
-                              fontStyle={ln.kind === 'note' ? 'italic' : 'normal'}
-                              fontFamily="JetBrains Mono, monospace"
-                            >
-                              {ln.text}
-                            </text>
-                          );
-                        })}
+                        {(() => {
+                          const blkFontNum = 8.5 * fontScale;
+                          const lnStep = Math.max(12, Math.ceil(blkFontNum * 1.32));
+                          const topPad = Math.max(12, Math.ceil(blkFontNum + 4));
+                          return blockStepLines.map((ln, lIdx) => {
+                            const isIndented = ln.kind === 'spec' || ln.kind === 'note';
+                            const ly = laneCardH + topPad + lIdx * lnStep;
+                            const fill =
+                              ln.kind === 'header'
+                                ? stage.blockColor || accentColor
+                                : ln.kind === 'step'
+                                ? theme === 'paper'
+                                  ? '#0f172a'
+                                  : '#e2e8f0'
+                                : ln.kind === 'note'
+                                ? theme === 'paper'
+                                  ? '#0369a1'
+                                  : '#7dd3fc'
+                                : theme === 'paper'
+                                ? '#64748b'
+                                : '#94a3b8';
+                            return (
+                              <text
+                                key={`blk_line_${lIdx}`}
+                                x={isIndented ? PAD_X + 6 : PAD_X - 2}
+                                y={ly}
+                                fill={fill}
+                                fontSize={fs(ln.kind === 'header' ? 8.2 : 8.5)}
+                                fontWeight={
+                                  ln.kind === 'header'
+                                    ? '700'
+                                    : ln.kind === 'step'
+                                    ? '600'
+                                    : '400'
+                                }
+                                fontStyle={ln.kind === 'note' ? 'italic' : 'normal'}
+                                fontFamily="JetBrains Mono, monospace"
+                              >
+                                {ln.text}
+                              </text>
+                            );
+                          });
+                        })()}
                       </g>
                     )}
 
@@ -4248,10 +4592,17 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                       }`;
                       const warnLines = bevelWarningLinesByCardKey.get(warnCardKey);
                       if (!warnLines || warnLines.length === 0) return null;
+                      const blkFontNum = 8.5 * fontScale;
+                      const blkLnStep = Math.max(12, Math.ceil(blkFontNum * 1.32));
+                      const blkTopPad = Math.max(12, Math.ceil(blkFontNum + 4));
+                      const warnStep = Math.max(11.5, Math.ceil(8.2 * fontScale * 1.32));
                       const startY =
                         blockStepLines && blockStepLines.length > 0
-                          ? laneCardH + 10 + blockStepLines.length * 12 + 4
-                          : laneCardH + 8;
+                          ? laneCardH + blkTopPad + blockStepLines.length * blkLnStep + 4
+                          : laneCardH + Math.max(8, Math.ceil(8.2 * fontScale + 2));
+                      const maxWarnLines = Math.max(0, Math.floor((nodeH - startY + 2) / warnStep));
+                      if (maxWarnLines <= 0) return null;
+                      const maxWarnChars = Math.max(10, Math.floor((CARD_W - PAD_X * 2) / Math.max(3.5, 8.2 * fontScale * 0.61)));
                       return (
                         <g>
                           <line
@@ -4262,11 +4613,11 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                             stroke={theme === 'paper' ? '#e2e8f0' : '#1e293b'}
                             strokeWidth="1"
                           />
-                          {warnLines.map((wl, wIdx) => (
+                          {warnLines.slice(0, maxWarnLines).map((wl, wIdx) => (
                             <text
                               key={`bev_warn_${wIdx}`}
                               x={PAD_X - 2}
-                              y={startY + wIdx * 11.5}
+                              y={startY + wIdx * warnStep}
                               fill={
                                 wl.severity === 'critical'
                                   ? theme === 'paper'
@@ -4280,11 +4631,13 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
                                   ? '#047857'
                                   : '#6ee7b7'
                               }
-                              fontSize="8.2"
+                              fontSize={fs(8.2)}
                               fontWeight={wl.isFirst ? '600' : '400'}
                               fontFamily="JetBrains Mono, monospace"
                             >
-                              {wl.text}
+                              {wl.text.length > maxWarnChars
+                                ? `${wl.text.slice(0, maxWarnChars - 1)}…`
+                                : wl.text}
                             </text>
                           ))}
                         </g>
@@ -4296,75 +4649,94 @@ export const MultiStepFlowView: React.FC<MultiStepFlowViewProps> = ({
             })}
 
             {/* Layer 5: Terminal Flow Chart Pills */}
-            {layoutGeometry.endBadges.map((eb, idx) => (
-              <g key={`end_badge_${idx}`} transform={`translate(${eb.x}, ${eb.y})`}>
-                <rect
-                  width={eb.width}
-                  height={eb.height}
-                  rx={eb.height / 2}
-                  fill={theme === 'paper' ? '#ecfdf5' : '#064e3b'}
-                  stroke="#10b981"
-                  strokeWidth="1.4"
-                />
-                <text
-                  x={eb.width / 2}
-                  y={eb.height / 2 + 3.5}
-                  textAnchor="middle"
-                  fill={theme === 'paper' ? '#047857' : '#a7f3d0'}
-                  fontSize="9.5"
-                  fontWeight="700"
-                  fontFamily="JetBrains Mono, monospace"
-                >
-                  {eb.label.length > 28 ? `${eb.label.slice(0, 26)}…` : eb.label}
-                </text>
-              </g>
-            ))}
+            {layoutGeometry.endBadges.map((eb, idx) => {
+              const ebFontNum = 9.5 * fontScale;
+              const ebW = Math.max(eb.width, Math.ceil(Math.min(eb.label.length, 28) * ebFontNum * 0.62 + 24));
+              const ebH = Math.max(eb.height, Math.ceil(ebFontNum * 1.9));
+              const maxEbChars = Math.max(8, Math.floor((ebW - 18) / Math.max(3.5, ebFontNum * 0.61)));
+              const ebLabel =
+                eb.label.length > maxEbChars
+                  ? `${eb.label.slice(0, maxEbChars - 1)}…`
+                  : eb.label;
+              return (
+                <g key={`end_badge_${idx}`} transform={`translate(${eb.x}, ${eb.y})`}>
+                  <rect
+                    width={ebW}
+                    height={ebH}
+                    rx={ebH / 2}
+                    fill={theme === 'paper' ? '#ecfdf5' : '#064e3b'}
+                    stroke="#10b981"
+                    strokeWidth="1.4"
+                  />
+                  <text
+                    x={ebW / 2}
+                    y={+(ebH / 2 + ebFontNum * 0.34).toFixed(1)}
+                    textAnchor="middle"
+                    fill={theme === 'paper' ? '#047857' : '#a7f3d0'}
+                    fontSize={fs(9.5)}
+                    fontWeight="700"
+                    fontFamily="JetBrains Mono, monospace"
+                  >
+                    {ebLabel}
+                  </text>
+                </g>
+              );
+            })}
 
             {/* Layer 6: Wrapped Materials Legend */}
-            {showLegend && legendLayout.rows.length > 0 && (
-              <g transform={`translate(24, ${layoutGeometry.contentHeight + 12})`}>
-                <text
-                  x="0"
-                  y="12"
-                  fill={theme === 'paper' ? '#334155' : '#94a3b8'}
-                  fontSize="11"
-                  fontWeight="700"
-                  fontFamily="Plus Jakarta Sans, sans-serif"
-                >
-                  Materials Legend:
-                </text>
-                {legendLayout.rows.map((rowMats, rowIdx) =>
-                  rowMats.map((mat, colIdx) => (
-                    <g
-                      key={mat.id}
-                      transform={`translate(${124 + colIdx * 165}, ${rowIdx * 22})`}
-                    >
-                      <rect
-                        width="14"
-                        height="14"
-                        rx="2"
-                        fill={
-                          renderMode === 'hatch'
-                            ? `url(#pfc-mat-fill-${mat.id})`
-                            : mat.color
-                        }
-                        stroke={theme === 'paper' ? '#334155' : '#64748b'}
-                        strokeWidth="1"
-                      />
-                      <text
-                        x="20"
-                        y="11"
-                        fill={theme === 'paper' ? '#0f172a' : '#e2e8f0'}
-                        fontSize="10"
-                        fontFamily="Plus Jakarta Sans, sans-serif"
+            {showLegend && legendLayout.rows.length > 0 && (() => {
+              const legFontNum = 10 * fontScale;
+              const maxLegChars = Math.max(
+                6,
+                Math.floor((legendLayout.itemW - 28) / Math.max(3.5, legFontNum * 0.56))
+              );
+              return (
+                <g transform={`translate(24, ${layoutGeometry.contentHeight + 12})`}>
+                  <text
+                    x="0"
+                    y={Math.round(11 * fontScale + 1)}
+                    fill={theme === 'paper' ? '#334155' : '#94a3b8'}
+                    fontSize={fs(11)}
+                    fontWeight="700"
+                    fontFamily="Plus Jakarta Sans, sans-serif"
+                  >
+                    Materials Legend:
+                  </text>
+                  {legendLayout.rows.map((rowMats, rowIdx) =>
+                    rowMats.map((mat, colIdx) => (
+                      <g
+                        key={mat.id}
+                        transform={`translate(${legendLayout.leadX + colIdx * legendLayout.itemW}, ${rowIdx * legendLayout.rowStep})`}
                       >
-                        {mat.name.length > 21 ? `${mat.name.slice(0, 19)}…` : mat.name}
-                      </text>
-                    </g>
-                  ))
-                )}
-              </g>
-            )}
+                        <rect
+                          width="14"
+                          height="14"
+                          rx="2"
+                          fill={
+                            renderMode === 'hatch'
+                              ? `url(#pfc-mat-fill-${mat.id})`
+                              : mat.color
+                          }
+                          stroke={theme === 'paper' ? '#334155' : '#64748b'}
+                          strokeWidth="1"
+                        />
+                        <text
+                          x="20"
+                          y={Math.round(Math.max(11, legFontNum * 0.95 + 1))}
+                          fill={theme === 'paper' ? '#0f172a' : '#e2e8f0'}
+                          fontSize={fs(10)}
+                          fontFamily="Plus Jakarta Sans, sans-serif"
+                        >
+                          {mat.name.length > maxLegChars
+                            ? `${mat.name.slice(0, maxLegChars - 1)}…`
+                            : mat.name}
+                        </text>
+                      </g>
+                    ))
+                  )}
+                </g>
+              );
+            })()}
           </svg>
           </div>
         </div>
