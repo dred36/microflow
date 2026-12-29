@@ -24,7 +24,7 @@ import {
   computeVisualSubBot,
   computeVisualSubTop,
 } from './waferEdgeGeometry';
-import { getMaterialById, DEFAULT_MATERIALS } from './materials';
+import { getMaterialById, getMaterialLegendLabel, DEFAULT_MATERIALS } from './materials';
 import { formatThickness, ThicknessUnit } from './units';
 
 export type WaferEdgeFocusView = 'full-bevel' | 'top-shoulder' | 'bottom-shoulder';
@@ -34,6 +34,7 @@ export interface WaferEdgeExportOptions {
   renderMode: 'hatch' | 'solid';
   showOutlines: boolean;
   showLegend: boolean;
+  legendFormulaOnly?: boolean;
   focusView?: WaferEdgeFocusView;
   showHardwareOverlays?: boolean;
   showAnnotations?: boolean;
@@ -479,7 +480,13 @@ export function renderWaferEdgeSvg(
   const legColW = (SVG_W - PAD_L - 18) / legendCols;
   const legLineH = Math.ceil(legendFont * 1.26);
   const legendWrapped = legendMaterials.map((mat) =>
-    wrapEdgeLines(mat.name || mat.id, Math.max(80, legColW - 26), legendFont, 0.56, 2)
+    wrapEdgeLines(
+      getMaterialLegendLabel(mat, options.legendFormulaOnly),
+      Math.max(80, legColW - 26),
+      legendFont,
+      0.56,
+      2
+    )
   );
   const legendRows =
     options.showLegend && legendMaterials.length > 0
@@ -858,7 +865,7 @@ export function renderWaferEdgeSvg(
         renderMode === 'hatch'
           ? `url(#${patPrefix}${escapeXml(mat.id)})`
           : escapeXml(mat.color);
-      const lines = legendWrapped[i] || [mat.name];
+      const lines = legendWrapped[i] || [getMaterialLegendLabel(mat, options.legendFormulaOnly)];
       const tspans = lines
         .map(
           (ln, li) =>

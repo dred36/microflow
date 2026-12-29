@@ -15,12 +15,14 @@ import {
   MountedTapeFrame,
   EtchRecipe,
   SimulationProjectContext,
+  AnnealStateTag,
 } from '../types/microfab';
 import {
   getMaterialById,
   resolveResistMaterialId,
   CARRIER_TAPE_IDS,
   isCrystallineKohMaterial,
+  getKohSidewallAngleForMaterial,
   isSiliconOxideMaterial,
   isThermalOxidizableSiliconMaterial,
 } from './materials';
@@ -197,6 +199,7 @@ function cloneSimCheckpointState(state: SimCheckpointState): SimCheckpointState 
         stepId: s.stepId,
         side: s.side,
         ...(s.originSubstrateId ? { originSubstrateId: s.originSubstrateId } : {}),
+        ...(s.annealTag ? { annealTag: s.annealTag } : {}),
       };
     }
     columns[i] = { x: col.x, segments };
@@ -4497,6 +4500,22 @@ function applyEtchSide(
     return isCrystallineKohMaterial(getMaterialById(materials, materialId));
   };
 
+  // Honor explicit non-default KOH sidewall angle overrides (e.g. 35.26° inclined <110> planes);
+  // otherwise derive the physical {111} intersection angle from each silicon layer's crystal orientation.
+  const isDefaultKohAngle =
+    !Number.isFinite(cfg?.sidewallAngle) ||
+    Math.abs((cfg?.sidewallAngle ?? 54.74) - 54.74) < 0.1;
+
+  const getKohAngleForMat = (materialId: string): number => {
+    if (!isDefaultKohAngle) {
+      return Math.max(15, Math.min(90, cfg?.sidewallAngle ?? 54.74));
+    }
+    return getKohSidewallAngleForMaterial(
+      getMaterialById(materials, materialId),
+      54.74
+    );
+  };
+
   const isBarrierSegment = (seg: MaterialSegment): boolean => {
     const mat = getMaterialById(materials, seg.materialId);
     if (
@@ -4638,10 +4657,9 @@ function applyEtchSide(
       }
     }
   } else if (isCrystallographic && isKohEtch) {
-    // KOH / TMAH crystallographic clamping applies strictly to crystalline materials (e.g. Si <100>, Si:P);
-    // non-crystalline layers (poly-Si, Al, SiO2, quartz) etch vertically & isotropically without crystal facets.
-    const clampedAngle = Math.max(15, Math.min(89.5, sidewallAngle));
-    const tanAngle = Math.tan((clampedAngle * Math.PI) / 180);
+    // KOH / TMAH crystallographic clamping applies strictly to crystalline materials
+    // using each layer's crystal orientation (<100>: 54.74°, <110>: 90° vertical, <111>: 70.53°).
+    // Non-crystalline layers (poly-Si, Al, SiO2, quartz) etch vertically & isotropically without crystal facets.
     const rawVerticalFloor = new Float64Array(columns.length);
     for (let k = 0; k < columns.length; k++) {
       rawVerticalFloor[k] = computeVerticalReach(k, baseDepthPerCol[k]);
@@ -4655,6 +4673,7 @@ function applyEtchSide(
       let rem = baseDepthPerCol[i];
       let allowedDepth = 0;
       let inCrystalBlock = false;
+      let activeCrystalAngle = -1;
       let crystalBlockStartDepth = 0;
       let crystalBlockAllowance = Infinity;
 
@@ -4665,14 +4684,17 @@ function applyEtchSide(
 
         if (!isCrystalMat(seg.materialId)) {
           inCrystalBlock = false;
+          activeCrystalAngle = -1;
           crystalBlockAllowance = Infinity;
           allowedDepth += want;
           rem -= want;
           continue;
         }
 
-        if (!inCrystalBlock) {
+        const segKohAngle = getKohAngleForMat(seg.materialId);
+        if (!inCrystalBlock || Math.abs(segKohAngle - activeCrystalAngle) > 0.1) {
           inCrystalBlock = true;
+          activeCrystalAngle = segKohAngle;
           crystalBlockStartDepth = allowedDepth;
           const crystalSurfY = targetSide === 'front' ? seg.yTop : seg.yBottom;
 
@@ -4742,9 +4764,14 @@ function applyEtchSide(
           const distToRightEdge = rightMaskFound ? (stepsRight - 0.5) * dx : Infinity;
           const nearestEdgeDist = Math.min(distToLeftEdge, distToRightEdge);
 
-          if (Number.isFinite(nearestEdgeDist)) {
+          if (activeCrystalAngle >= 89.5) {
+            // Vertical {111} sidewalls (e.g. Si <110> at 90°) impose no diagonal depth clamp
+            crystalBlockAllowance = Infinity;
+          } else if (Number.isFinite(nearestEdgeDist)) {
+            const clampedSegAngle = Math.max(15, Math.min(89.5, activeCrystalAngle));
+            const segTanAngle = Math.tan((clampedSegAngle * Math.PI) / 180);
             const lateralUndercut = rem * Math.max(0, isotropy);
-            crystalBlockAllowance = (nearestEdgeDist + lateralUndercut) * tanAngle;
+            crystalBlockAllowance = (nearestEdgeDist + lateralUndercut) * segTanAngle;
           } else {
             crystalBlockAllowance = Infinity;
           }
@@ -4881,8 +4908,8 @@ function applyEtchSide(
   };
 
   if (isotropy > 0 && isCrystallographic) {
-    const clampedAngle = Math.max(15, Math.min(89.5, sidewallAngle));
-    const tanAngle = Math.tan((clampedAngle * Math.PI) / 180);
+    const defaultClampedAngle = Math.max(15, Math.min(89.5, sidewallAngle));
+    const defaultTanAngle = Math.tan((defaultClampedAngle * Math.PI) / 180);
 
     for (let i = 0; i < columns.length; i++) {
       if (!isColumnExposed[i]) continue;
@@ -4893,6 +4920,7 @@ function applyEtchSide(
       let yCrystalAirI = yAirI;
       let localCrystalDepth = baseDepthPerCol[i];
       let maxReachedY = yAirI;
+      let crystalMatId = '';
 
       const orderedSegsI =
         targetSide === 'front' ? [...colI.segments].reverse() : [...colI.segments];
@@ -4913,6 +4941,7 @@ function applyEtchSide(
           }
           if (!foundCrystal) {
             foundCrystal = true;
+            crystalMatId = seg.materialId;
             yCrystalAirI = targetSide === 'front' ? seg.yTop : seg.yBottom;
           }
           crystalDepthAccum += used;
@@ -4946,6 +4975,12 @@ function applyEtchSide(
         }
       }
 
+      const colKohAngle = isKohEtch && crystalMatId ? getKohAngleForMat(crystalMatId) : sidewallAngle;
+      const isVerticalKoh = isKohEtch && colKohAngle >= 89.5;
+      const colTanAngle = isKohEtch
+        ? Math.tan((Math.max(15, Math.min(89.5, colKohAngle)) * Math.PI) / 180)
+        : defaultTanAngle;
+
       const lateralUndercut = localCrystalDepth * isotropy;
       if (lateralUndercut <= 0) continue;
       const maxEtchableSpan = Math.abs(maxReachedY - yCrystalAirI);
@@ -4975,7 +5010,9 @@ function applyEtchSide(
           activeIntervals = subtractColBarriers(activeIntervals, columns[j]);
           if (activeIntervals.length === 0) break;
 
-          const undercutDepth = Math.min(maxEtchableSpan, remainingRun * tanAngle);
+          const undercutDepth = isVerticalKoh
+            ? maxEtchableSpan
+            : Math.min(maxEtchableSpan, remainingRun * colTanAngle);
           if (undercutDepth <= 0) continue;
 
           if (targetSide === 'front') {
@@ -5018,7 +5055,9 @@ function applyEtchSide(
           activeIntervals = subtractColBarriers(activeIntervals, columns[j]);
           if (activeIntervals.length === 0) break;
 
-          const undercutDepth = Math.min(maxEtchableSpan, remainingRun * tanAngle);
+          const undercutDepth = isVerticalKoh
+            ? maxEtchableSpan
+            : Math.min(maxEtchableSpan, remainingRun * colTanAngle);
           if (undercutDepth <= 0) continue;
 
           if (targetSide === 'front') {
@@ -5069,7 +5108,7 @@ function applyEtchSide(
           const remainingRun = lateralUndercut - distIntoWall;
           if (remainingRun <= 0) break;
 
-          const extraDrop = remainingRun * tanAngle;
+          const extraDrop = isVerticalKoh ? maxEtchableSpan : remainingRun * colTanAngle;
           if (targetSide === 'front') {
             const rawTargetY = Math.max(vReachI, verticalEtchFloor[j] - extraDrop);
             const topOpen = activeIntervals.find((iv) => iv[1] === Infinity);
@@ -6588,18 +6627,25 @@ function applyEtchSide(
                 const upT = up >= 0 ? cellT[up] : Infinity;
                 const dnT = dn >= 0 ? cellT[dn] : Infinity;
 
+                const upDtHalf =
+                  up >= 0 && !cellIsAir[up] ? (0.5 * cellH[up]) / cellRate[up] : 0;
+                const dnDtHalf =
+                  dn >= 0 && !cellIsAir[dn] ? (0.5 * cellH[dn]) / cellRate[dn] : 0;
+
+                // Weight interface arrival time by half-cell travel time (H / 2R) so
+                // etch-rate jumps between stacked layers reconstruct exact interfaces.
                 let tTopFace =
                   up < 0
                     ? Infinity
                     : cellIsAir[up]
                     ? upT
-                    : (upT * uH + uT * cellH[up]) / (uH + cellH[up]);
+                    : (upT * dtHalf + uT * upDtHalf) / Math.max(1e-18, dtHalf + upDtHalf);
                 let tBotFace =
                   dn < 0
                     ? Infinity
                     : cellIsAir[dn]
                     ? dnT
-                    : (dnT * uH + uT * cellH[dn]) / (uH + cellH[dn]);
+                    : (dnT * dtHalf + uT * dnDtHalf) / Math.max(1e-18, dtHalf + dnDtHalf);
 
                 if (!Number.isFinite(tBotFace) && Number.isFinite(tTopFace) && uT > tTopFace) {
                   tBotFace = uT + Math.min(dtHalf, uT - tTopFace);
@@ -7807,7 +7853,14 @@ function getCmpSoftnessRank(mat: Material, stopMaterialId?: string): number {
     return 3.0;
   }
   if (mat.category === 'dielectric') {
-    if (mat.id === 'mat_si3n4' || mat.id === 'mat_al2o3' || mat.id === 'mat_hafnium') return 1.0;
+    if (
+      mat.id === 'mat_si3n4' ||
+      mat.id === 'mat_aln' ||
+      mat.id === 'mat_al2o3' ||
+      mat.id === 'mat_hafnium'
+    ) {
+      return 1.0;
+    }
     if (mat.id === 'mat_sio2_thermal') return 2.4;
     return 2.6;
   }
@@ -8803,6 +8856,49 @@ function applyAnnealStep(
         pruneWallsAfterStrip(columns, scallopWalls);
       }
     }
+
+    const resultingMatId =
+      cfg.resultingMaterialId &&
+      materials.some((m) => m.id === cfg.resultingMaterialId)
+        ? cfg.resultingMaterialId
+        : undefined;
+    const tagLabel =
+      cfg.annealTagLabel?.trim() ||
+      (shrinkFrac > 1e-6 ? 'Densified' : 'Annealed');
+    const baseTag: AnnealStateTag = {
+      label: tagLabel,
+      ...(cfg.temperatureC !== undefined ? { temperatureC: cfg.temperatureC } : {}),
+      ...(cfg.durationMin !== undefined ? { durationMin: cfg.durationMin } : {}),
+      ...(cfg.ambient ? { ambient: cfg.ambient } : {}),
+      ...(cfg.method ? { method: cfg.method } : {}),
+      stepId: step.id,
+    };
+
+    for (let i = 0; i < columns.length; i++) {
+      const segs = columns[i].segments;
+      for (let s = 0; s < segs.length; s++) {
+        const seg = segs[s];
+        const isSubstrate = Boolean(seg.stepId?.startsWith('substrate_'));
+        const matchesMat =
+          targetMatId === 'all' ? !isSubstrate : seg.materialId === targetMatId;
+        if (!matchesMat) continue;
+        if (side !== 'both' && seg.side && seg.side !== side) continue;
+
+        const prevMatId = seg.materialId;
+        const didConvert = Boolean(resultingMatId && resultingMatId !== prevMatId);
+        if (didConvert && resultingMatId) {
+          seg.materialId = resultingMatId;
+        }
+        seg.annealTag = didConvert
+          ? { ...baseTag, convertedFromMaterialId: prevMatId }
+          : {
+              ...baseTag,
+              ...(seg.annealTag?.convertedFromMaterialId
+                ? { convertedFromMaterialId: seg.annealTag.convertedFromMaterialId }
+                : {}),
+            };
+      }
+    }
     return;
   }
 
@@ -9686,12 +9782,16 @@ export function buildRenderPolygons(
     regIdx: number;
     materialId: string;
     stepId?: string;
+    annealTag?: AnnealStateTag;
     startCol: number;
     endCol: number;
     lastSegIdx: number;
     topYs: number[];
     bottomYs: number[];
   };
+  const sameAnnealTagKey = (a?: AnnealStateTag, b?: AnnealStateTag): boolean =>
+    (a?.label ?? '') === (b?.label ?? '') &&
+    (a?.convertedFromMaterialId ?? '') === (b?.convertedFromMaterialId ?? '');
 
   // Pre-index photoresist material IDs and wall column buckets once for O(1) matching lookups
   const resistMatIds = new Set<string>();
@@ -9771,7 +9871,7 @@ export function buildRenderPolygons(
       for (let sIdx = 0; sIdx < segLen; sIdx++) {
         if (matchedSeg[sIdx]) continue;
         const seg = col.segments[sIdx];
-        if (r.materialId !== seg.materialId) continue;
+        if (r.materialId !== seg.materialId || !sameAnnealTagKey(r.annealTag, seg.annealTag)) continue;
         const topDiff = Math.abs(prevTop - seg.yTop);
         const botDiff = Math.abs(prevBottom - seg.yBottom);
         if (topDiff < 100 && botDiff < 100 && topDiff + botDiff < bestCost) {
@@ -9795,7 +9895,11 @@ export function buildRenderPolygons(
       for (let sIdx = 0; sIdx < segLen; sIdx++) {
         if (matchedSeg[sIdx]) continue;
         const seg = col.segments[sIdx];
-        if (r.materialId !== seg.materialId || r.stepId !== seg.stepId) continue;
+        if (
+          r.materialId !== seg.materialId ||
+          r.stepId !== seg.stepId ||
+          !sameAnnealTagKey(r.annealTag, seg.annealTag)
+        ) continue;
         const overlaps = Math.max(prevBottom, seg.yBottom) <= Math.min(prevTop, seg.yTop) + 5;
         if (!overlaps) continue;
         const minEdgeDiff = Math.min(Math.abs(prevTop - seg.yTop), Math.abs(prevBottom - seg.yBottom));
@@ -9817,7 +9921,11 @@ export function buildRenderPolygons(
       for (let sIdx = 0; sIdx < segLen; sIdx++) {
         if (matchedSeg[sIdx]) continue;
         const seg = col.segments[sIdx];
-        if (r.materialId !== seg.materialId || r.stepId !== seg.stepId) continue;
+        if (
+          r.materialId !== seg.materialId ||
+          r.stepId !== seg.stepId ||
+          !sameAnnealTagKey(r.annealTag, seg.annealTag)
+        ) continue;
         const overlaps = Math.max(prevBottom, seg.yBottom) <= Math.min(prevTop, seg.yTop) + 5;
         if (overlaps) {
           attach(r, rIdx, sIdx);
@@ -9848,7 +9956,11 @@ export function buildRenderPolygons(
         for (let sIdx = 0; sIdx < segLen; sIdx++) {
           if (matchedSeg[sIdx]) continue;
           const seg = col.segments[sIdx];
-          if (r.materialId !== seg.materialId || r.stepId !== seg.stepId) continue;
+          if (
+            r.materialId !== seg.materialId ||
+            r.stepId !== seg.stepId ||
+            !sameAnnealTagKey(r.annealTag, seg.annealTag)
+          ) continue;
           const currThick = seg.yTop - seg.yBottom;
           if (currThick <= 0) continue;
           if (Math.min(prevThick, currThick) < 0.08 * Math.max(prevThick, currThick)) continue;
@@ -9996,6 +10108,7 @@ export function buildRenderPolygons(
         regIdx: activeRegions.length,
         materialId: seg.materialId,
         stepId: seg.stepId,
+        ...(seg.annealTag ? { annealTag: seg.annealTag } : {}),
         startCol: c,
         endCol: c,
         lastSegIdx: sIdx,
@@ -12265,7 +12378,9 @@ export function buildRenderPolygons(
     const cleanedPts = cleanLoopPoints(pts);
     if (cleanedPts.length < 3) continue;
 
-    polygons.push(finalizeRenderedPolygon(`poly_${idCounter}`, reg.materialId, reg.stepId, cleanedPts));
+    polygons.push(
+      finalizeRenderedPolygon(`poly_${idCounter}`, reg.materialId, reg.stepId, cleanedPts, reg.annealTag)
+    );
   }
 
   return stitchSameStepPolygons(polygons);
@@ -12353,7 +12468,8 @@ function finalizeRenderedPolygon(
   id: string,
   materialId: string,
   stepId: string | undefined,
-  pts: { x: number; y: number }[]
+  pts: { x: number; y: number }[],
+  annealTag?: AnnealStateTag
 ): RenderedPolygon {
   let path = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
   for (let i = 1; i < pts.length; i++) {
@@ -12384,6 +12500,7 @@ function finalizeRenderedPolygon(
     yMax,
     xMin,
     xMax,
+    ...(annealTag ? { annealTag } : {}),
   };
 }
 
@@ -12398,7 +12515,13 @@ function stitchSameStepPolygons(polygons: RenderedPolygon[]): RenderedPolygon[] 
       if (!pA.stepId) continue;
       for (let j = i + 1; j < result.length && !mergedAny; j++) {
         const pB = result[j];
-        if (pA.materialId !== pB.materialId || pA.stepId !== pB.stepId) continue;
+        if (
+          pA.materialId !== pB.materialId ||
+          pA.stepId !== pB.stepId ||
+          (pA.annealTag?.label ?? '') !== (pB.annealTag?.label ?? '') ||
+          (pA.annealTag?.convertedFromMaterialId ?? '') !==
+            (pB.annealTag?.convertedFromMaterialId ?? '')
+        ) continue;
         if (pA.xMax < pB.xMin - 1 || pB.xMax < pA.xMin - 1) continue;
         if (pA.yMax < pB.yMin - 1 || pB.yMax < pA.yMin - 1) continue;
 
@@ -12474,7 +12597,13 @@ function stitchSameStepPolygons(polygons: RenderedPolygon[]): RenderedPolygon[] 
 
           const cleaned = cleanLoopPoints(spliced);
           if (cleaned.length >= 3) {
-            result[i] = finalizeRenderedPolygon(pA.id, pA.materialId, pA.stepId, cleaned);
+            result[i] = finalizeRenderedPolygon(
+              pA.id,
+              pA.materialId,
+              pA.stepId,
+              cleaned,
+              pA.annealTag
+            );
             result.splice(j, 1);
             mergedAny = true;
           }

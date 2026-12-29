@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { CrossSectionMesh, Material } from '../types/microfab';
+import { CrossSectionMesh, Material, AnnealStateTag } from '../types/microfab';
 import { getMaterialById } from './materials';
 
 export interface StackLayerEntry {
@@ -16,6 +16,7 @@ export interface StackLayerEntry {
   yBottom: number;
   yTop: number;
   thicknessNm: number;
+  annealTag?: AnnealStateTag;
 }
 
 export interface StackProbeSample {
@@ -129,11 +130,17 @@ export function sampleStackAtX(
     totalMaterialThicknessNm += thick;
 
     // Merge consecutive touching segments of the same material (even across different steps)
+    // unless their anneal state tag differs
     const prevEntry = bottomToTop[bottomToTop.length - 1];
+    const sameTag =
+      (prevEntry?.annealTag?.label ?? '') === (seg.annealTag?.label ?? '') &&
+      (prevEntry?.annealTag?.convertedFromMaterialId ?? '') ===
+        (seg.annealTag?.convertedFromMaterialId ?? '');
     if (
       prevEntry &&
       prevEntry.kind === 'material' &&
       prevEntry.materialId === seg.materialId &&
+      sameTag &&
       Math.abs(seg.yBottom - prevEntry.yTop) <= 1
     ) {
       prevEntry.yTop = seg.yTop;
@@ -153,6 +160,7 @@ export function sampleStackAtX(
         yBottom: seg.yBottom,
         yTop: seg.yTop,
         thicknessNm: thick,
+        ...(seg.annealTag ? { annealTag: seg.annealTag } : {}),
       });
     }
   }

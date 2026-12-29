@@ -36,6 +36,7 @@ interface BatchExportModalProps {
   initialTheme?: 'paper' | 'dark';
   initialRenderMode?: 'hatch' | 'solid';
   initialShowOutlines?: boolean;
+  legendFormulaOnly?: boolean;
   onClose: () => void;
 }
 
@@ -46,6 +47,7 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
   initialTheme = 'paper',
   initialRenderMode = 'hatch',
   initialShowOutlines = true,
+  legendFormulaOnly = false,
   onClose,
 }) => {
   const [format, setFormat] = useState<'svg' | 'png'>('svg');
@@ -124,6 +126,7 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
       showHeader,
       showAxes,
       showLegend,
+      legendFormulaOnly,
       sharedScale,
       zScaleMode,
       thicknessUnit,
@@ -138,6 +141,7 @@ export const BatchExportModal: React.FC<BatchExportModalProps> = ({
       showHeader,
       showAxes,
       showLegend,
+      legendFormulaOnly,
       sharedScale,
       zScaleMode,
       thicknessUnit,

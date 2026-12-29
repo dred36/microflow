@@ -61,7 +61,12 @@ import {
   SUB_MECHANISM_OPTIONS,
 } from '../lib/toolLibrary';
 import { getDefaultStepTitle, getStripActionTitle } from '../lib/stepDefaults';
-import { resolveResistMaterialId, getMaterialById } from '../lib/materials';
+import {
+  resolveResistMaterialId,
+  filterPhotoresistsByTone,
+  getDefaultResistThicknessNm,
+  getMaterialById,
+} from '../lib/materials';
 import { resolveFlowParameters } from '../lib/variableUtils';
 import { getSubstrateRoleLabel } from '../lib/projectUtils';
 import {
@@ -146,6 +151,9 @@ interface ProcessPropertiesModalProps {
   onExportCsv: () => void;
   onClose: () => void;
   projectContext?: SimulationProjectContext;
+  defaultPositiveResistId?: string;
+  defaultNegativeResistId?: string;
+  defaultResistThicknessesNm?: Record<string, number>;
 }
 
 type PropertiesTab = 'process' | 'tools' | 'substrate';
@@ -343,7 +351,9 @@ const QUICK_ADD_TYPES: ProcessStepType[] = [
 
 function createDefaultStep(
   type: ProcessStepType,
-  waferWidth: number
+  waferWidth: number,
+  defaultPositiveResistId?: string,
+  defaultResistThicknessesNm?: Record<string, number>
 ): ProcessStep {
   const id = `step_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
   switch (type) {
@@ -361,15 +371,19 @@ function createDefaultStep(
           thickness: 200,
         },
       };
-    case 'lithography':
+    case 'lithography': {
+      const resistMatId = defaultPositiveResistId || 'mat_pr_pos';
       return {
         id,
         title: getDefaultStepTitle('lithography'),
         type: 'lithography',
         enabled: true,
         lithography: {
-          resistMaterialId: 'mat_pr_pos',
-          resistThickness: 1000,
+          resistMaterialId: resistMatId,
+          resistThickness: getDefaultResistThicknessNm(
+            resistMatId,
+            defaultResistThicknessesNm
+          ),
           polarity: 'positive',
           windows: [
             {
@@ -382,6 +396,7 @@ function createDefaultStep(
           exposureMethod: 'UV Contact (365nm)',
         },
       };
+    }
     case 'etch':
       return {
         id,
@@ -566,7 +581,16 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
   onExportCsv,
   onClose,
   projectContext,
+  defaultPositiveResistId,
+  defaultNegativeResistId,
+  defaultResistThicknessesNm,
 }) => {
+  const preferredResists = {
+    positive: defaultPositiveResistId,
+    negative: defaultNegativeResistId,
+  };
+  const getResistDefaultNm = (matId?: string) =>
+    getDefaultResistThicknessNm(matId, defaultResistThicknessesNm);
   const [activeTab, setActiveTab] = useState<PropertiesTab>('process');
   const [flowFilter, setFlowFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -1361,7 +1385,12 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
     type: ProcessStepType,
     placement: 'end' | 'start' | number
   ) => {
-    const newStep = createDefaultStep(type, entry.flow.substrateWidth);
+    const newStep = createDefaultStep(
+      type,
+      entry.flow.substrateWidth,
+      resolveResistMaterialId('positive', undefined, entry.flow.materials, preferredResists),
+      defaultResistThicknessesNm
+    );
     let insertedFlow: ProcessFlow;
 
     if (placement === 'start') {
@@ -1442,7 +1471,12 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
     nextType: ProcessStepType
   ) => {
     if (step.type === nextType) return;
-    const template = createDefaultStep(nextType, entry.flow.substrateWidth);
+    const template = createDefaultStep(
+      nextType,
+      entry.flow.substrateWidth,
+      resolveResistMaterialId('positive', undefined, entry.flow.materials, preferredResists),
+      defaultResistThicknessesNm
+    );
     const oldDefaultTitle = getDefaultStepTitle(step.type).trim().toLowerCase();
     const currentTitle = step.title.trim();
     const nextStripTypeForTitle =
@@ -1777,9 +1811,15 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
     };
 
     const patchLitho = (patch: Partial<LithographyConfig>) => {
+      const defaultResistId = resolveResistMaterialId(
+        'positive',
+        undefined,
+        entry.flow.materials,
+        preferredResists
+      );
       const base: LithographyConfig = litho || {
-        resistMaterialId: 'mat_pr_pos',
-        resistThickness: 1000,
+        resistMaterialId: defaultResistId,
+        resistThickness: getResistDefaultNm(defaultResistId),
         polarity: 'positive',
         windows: [],
         sidewallAngle: 90,
@@ -2156,11 +2196,45 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
               </select>
               <select
                 value={litho.coatMethod || 'spin-coat'}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const nextCoat = e.target.value as LithographyConfig['coatMethod'];
+                  const hasDfr = entry.flow.materials.some((m) => m.id === 'mat_dfr');
+                  const toneDefaultId = resolveResistMaterialId(
+                    litho.polarity || 'positive',
+                    undefined,
+                    entry.flow.materials,
+                    preferredResists
+                  );
                   patchLitho({
-                    coatMethod: e.target.value as LithographyConfig['coatMethod'],
-                  })
-                }
+                    coatMethod: nextCoat,
+                    ...(nextCoat === 'lor-bilayer'
+                      ? {
+                          lorMaterialId: litho.lorMaterialId || 'mat_pr_lor',
+                          lorThickness:
+                            litho.lorThickness ?? getResistDefaultNm('mat_pr_lor'),
+                          lorUndercut: litho.lorUndercut ?? 350,
+                          ...(litho.resistMaterialId === 'mat_dfr'
+                            ? {
+                                resistMaterialId: toneDefaultId,
+                                resistThickness: getResistDefaultNm(toneDefaultId),
+                              }
+                            : {}),
+                        }
+                      : nextCoat === 'dry-film' &&
+                        hasDfr &&
+                        litho.resistMaterialId !== 'mat_dfr'
+                      ? {
+                          resistMaterialId: 'mat_dfr',
+                          resistThickness: getResistDefaultNm('mat_dfr'),
+                        }
+                      : nextCoat === 'spin-coat' && litho.resistMaterialId === 'mat_dfr'
+                      ? {
+                          resistMaterialId: toneDefaultId,
+                          resistThickness: getResistDefaultNm(toneDefaultId),
+                        }
+                      : {}),
+                  });
+                }}
                 className="w-full px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] text-slate-400 focus:outline-none cursor-pointer"
                 title="Resist Coat Method"
               >
@@ -2365,9 +2439,18 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
           {step.type === 'lithography' && litho && (
             <div className="space-y-1">
               {renderMaterialSelect(
-                entry.flow.materials,
-                litho.resistMaterialId || 'mat_pr_pos',
-                (matId) => patchLitho({ resistMaterialId: matId })
+                filterPhotoresistsByTone(entry.flow.materials, litho.polarity || 'positive'),
+                resolveResistMaterialId(
+                  litho.polarity || 'positive',
+                  litho.resistMaterialId,
+                  entry.flow.materials,
+                  preferredResists
+                ),
+                (matId) =>
+                  patchLitho({
+                    resistMaterialId: matId,
+                    resistThickness: getResistDefaultNm(matId),
+                  })
               )}
               <div className="flex items-center gap-1">
                 <select
@@ -2548,7 +2631,9 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
 
           {step.type === 'lithography' && litho && (
             <ParametricThicknessInput
-              valueNm={litho.resistThickness ?? 1000}
+              valueNm={
+                litho.resistThickness ?? getResistDefaultNm(litho.resistMaterialId)
+              }
               onChangeNm={(nm) => patchLitho({ resistThickness: Math.max(10, nm) })}
               unit={thicknessUnit}
               minNm={10}
@@ -3061,12 +3146,18 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   value={litho.polarity}
                   onChange={(e) => {
                     const nextPolarity = e.target.value as 'positive' | 'negative';
+                    const nextResistId = resolveResistMaterialId(
+                      nextPolarity,
+                      litho.resistMaterialId,
+                      entry.flow.materials,
+                      preferredResists
+                    );
                     patchLitho({
                       polarity: nextPolarity,
-                      resistMaterialId: resolveResistMaterialId(
-                        nextPolarity,
-                        litho.resistMaterialId
-                      ),
+                      resistMaterialId: nextResistId,
+                      ...(nextResistId !== litho.resistMaterialId
+                        ? { resistThickness: getResistDefaultNm(nextResistId) }
+                        : {}),
                     });
                   }}
                   className="px-1 py-0.5 rounded bg-slate-950 border border-slate-700/80 text-[10px] text-slate-200 focus:outline-none cursor-pointer"
@@ -3215,7 +3306,7 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   <label className="space-y-0.5">
                     <span className="block text-violet-300">LOR Thick (nm)</span>
                     <BufferedNumberCell
-                      value={litho.lorThickness ?? 400}
+                      value={litho.lorThickness ?? getResistDefaultNm('mat_pr_lor')}
                       onChange={(v) => patchLitho({ lorThickness: Math.max(20, v) })}
                       min={20}
                       step={25}
@@ -3594,18 +3685,37 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                 </label>
               </div>
               {anneal.mode === 'anneal' && (
-                <label className="space-y-0.5 block max-w-[90px]">
-                  <span className="block text-slate-400">Shrink %</span>
-                  <BufferedNumberCell
-                    value={anneal.shrinkagePercent ?? 0}
-                    onChange={(v) => patchAnneal({ shrinkagePercent: Math.max(0, Math.min(30, v)) })}
-                    min={0}
-                    max={30}
-                    step={1}
-                    decimals={1}
-                    suffix="%"
-                  />
-                </label>
+                <div className="grid grid-cols-[78px_1fr] gap-1 items-end">
+                  <label className="space-y-0.5 block">
+                    <span className="block text-slate-400">Shrink %</span>
+                    <BufferedNumberCell
+                      value={anneal.shrinkagePercent ?? 0}
+                      onChange={(v) => patchAnneal({ shrinkagePercent: Math.max(0, Math.min(30, v)) })}
+                      min={0}
+                      max={30}
+                      step={1}
+                      decimals={1}
+                      suffix="%"
+                    />
+                  </label>
+                  <label className="space-y-0.5 block min-w-0">
+                    <span className="block text-slate-400 truncate">Convert To</span>
+                    <select
+                      value={anneal.resultingMaterialId || ''}
+                      onChange={(e) =>
+                        patchAnneal({ resultingMaterialId: e.target.value || undefined })
+                      }
+                      className="w-full px-1 py-0.5 rounded bg-slate-950 border border-slate-700/80 text-[10px] text-slate-200 focus:outline-none"
+                    >
+                      <option value="">Keep (Tag Only)</option>
+                      {entry.flow.materials.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.formula || m.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
               )}
               {anneal.mode === 'diffusion' && (
                 <div className="grid grid-cols-2 gap-1">
@@ -4595,9 +4705,15 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
     };
 
     const patchLitho = (patch: Partial<LithographyConfig>) => {
+      const defaultResistId = resolveResistMaterialId(
+        'positive',
+        undefined,
+        entry.flow.materials,
+        preferredResists
+      );
       const base: LithographyConfig = litho || {
-        resistMaterialId: 'mat_pr_pos',
-        resistThickness: 1000,
+        resistMaterialId: defaultResistId,
+        resistThickness: getResistDefaultNm(defaultResistId),
         polarity: 'positive',
         windows: [],
         sidewallAngle: 90,
@@ -5180,11 +5296,51 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                       <span className={fieldLabelCls}>Coat</span>
                       <select
                         value={litho.coatMethod || 'spin-coat'}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const nextCoat = e.target
+                            .value as LithographyConfig['coatMethod'];
+                          const hasDfr = entry.flow.materials.some(
+                            (m) => m.id === 'mat_dfr'
+                          );
+                          const toneDefaultId = resolveResistMaterialId(
+                            litho.polarity || 'positive',
+                            undefined,
+                            entry.flow.materials,
+                            preferredResists
+                          );
                           patchLitho({
-                            coatMethod: e.target.value as LithographyConfig['coatMethod'],
-                          })
-                        }
+                            coatMethod: nextCoat,
+                            ...(nextCoat === 'lor-bilayer'
+                              ? {
+                                  lorMaterialId: litho.lorMaterialId || 'mat_pr_lor',
+                                  lorThickness:
+                                    litho.lorThickness ??
+                                    getResistDefaultNm('mat_pr_lor'),
+                                  lorUndercut: litho.lorUndercut ?? 350,
+                                  ...(litho.resistMaterialId === 'mat_dfr'
+                                    ? {
+                                        resistMaterialId: toneDefaultId,
+                                        resistThickness:
+                                          getResistDefaultNm(toneDefaultId),
+                                      }
+                                    : {}),
+                                }
+                              : nextCoat === 'dry-film' &&
+                                hasDfr &&
+                                litho.resistMaterialId !== 'mat_dfr'
+                              ? {
+                                  resistMaterialId: 'mat_dfr',
+                                  resistThickness: getResistDefaultNm('mat_dfr'),
+                                }
+                              : nextCoat === 'spin-coat' &&
+                                litho.resistMaterialId === 'mat_dfr'
+                              ? {
+                                  resistMaterialId: toneDefaultId,
+                                  resistThickness: getResistDefaultNm(toneDefaultId),
+                                }
+                              : {}),
+                          });
+                        }}
                         className={fieldSelectCls}
                       >
                         <option value="spin-coat">Spin Coat</option>
@@ -5196,9 +5352,18 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                   <div>
                     <span className={fieldLabelCls}>Resist Material</span>
                     {renderMaterialSelect(
-                      entry.flow.materials,
-                      litho.resistMaterialId || 'mat_pr_pos',
-                      (matId) => patchLitho({ resistMaterialId: matId })
+                      filterPhotoresistsByTone(entry.flow.materials, litho.polarity || 'positive'),
+                      resolveResistMaterialId(
+                        litho.polarity || 'positive',
+                        litho.resistMaterialId,
+                        entry.flow.materials,
+                        preferredResists
+                      ),
+                      (matId) =>
+                        patchLitho({
+                          resistMaterialId: matId,
+                          resistThickness: getResistDefaultNm(matId),
+                        })
                     )}
                   </div>
                   <div>
@@ -5252,7 +5417,10 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                       Resist Thickness ({thicknessUnit === 'um' ? 'µm' : 'nm'})
                     </span>
                     <ParametricThicknessInput
-                      valueNm={litho.resistThickness ?? 1000}
+                      valueNm={
+                        litho.resistThickness ??
+                        getResistDefaultNm(litho.resistMaterialId)
+                      }
                       onChangeNm={(nm) =>
                         patchLitho({ resistThickness: Math.max(10, nm) })
                       }
@@ -5295,12 +5463,18 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                         value={litho.polarity}
                         onChange={(e) => {
                           const nextPolarity = e.target.value as 'positive' | 'negative';
+                          const nextResistId = resolveResistMaterialId(
+                            nextPolarity,
+                            litho.resistMaterialId,
+                            entry.flow.materials,
+                            preferredResists
+                          );
                           patchLitho({
                             polarity: nextPolarity,
-                            resistMaterialId: resolveResistMaterialId(
-                              nextPolarity,
-                              litho.resistMaterialId
-                            ),
+                            resistMaterialId: nextResistId,
+                            ...(nextResistId !== litho.resistMaterialId
+                              ? { resistThickness: getResistDefaultNm(nextResistId) }
+                              : {}),
                           });
                         }}
                         className={fieldSelectCls}
@@ -5852,21 +6026,40 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                     </div>
                   </div>
                   {anneal.mode === 'anneal' && (
-                    <div className="max-w-[130px]">
-                      <span className={fieldLabelCls}>Shrink %</span>
-                      <BufferedNumberCell
-                        value={anneal.shrinkagePercent ?? 0}
-                        onChange={(v) =>
-                          patchAnneal({
-                            shrinkagePercent: Math.max(0, Math.min(30, v)),
-                          })
-                        }
-                        min={0}
-                        max={30}
-                        step={1}
-                        decimals={1}
-                        suffix="%"
-                      />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <span className={fieldLabelCls}>Shrink %</span>
+                        <BufferedNumberCell
+                          value={anneal.shrinkagePercent ?? 0}
+                          onChange={(v) =>
+                            patchAnneal({
+                              shrinkagePercent: Math.max(0, Math.min(30, v)),
+                            })
+                          }
+                          min={0}
+                          max={30}
+                          step={1}
+                          decimals={1}
+                          suffix="%"
+                        />
+                      </div>
+                      <div>
+                        <span className={fieldLabelCls}>Convert To Material</span>
+                        <select
+                          value={anneal.resultingMaterialId || ''}
+                          onChange={(e) =>
+                            patchAnneal({ resultingMaterialId: e.target.value || undefined })
+                          }
+                          className={fieldInputCls}
+                        >
+                          <option value="">Keep Original (Tag Only)</option>
+                          {entry.flow.materials.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.name} ({m.formula})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
                   )}
                   {anneal.mode === 'diffusion' && (
@@ -7727,7 +7920,12 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                               <BufferedNumberCell
                                 value={entryFlow.substrateWidth / 1000}
                                 onChange={(um) => {
-                                  const clamped = Math.max(1, Math.min(1000, um));
+                                  const maxUm =
+                                    (entryFlow.waferEdge?.diameterMm &&
+                                    entryFlow.waferEdge.diameterMm > 0
+                                      ? entryFlow.waferEdge.diameterMm
+                                      : 200) * 1000;
+                                  const clamped = Math.max(1, Math.min(maxUm, um));
                                   updateEntryFlow(
                                     entry,
                                     resolveFlowParameters({
@@ -7737,7 +7935,12 @@ export const ProcessPropertiesModal: React.FC<ProcessPropertiesModalProps> = ({
                                   );
                                 }}
                                 min={1}
-                                max={1000}
+                                max={
+                                  (entryFlow.waferEdge?.diameterMm &&
+                                  entryFlow.waferEdge.diameterMm > 0
+                                    ? entryFlow.waferEdge.diameterMm
+                                    : 200) * 1000
+                                }
                                 step={0.5}
                                 decimals={3}
                                 suffix="µm"

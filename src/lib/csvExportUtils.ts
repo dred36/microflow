@@ -278,7 +278,22 @@ function extractStepCsvDetails(
     }
 
     case 'anneal': {
+      const a = step.anneal;
       method = 'Thermal Anneal / Drive-In';
+      if (a) {
+        paramList.push(`mode=${a.mode}`);
+        if (a.temperatureC !== undefined) paramList.push(`temp=${a.temperatureC}C`);
+        if (a.durationMin !== undefined) paramList.push(`duration=${a.durationMin}min`);
+        if (a.ambient) paramList.push(`ambient=${a.ambient}`);
+        if (a.mode === 'anneal') {
+          if (a.shrinkagePercent) paramList.push(`shrinkage=${a.shrinkagePercent}%`);
+          if (a.resultingMaterialId) {
+            const resMat = resolveMat(a.resultingMaterialId);
+            paramList.push(`convert_to=${resMat?.name || a.resultingMaterialId}`);
+          }
+          if (a.annealTagLabel?.trim()) paramList.push(`state_tag=${a.annealTagLabel.trim()}`);
+        }
+      }
       break;
     }
 

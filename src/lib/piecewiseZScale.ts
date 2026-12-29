@@ -136,13 +136,16 @@ export function collectZLandmarks(
   );
 }
 
+export const MIN_CUSTOM_Z_GAIN = 0.0001;
+export const MAX_CUSTOM_Z_GAIN = 1_000_000;
+
 /**
- * Effective log10 decade metric with a 250 nm floor so sub-micron films
- * (e.g. 20 nm gate oxide + 300 nm poly-Si) stay in true proportion within
- * the same nanoscale band, while separating from >= 1-2 um and 100-500 um regimes.
+ * Effective log10 decade metric with a 10 nm floor so ultra-thin films
+ * (e.g. 10-50 nm metal or gate oxide) separate cleanly into their own band
+ * instead of being merged linearly with 300 nm-1 um layers or thick substrates.
  */
 function effectiveDecade(spanNm: number): number {
-  return Math.log10(Math.max(250, spanNm));
+  return Math.log10(Math.max(10, spanNm));
 }
 
 /**
@@ -154,7 +157,7 @@ export function detectAutoZBreakpoints(
   rawMinY: number,
   rawMaxY: number,
   waferWidth: number,
-  maxBands = 5,
+  maxBands = 8,
   sharedLandmarks?: number[]
 ): number[] {
   const span = rawMaxY - rawMinY;
@@ -404,22 +407,48 @@ export function computePiecewiseZTransform(params: {
       rawMinY,
       rawMaxY,
       waferWidth,
-      5,
+      8,
       sharedLandmarks
     );
     if (bps.length === 0) {
       return buildBandsFromWeights('auto', rawMinY, rawMaxY, [], [1]);
     }
     const boundaries = [rawMinY, ...bps, rawMaxY];
+    const zoneCount = boundaries.length - 1;
     const s = Math.max(0, Math.min(1, autoCompression));
-    // Smooth monotonic exponent mapping: 1.0 at s=0 down to 0.07 at s=1
-    const power = 0.07 + 0.93 * Math.pow(1 - s, 2.2);
-    const weights: number[] = [];
-    for (let i = 0; i < boundaries.length - 1; i++) {
-      const span = Math.max(10, boundaries[i + 1] - boundaries[i]);
-      weights.push(Math.pow(span, power));
+    // Smooth monotonic exponent mapping: 1.0 at s=0 down to 0.04 at s=1
+    const power = 0.04 + 0.96 * Math.pow(1 - s, 2.2);
+    const rawWeights: number[] = [];
+    for (let i = 0; i < zoneCount; i++) {
+      const span = Math.max(5, boundaries[i + 1] - boundaries[i]);
+      rawWeights.push(Math.pow(span, power));
     }
-    return buildBandsFromWeights('auto', rawMinY, rawMaxY, bps, weights);
+    // Enforce a smooth minimum share floor proportional to compression strength
+    // so ultra-thin films (e.g. 20 nm next to 725 um Si) remain clearly visible.
+    const minShare = s * Math.min(0.08, 0.55 / zoneCount);
+    const totalRaw = rawWeights.reduce((acc, w) => acc + w, 0) || 1;
+    const shares = rawWeights.map((w) => w / totalRaw);
+    if (minShare > 0) {
+      let deficit = 0;
+      const aboveMinIndices: number[] = [];
+      let aboveMinExcess = 0;
+      for (let i = 0; i < zoneCount; i++) {
+        if (shares[i] < minShare) {
+          deficit += minShare - shares[i];
+          shares[i] = minShare;
+        } else {
+          aboveMinIndices.push(i);
+          aboveMinExcess += shares[i] - minShare;
+        }
+      }
+      if (deficit > 0 && aboveMinExcess > 0) {
+        const scale = Math.max(0, (aboveMinExcess - deficit) / aboveMinExcess);
+        for (const idx of aboveMinIndices) {
+          shares[idx] = minShare + (shares[idx] - minShare) * scale;
+        }
+      }
+    }
+    return buildBandsFromWeights('auto', rawMinY, rawMaxY, bps, shares);
   }
 
   // mode === 'custom'
@@ -584,5 +613,229 @@ export function insertCustomZBreakpoint(
     insertedIdx: insertIdx,
     lowerZoneIdx: insertIdx,
     upperZoneIdx: insertIdx + 1,
+  };
+}
+
+/**
+ * Convert a desired visual viewport share (%) for one zone into normalized custom
+ * zone gains while preserving the relative proportions of all other zones.
+ */
+export function computeZoneGainsForTargetShare(
+  bands: PiecewiseZBand[],
+  zoneIdx: number,
+  targetSharePct: number
+): number[] {
+  const n = bands.length;
+  if (n <= 1 || zoneIdx < 0 || zoneIdx >= n) {
+    return bands.map((b) => b.userGain ?? 1);
+  }
+  const minOtherTotal = (n - 1) * 0.5;
+  const maxAllowedPct = Math.max(1, Math.min(96, 100 - minOtherTotal));
+  const clampedPct = Math.max(1, Math.min(maxAllowedPct, targetSharePct));
+  const targetShare = clampedPct / 100;
+  const otherSharesSum = bands.reduce(
+    (acc, b, i) => (i === zoneIdx ? acc : acc + Math.max(1e-6, b.visualPct / 100)),
+    0
+  );
+  const remainingShare = 1 - targetShare;
+
+  const targetShares = bands.map((b, i) => {
+    if (i === zoneIdx) return targetShare;
+    if (otherSharesSum <= EPS) return remainingShare / (n - 1);
+    return (Math.max(1e-6, b.visualPct / 100) / otherSharesSum) * remainingShare;
+  });
+
+  // Convert target shares into raw gains (share / worldSpan), anchored around 1x for the thickest zone
+  const rawGains = bands.map(
+    (b, i) => targetShares[i] / Math.max(EPS, b.worldSpan)
+  );
+  const maxSpanIdx = bands.reduce(
+    (best, b, i) => (b.worldSpan > bands[best].worldSpan ? i : best),
+    0
+  );
+  // Keep gains clean and well within numeric precision limits
+  const maxRaw = Math.max(...rawGains);
+  const minRaw = Math.min(...rawGains.filter((g) => g > 0));
+  let anchor = rawGains[maxSpanIdx] > 0 ? rawGains[maxSpanIdx] : minRaw || 1;
+  if (maxRaw / anchor > MAX_CUSTOM_Z_GAIN) {
+    anchor = maxRaw / MAX_CUSTOM_Z_GAIN;
+  }
+
+  return rawGains.map((g) => {
+    const normalized = g / anchor;
+    return Math.max(
+      MIN_CUSTOM_Z_GAIN,
+      Math.min(MAX_CUSTOM_Z_GAIN, Number(normalized.toPrecision(5)))
+    );
+  });
+}
+
+function gainsFromTargetShares(
+  boundaries: number[],
+  targetShares: number[]
+): number[] {
+  const zoneCount = boundaries.length - 1;
+  const rawGains: number[] = [];
+  let thickestIdx = 0;
+  let thickestSpan = -1;
+  for (let i = 0; i < zoneCount; i++) {
+    const sp = Math.max(1, boundaries[i + 1] - boundaries[i]);
+    if (sp > thickestSpan) {
+      thickestSpan = sp;
+      thickestIdx = i;
+    }
+    rawGains.push(targetShares[i] / sp);
+  }
+  const maxRaw = Math.max(...rawGains);
+  let anchor = rawGains[thickestIdx] > 0 ? rawGains[thickestIdx] : 1;
+  if (maxRaw / anchor > MAX_CUSTOM_Z_GAIN) {
+    anchor = maxRaw / MAX_CUSTOM_Z_GAIN;
+  }
+  return rawGains.map((g) =>
+    Math.max(
+      MIN_CUSTOM_Z_GAIN,
+      Math.min(MAX_CUSTOM_Z_GAIN, Number((g / anchor).toPrecision(5)))
+    )
+  );
+}
+
+/**
+ * One-click preset: bracket the thickest bulk core (e.g. 725 um Si substrate)
+ * to `coreTargetPct`% of the viewport height and allocate the remaining height
+ * across front/back thin-film stacks with balanced log weights.
+ */
+export function buildCompressedSubstrateConfig(
+  polygons: RenderedPolygon[],
+  rawMinY: number,
+  rawMaxY: number,
+  waferWidth: number,
+  coreTargetPct = 18
+): CustomZZonesConfig | null {
+  const landmarks = collectZLandmarks(polygons, rawMinY, rawMaxY, waferWidth);
+  if (landmarks.length <= 2) return null;
+
+  // Locate thickest elementary vertical interval (the bulk wafer core)
+  let coreIdx = 0;
+  let coreSpan = -1;
+  for (let i = 0; i < landmarks.length - 1; i++) {
+    const h = landmarks[i + 1] - landmarks[i];
+    if (h > coreSpan) {
+      coreSpan = h;
+      coreIdx = i;
+    }
+  }
+  const coreMin = landmarks[coreIdx];
+  const coreMax = landmarks[coreIdx + 1];
+
+  const autoBps = detectAutoZBreakpoints(polygons, rawMinY, rawMaxY, waferWidth, 8);
+  const bpSet = dedupeZLandmarks([coreMin, coreMax, ...autoBps], rawMinY, rawMaxY);
+  const cleanBps = bpSet.filter((y) => y > rawMinY + 2 && y < rawMaxY - 2);
+  if (cleanBps.length === 0) return null;
+
+  const boundaries = [rawMinY, ...cleanBps, rawMaxY];
+  const zoneCount = boundaries.length - 1;
+
+  let coreZoneIdx = 0;
+  let maxCoreOverlap = -1;
+  for (let i = 0; i < zoneCount; i++) {
+    const overlap = Math.min(boundaries[i + 1], coreMax) - Math.max(boundaries[i], coreMin);
+    if (overlap > maxCoreOverlap) {
+      maxCoreOverlap = overlap;
+      coreZoneIdx = i;
+    }
+  }
+
+  const coreShare = Math.max(0.08, Math.min(0.4, coreTargetPct / 100));
+  const remShare = 1 - coreShare;
+
+  const nonCoreWeights: number[] = [];
+  for (let i = 0; i < zoneCount; i++) {
+    if (i === coreZoneIdx) {
+      nonCoreWeights.push(0);
+    } else {
+      const sp = Math.max(5, boundaries[i + 1] - boundaries[i]);
+      nonCoreWeights.push(Math.pow(sp, 0.08));
+    }
+  }
+  const nonCoreSum = nonCoreWeights.reduce((a, b) => a + b, 0) || 1;
+  const targetShares = boundaries.slice(0, -1).map((_, i) =>
+    i === coreZoneIdx ? coreShare : (nonCoreWeights[i] / nonCoreSum) * remShare
+  );
+
+  return {
+    breakpointsNm: cleanBps.map((y) => Math.round(y * 100) / 100),
+    zoneGains: gainsFromTargetShares(boundaries, targetShares),
+  };
+}
+
+/**
+ * One-click preset: snap custom Z breakpoints directly onto exact material
+ * layer interfaces (preserving the thinnest films if capping zone count)
+ * and distribute readable visual shares across all resulting zones.
+ */
+export function buildLayerInterfaceZConfig(
+  polygons: RenderedPolygon[],
+  rawMinY: number,
+  rawMaxY: number,
+  waferWidth: number,
+  maxZones = 10
+): CustomZZonesConfig | null {
+  const landmarks = collectZLandmarks(polygons, rawMinY, rawMaxY, waferWidth);
+  if (landmarks.length <= 2) return null;
+
+  // Start with all elementary intervals between material interfaces
+  interface Interval {
+    yMin: number;
+    yMax: number;
+  }
+  let intervals: Interval[] = [];
+  for (let i = 0; i < landmarks.length - 1; i++) {
+    if (landmarks[i + 1] - landmarks[i] > 1) {
+      intervals.push({ yMin: landmarks[i], yMax: landmarks[i + 1] });
+    }
+  }
+  if (intervals.length <= 1) return null;
+
+  // If too many tiny intervals exist, merge adjacent intervals of similar scale
+  // (keeping extreme ultra-thin layers isolated as long as possible)
+  while (intervals.length > maxZones) {
+    let bestIdx = 0;
+    let bestScore = Infinity;
+    for (let i = 0; i < intervals.length - 1; i++) {
+      const hA = intervals[i].yMax - intervals[i].yMin;
+      const hB = intervals[i + 1].yMax - intervals[i + 1].yMin;
+      const diff = Math.abs(effectiveDecade(hA) - effectiveDecade(hB));
+      if (diff < bestScore) {
+        bestScore = diff;
+        bestIdx = i;
+      }
+    }
+    intervals[bestIdx] = {
+      yMin: intervals[bestIdx].yMin,
+      yMax: intervals[bestIdx + 1].yMax,
+    };
+    intervals.splice(bestIdx + 1, 1);
+  }
+
+  const cleanBps = intervals
+    .slice(0, -1)
+    .map((iv) => Math.round(iv.yMax * 100) / 100)
+    .filter((y) => y > rawMinY + 2 && y < rawMaxY - 2);
+  if (cleanBps.length === 0) return null;
+
+  const boundaries = [rawMinY, ...cleanBps, rawMaxY];
+  const zoneCount = boundaries.length - 1;
+
+  // Give every distinct interface-bounded layer a well-balanced readable share
+  const weights = boundaries.slice(0, -1).map((_, i) => {
+    const sp = Math.max(5, boundaries[i + 1] - boundaries[i]);
+    return Math.pow(sp, 0.06);
+  });
+  const wSum = weights.reduce((a, b) => a + b, 0) || 1;
+  const targetShares = weights.map((w) => w / wSum);
+
+  return {
+    breakpointsNm: cleanBps,
+    zoneGains: gainsFromTargetShares(boundaries, targetShares),
   };
 }

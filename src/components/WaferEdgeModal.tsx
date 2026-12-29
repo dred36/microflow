@@ -21,7 +21,8 @@ import {
   WaferEdgeColumn,
   EdgeDiagnosticSeverity,
 } from '../lib/waferEdgeSimulator';
-import { getMaterialById } from '../lib/materials';
+import { getMaterialById, getMaterialLegendLabel } from '../lib/materials';
+import { buildStepScrubSummary } from '../lib/stepDefaults';
 import { ThicknessUnit, formatThickness } from '../lib/units';
 import { isLightHexColor } from '../lib/appSettings';
 import {
@@ -71,6 +72,7 @@ interface WaferEdgeModalProps {
   canvasBgColor?: string;
   renderMode?: 'hatch' | 'solid';
   showOutlines?: boolean;
+  legendFormulaOnly?: boolean;
   onUpdateFlow: (updated: ProcessFlow) => void;
   onUpdateStepAtIndex: (stepIndex: number, updatedStep: ProcessStep) => void;
   onSelectStepIndex: (stepIndex: number) => void;
@@ -125,6 +127,7 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
   canvasBgColor = '#050b18',
   renderMode = 'hatch',
   showOutlines = true,
+  legendFormulaOnly = false,
   onUpdateFlow,
   onUpdateStepAtIndex,
   onSelectStepIndex,
@@ -502,6 +505,19 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
   // Active step in flow.steps (if any) for inline editing
   const activeFlowStep =
     activeSnapshot.stepIndex >= 0 ? flow.steps[activeSnapshot.stepIndex] : undefined;
+
+  const activeScrubSummary = useMemo(
+    () =>
+      buildStepScrubSummary({
+        flow,
+        step: activeFlowStep,
+        isSubstrate: activeSnapshot.stepIndex < 0,
+        thicknessUnit,
+        projectSubstrates,
+        includeEdgeFlags: true,
+      }),
+    [flow, activeFlowStep, activeSnapshot.stepIndex, thicknessUnit, projectSubstrates]
+  );
 
   // Radial ruler ticks (distFromEdgeMm = 0, 1, 2, 3, 4, 5...)
   const rulerTicksMm = useMemo(() => {
@@ -3476,7 +3492,7 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                           )}
                         </svg>
                         <span className="font-medium text-slate-200 whitespace-nowrap">
-                          {mat.name}
+                          {getMaterialLegendLabel(mat, legendFormulaOnly)}
                         </span>
                       </div>
                     ))
@@ -3518,21 +3534,51 @@ export const WaferEdgeModal: React.FC<WaferEdgeModalProps> = ({
                   }
                   setIsPlaying((p) => !p);
                 }}
-                className="min-h-[38px] flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 flex items-center justify-center gap-2 text-xs"
+                className="min-h-[46px] flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 flex flex-col items-center justify-center gap-0.5"
+                title={
+                  [
+                    isPlaying ? 'Pause Progression' : 'Play Edge Progression',
+                    activeScrubSummary.detailText,
+                  ]
+                    .filter(Boolean)
+                    .join(' — ')
+                }
               >
-                {isPlaying ? (
-                  <Pause className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                ) : (
-                  <Play className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <div className="flex items-center justify-center gap-1.5 max-w-full min-w-0 text-xs">
+                  {isPlaying ? (
+                    <Pause className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  )}
+                  <span className="font-mono text-sky-300 shrink-0 tabular-nums">
+                    {activeSnapshot.stepNumber === 0
+                      ? 'Sub'
+                      : `${activeSnapshot.stepNumber}/${simResult.snapshots.length - 1}`}
+                  </span>
+                  <span className="text-slate-200 font-medium truncate">
+                    {activeSnapshot.title}
+                  </span>
+                  {activeFlowStep?.side === 'back' && (
+                    <span className="px-1 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono text-[9px] font-semibold shrink-0">
+                      -Z
+                    </span>
+                  )}
+                  {activeFlowStep?.side === 'both' && (
+                    <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono text-[9px] font-semibold shrink-0">
+                      ±Z
+                    </span>
+                  )}
+                  {activeScrubSummary.activeVariantName && (
+                    <span className="px-1 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/35 font-mono text-[9px] font-semibold shrink-0 max-w-[80px] truncate">
+                      {activeScrubSummary.activeVariantName}
+                    </span>
+                  )}
+                </div>
+                {activeScrubSummary.detailText && (
+                  <div className="w-full text-[9.5px] sm:text-[10px] leading-tight font-mono text-slate-400 text-center line-clamp-2 break-words">
+                    {activeScrubSummary.detailText}
+                  </div>
                 )}
-                <span className="font-mono text-sky-300 shrink-0 tabular-nums">
-                  {activeSnapshot.stepNumber === 0
-                    ? 'Sub'
-                    : `${activeSnapshot.stepNumber}/${simResult.snapshots.length - 1}`}
-                </span>
-                <span className="text-slate-200 font-medium truncate">
-                  {activeSnapshot.title}
-                </span>
               </button>
 
               <button

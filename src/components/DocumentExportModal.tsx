@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   FileDown,
@@ -53,6 +53,7 @@ import { ThicknessUnit } from '../lib/units';
 import { CustomZZonesConfig } from '../lib/piecewiseZScale';
 import { computeFixedLegendRows, renderBatchStepSvg } from '../lib/batchExportUtils';
 import { renderFlowchartSvg } from '../lib/flowchartExportRenderer';
+import { DEFAULT_MATERIALS } from '../lib/materials';
 import {
   WaferEdgeFocusView,
   renderWaferEdgeSvg,
@@ -106,6 +107,7 @@ interface DocumentExportModalProps {
   projectContext?: SimulationProjectContext;
   specifications?: ProcessSpecification[];
   customZConfig?: CustomZZonesConfig;
+  legendFormulaOnly?: boolean;
   onSaveDocExportSettings?: (settings: ProjectDocExportSettings) => void;
   onClose: () => void;
 }
@@ -129,6 +131,7 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
   projectContext,
   specifications,
   customZConfig,
+  legendFormulaOnly = false,
   onSaveDocExportSettings,
   onClose,
 }) => {
@@ -320,6 +323,8 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
 
   const logoInputRef = useRef<HTMLInputElement>(null);
   const previewStageRef = useRef<HTMLDivElement>(null);
+  const previewOuterRef = useRef<HTMLDivElement>(null);
+  const previewZoomLabelRef = useRef<HTMLButtonElement>(null);
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 800, h: 520 });
   const [previewZoom, setPreviewZoom] = useState(1);
   const [previewPan, setPreviewPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -333,12 +338,29 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
   previewPanRef.current = previewPan;
   spacePanRef.current = spacePanMode;
 
+  const previewZoomFastTimerRef = useRef<number | null>(null);
+  const previewZoomRafRef = useRef<number | null>(null);
+  const previewPanRafRef = useRef<number | null>(null);
+  const previewWheelCommitTimerRef = useRef<number | null>(null);
+  const flushWheelPreviewRef = useRef<(() => void) | null>(null);
+  const wheelPreviewRef = useRef<{
+    baseZoom: number;
+    targetZoom: number;
+    targetPan: { x: number; y: number };
+    stageLeft: number;
+    stageTop: number;
+    stageW: number;
+    stageH: number;
+  } | null>(null);
+
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const panGestureRef = useRef<{
     pointerId: number;
     startX: number;
     startY: number;
     origPan: { x: number; y: number };
+    stageW: number;
+    stageH: number;
     moved: boolean;
   } | null>(null);
   const pinchGestureRef = useRef<{
@@ -347,6 +369,12 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
     startMidY: number;
     startZoom: number;
     startPan: { x: number; y: number };
+    targetZoom: number;
+    targetPan: { x: number; y: number };
+    stageLeft: number;
+    stageTop: number;
+    stageW: number;
+    stageH: number;
   } | null>(null);
 
   const [editLayout, setEditLayout] = useState(false);
@@ -678,10 +706,38 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
       {
         includeAltVariants: currentPage.includeAltVariants,
         compareFlowVariants: currentPage.compareFlowVariants,
+        legendFormulaOnly,
       }
     );
     return renderFlowchartSvg(fcOpts).svg;
-  }, [currentPage, isStageBusy, template, thicknessUnit, effectiveProjectContext, customZConfig]);
+  }, [currentPage, isStageBusy, template, thicknessUnit, effectiveProjectContext, customZConfig, legendFormulaOnly]);
+
+  const flowchartPreviewMarkup = useMemo(() => {
+    if (!flowchartPreviewSvg || !currentPage || currentPage.kind !== 'flowchart') return null;
+    let svg = flowchartPreviewSvg.replace(
+      '<svg ',
+      '<svg data-preview-flowchart-svg="1" style="width:100%;height:100%;object-fit:contain;" '
+    );
+    if (template.renderMode === 'hatch' && template.graphicMode !== 'svg') {
+      const seen = new Set<string>();
+      const rules: string[] = [];
+      const addMat = (mat: { id: string; color: string }) => {
+        if (seen.has(mat.id)) return;
+        seen.add(mat.id);
+        const safeId = mat.id.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        rules.push(
+          `[data-preview-flowchart-svg="1"][data-zoom-fast="1"] [fill="url(#mat-fill-${safeId})"]{fill:${mat.color};}`
+        );
+      };
+      flow.materials.forEach(addMat);
+      currentPage.substrates.forEach((sub) => sub.flow.materials.forEach(addMat));
+      DEFAULT_MATERIALS.forEach(addMat);
+      if (rules.length > 0) {
+        svg = svg.replace('<defs>', `<defs><style>${rules.join('\n')}</style>`);
+      }
+    }
+    return { __html: svg };
+  }, [flowchartPreviewSvg, currentPage, template.renderMode, template.graphicMode, flow.materials]);
 
   const dims = getPageDimensionsInches(template.pageSize);
 
@@ -712,6 +768,7 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
       cols: layout.cols,
       fontScale: template.fontScale ?? 1,
       idSuffix: `prev_l_${previewIndex}_`,
+      legendFormulaOnly,
     });
     return { mats, layout, legRect, svg: rendered.svg };
   }, [
@@ -723,6 +780,7 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
     dims.width,
     dims.height,
     previewIndex,
+    legendFormulaOnly,
   ]);
 
   const useUnifiedForCurrentPage = Boolean(unifiedLegendInfo);
@@ -750,6 +808,7 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
               precomputedSim,
               idSuffix: `prev_b_${previewIndex}_${i}_`,
               showLegendOverride,
+              legendFormulaOnly,
             }
           );
           return renderWaferEdgeSvg(resolved.flow, edgeOpts).svg;
@@ -766,6 +825,7 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
           isFinalSnapshot: true,
           precomputedSim,
           idSuffix: `prev_bf_${previewIndex}_`,
+          legendFormulaOnly,
         }
       );
       return [renderWaferEdgeSvg(bFlow, edgeOpts).svg];
@@ -793,6 +853,7 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
             precomputedSim,
             idSuffix: `prev_sb_${previewIndex}_${i}_`,
             showLegendOverride,
+            legendFormulaOnly,
           }
         );
         return renderWaferEdgeSvg(resolved.flow, edgeOpts).svg;
@@ -808,6 +869,7 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
     effectiveProjectContext,
     flow,
     previewIndex,
+    legendFormulaOnly,
   ]);
 
   const INCH = 96;
@@ -844,7 +906,145 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
     };
   };
 
+  const setPreviewSvgZoomFast = useCallback((active: boolean) => {
+    const svgEl = previewStageRef.current?.querySelector('[data-preview-flowchart-svg="1"]');
+    if (!svgEl) return;
+    if (active) {
+      if (svgEl.getAttribute('data-zoom-fast') !== '1') {
+        svgEl.setAttribute('data-zoom-fast', '1');
+      }
+    } else if (svgEl.hasAttribute('data-zoom-fast')) {
+      svgEl.removeAttribute('data-zoom-fast');
+    }
+  }, []);
+
+  const schedulePreviewZoomFastClear = useCallback(
+    (delayMs = 140) => {
+      if (previewZoomFastTimerRef.current !== null) {
+        window.clearTimeout(previewZoomFastTimerRef.current);
+      }
+      previewZoomFastTimerRef.current = window.setTimeout(() => {
+        previewZoomFastTimerRef.current = null;
+        if (!wheelPreviewRef.current && !pinchGestureRef.current) {
+          setPreviewSvgZoomFast(false);
+        }
+      }, delayMs);
+    },
+    [setPreviewSvgZoomFast]
+  );
+
+  const triggerPreviewZoomFast = useCallback(() => {
+    setPreviewSvgZoomFast(true);
+    schedulePreviewZoomFastClear(180);
+  }, [setPreviewSvgZoomFast, schedulePreviewZoomFastClear]);
+
+  const schedulePreviewZoomTransform = useCallback(
+    (baseZoom: number, targetZoom: number, targetPan: { x: number; y: number }) => {
+      if (previewZoomRafRef.current !== null) return;
+      previewZoomRafRef.current = window.requestAnimationFrame(() => {
+        previewZoomRafRef.current = null;
+        const active = wheelPreviewRef.current || pinchGestureRef.current;
+        const z = active ? active.targetZoom : targetZoom;
+        const p = active ? active.targetPan : targetPan;
+        const b = wheelPreviewRef.current
+          ? wheelPreviewRef.current.baseZoom
+          : pinchGestureRef.current
+          ? pinchGestureRef.current.startZoom
+          : baseZoom;
+        const outer = previewOuterRef.current;
+        if (outer) {
+          const relScale = b > 0 ? z / b : 1;
+          outer.style.transform = `translate3d(${p.x}px, ${p.y}px, 0) scale(${relScale})`;
+        }
+        if (previewZoomLabelRef.current) {
+          previewZoomLabelRef.current.textContent = `${Math.round(z * 100)}%`;
+        }
+      });
+    },
+    []
+  );
+
+  const commitPreviewZoomGesture = useCallback(
+    (baseZoom: number, targetZoom: number, targetPan: { x: number; y: number }) => {
+      if (previewZoomRafRef.current !== null) {
+        window.cancelAnimationFrame(previewZoomRafRef.current);
+        previewZoomRafRef.current = null;
+      }
+      const prevZ = previewZoomRef.current;
+      const prevP = previewPanRef.current;
+      if (
+        Math.abs(targetZoom - prevZ) < 0.0001 &&
+        Math.abs(targetPan.x - prevP.x) < 0.5 &&
+        Math.abs(targetPan.y - prevP.y) < 0.5
+      ) {
+        const outer = previewOuterRef.current;
+        if (outer) {
+          outer.style.transform = prevZ > 1 ? `translate(${prevP.x}px, ${prevP.y}px)` : '';
+        }
+        if (previewZoomLabelRef.current) {
+          previewZoomLabelRef.current.textContent = `${Math.round(prevZ * 100)}%`;
+        }
+        schedulePreviewZoomFastClear(100);
+        return;
+      }
+      previewZoomRef.current = targetZoom;
+      previewPanRef.current = targetPan;
+      if (Math.abs(targetZoom - baseZoom) < 0.0001 && Math.abs(targetPan.x - prevP.x) < 0.5 && Math.abs(targetPan.y - prevP.y) < 0.5) {
+        const outer = previewOuterRef.current;
+        if (outer) {
+          outer.style.transform = targetZoom > 1 ? `translate(${targetPan.x}px, ${targetPan.y}px)` : '';
+        }
+      }
+      setPreviewZoom(targetZoom);
+      setPreviewPan(targetPan);
+      schedulePreviewZoomFastClear(160);
+    },
+    [schedulePreviewZoomFastClear]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (previewZoomFastTimerRef.current !== null) {
+        window.clearTimeout(previewZoomFastTimerRef.current);
+        previewZoomFastTimerRef.current = null;
+      }
+      if (previewZoomRafRef.current !== null) {
+        window.cancelAnimationFrame(previewZoomRafRef.current);
+        previewZoomRafRef.current = null;
+      }
+      if (previewPanRafRef.current !== null) {
+        window.cancelAnimationFrame(previewPanRafRef.current);
+        previewPanRafRef.current = null;
+      }
+      if (previewWheelCommitTimerRef.current !== null) {
+        window.clearTimeout(previewWheelCommitTimerRef.current);
+        previewWheelCommitTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (previewZoomLabelRef.current) {
+      previewZoomLabelRef.current.textContent = `${Math.round(previewZoom * 100)}%`;
+    }
+    const outer = previewOuterRef.current;
+    if (outer) {
+      outer.style.transform =
+        previewZoom > 1 ? `translate(${previewPan.x}px, ${previewPan.y}px)` : '';
+    }
+  }, [previewScale, previewZoom, previewPan.x, previewPan.y]);
+
+  useEffect(() => {
+    schedulePreviewZoomFastClear(100);
+  }, [previewScale, schedulePreviewZoomFastClear]);
+
   const resetPreviewView = () => {
+    if (previewWheelCommitTimerRef.current !== null) {
+      window.clearTimeout(previewWheelCommitTimerRef.current);
+      previewWheelCommitTimerRef.current = null;
+    }
+    wheelPreviewRef.current = null;
+    triggerPreviewZoomFast();
     previewZoomRef.current = 1;
     previewPanRef.current = { x: 0, y: 0 };
     setPreviewZoom(1);
@@ -852,9 +1052,15 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
   };
 
   const stepPreviewZoom = (factor: number) => {
+    if (previewWheelCommitTimerRef.current !== null) {
+      window.clearTimeout(previewWheelCommitTimerRef.current);
+      previewWheelCommitTimerRef.current = null;
+    }
+    wheelPreviewRef.current = null;
     const prevZ = previewZoomRef.current;
     const nextZ = clampZoom(prevZ * factor);
     if (nextZ === prevZ) return;
+    triggerPreviewZoomFast();
     const ratio = nextZ / prevZ;
     const prevP = previewPanRef.current;
     const nextP =
@@ -891,20 +1097,52 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
     return () => ro.disconnect();
   }, [mobileTab]);
 
-  // Non-passive wheel zoom toward cursor inside preview stage
+  // Non-passive wheel zoom toward cursor inside preview stage (rAF-coalesced preview)
   useEffect(() => {
     const el = previewStageRef.current;
     if (!el) return;
+
+    const flushWheelPreview = () => {
+      if (previewWheelCommitTimerRef.current !== null) {
+        window.clearTimeout(previewWheelCommitTimerRef.current);
+        previewWheelCommitTimerRef.current = null;
+      }
+      const wz = wheelPreviewRef.current;
+      if (!wz) return;
+      wheelPreviewRef.current = null;
+      commitPreviewZoomGesture(wz.baseZoom, wz.targetZoom, wz.targetPan);
+    };
+    flushWheelPreviewRef.current = flushWheelPreview;
+
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const rect = el.getBoundingClientRect();
-      const cx = e.clientX - (rect.left + rect.width / 2);
-      const cy = e.clientY - (rect.top + rect.height / 2);
-      const prevZ = previewZoomRef.current;
-      const prevP = previewPanRef.current;
+      let wz = wheelPreviewRef.current;
+      if (!wz) {
+        const rect = el.getBoundingClientRect();
+        const baseZoom = previewZoomRef.current;
+        const basePan = previewPanRef.current;
+        wz = {
+          baseZoom,
+          targetZoom: baseZoom,
+          targetPan: { ...basePan },
+          stageLeft: rect.left,
+          stageTop: rect.top,
+          stageW: rect.width,
+          stageH: rect.height,
+        };
+        wheelPreviewRef.current = wz;
+        setPreviewSvgZoomFast(true);
+      }
+      if (previewZoomFastTimerRef.current !== null) {
+        window.clearTimeout(previewZoomFastTimerRef.current);
+        previewZoomFastTimerRef.current = null;
+      }
+      const cx = e.clientX - (wz.stageLeft + wz.stageW / 2);
+      const cy = e.clientY - (wz.stageTop + wz.stageH / 2);
+      const prevZ = wz.targetZoom;
+      const prevP = wz.targetPan;
       const zoomFactor = e.ctrlKey || e.metaKey ? Math.exp(-e.deltaY * 0.01) : Math.exp(-e.deltaY * 0.0022);
       const nextZ = clampZoom(prevZ * zoomFactor);
-      if (nextZ === prevZ) return;
       const nextP =
         nextZ === 1
           ? { x: 0, y: 0 }
@@ -914,18 +1152,27 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                 y: cy - ((cy - prevP.y) / prevZ) * nextZ,
               },
               nextZ,
-              rect.width,
-              rect.height,
+              wz.stageW,
+              wz.stageH,
               fitScaleRef.current
             );
-      previewZoomRef.current = nextZ;
-      previewPanRef.current = nextP;
-      setPreviewZoom(nextZ);
-      setPreviewPan(nextP);
+      wz.targetZoom = nextZ;
+      wz.targetPan = nextP;
+      schedulePreviewZoomTransform(wz.baseZoom, nextZ, nextP);
+      if (previewWheelCommitTimerRef.current !== null) {
+        window.clearTimeout(previewWheelCommitTimerRef.current);
+      }
+      previewWheelCommitTimerRef.current = window.setTimeout(flushWheelPreview, 200);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, [mobileTab, virtualW, virtualH]);
+    return () => {
+      if (previewWheelCommitTimerRef.current !== null) {
+        window.clearTimeout(previewWheelCommitTimerRef.current);
+        previewWheelCommitTimerRef.current = null;
+      }
+      el.removeEventListener('wheel', onWheel);
+    };
+  }, [mobileTab, virtualW, virtualH, setPreviewSvgZoomFast, schedulePreviewZoomTransform, commitPreviewZoomGesture]);
 
   // Space-bar hold to temporarily pan + Ctrl/Cmd+Z / Y undo-redo while in Edit Layout mode
   useEffect(() => {
@@ -1727,6 +1974,7 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
       showHeader: true,
       showAxes: template.showAxes,
       showLegend: template.showLegend,
+      legendFormulaOnly,
       fixedLegendRows,
       sharedScale: template.sharedScale,
       zScaleMode: template.zScaleMode,
@@ -1734,7 +1982,7 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
       thicknessUnit,
       fontScale: template.fontScale ?? 1,
     }),
-    [template, thicknessUnit, customZConfig, fixedLegendRows]
+    [template, thicknessUnit, customZConfig, fixedLegendRows, legendFormulaOnly]
   );
 
   const cardBatchPreviewOpts = useMemo(
@@ -1766,7 +2014,8 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
               setProgress,
               customZConfig,
               effectiveProjectContext,
-              documentTitle
+              documentTitle,
+              legendFormulaOnly
             )
           : await exportDocumentPdf(
               flow,
@@ -1777,7 +2026,8 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
               setProgress,
               customZConfig,
               effectiveProjectContext,
-              documentTitle
+              documentTitle,
+              legendFormulaOnly
             );
       setSuccessMsg(`Downloaded ${filename}`);
     } catch (err) {
@@ -2904,13 +3154,12 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                     <ZoomOut className="w-3.5 h-3.5" />
                   </button>
                   <button
+                    ref={previewZoomLabelRef}
                     type="button"
                     onClick={resetPreviewView}
                     className="px-1.5 py-0.5 rounded hover:bg-slate-800 text-[11px] font-mono text-slate-200 min-w-[44px] text-center"
                     title="Reset zoom and pan to fit"
-                  >
-                    {Math.round(previewZoom * 100)}%
-                  </button>
+                  />
                   <button
                     type="button"
                     disabled={previewZoom >= 4}
@@ -3292,35 +3541,56 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                 }
 
                 if (activePointersRef.current.size === 2) {
+                  if (previewPanRafRef.current !== null) {
+                    window.cancelAnimationFrame(previewPanRafRef.current);
+                    previewPanRafRef.current = null;
+                  }
+                  if (wheelPreviewRef.current) {
+                    flushWheelPreviewRef.current?.();
+                  }
                   const pts = Array.from(activePointersRef.current.values());
                   const rect = el.getBoundingClientRect();
                   const cx = rect.left + rect.width / 2;
                   const cy = rect.top + rect.height / 2;
                   const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
+                  const startZoom = previewZoomRef.current;
+                  const startPan = { ...previewPanRef.current };
                   pinchGestureRef.current = {
                     startDist: dist,
                     startMidX: (pts[0].x + pts[1].x) / 2 - cx,
                     startMidY: (pts[0].y + pts[1].y) / 2 - cy,
-                    startZoom: previewZoomRef.current,
-                    startPan: { ...previewPanRef.current },
+                    startZoom,
+                    startPan,
+                    targetZoom: startZoom,
+                    targetPan: { ...startPan },
+                    stageLeft: rect.left,
+                    stageTop: rect.top,
+                    stageW: rect.width,
+                    stageH: rect.height,
                   };
                   panGestureRef.current = null;
-                  setIsPanningPreview(true);
+                  setPreviewSvgZoomFast(true);
                   return;
                 }
 
                 if (activePointersRef.current.size === 1) {
+                  if (wheelPreviewRef.current) {
+                    flushWheelPreviewRef.current?.();
+                  }
                   if (previewZoomRef.current <= 1) {
                     if (editLayout && e.button === 0 && !multiSelectModeRef.current) {
                       setSelectedObjKeys([]);
                     }
                     return;
                   }
+                  const rect = el.getBoundingClientRect();
                   panGestureRef.current = {
                     pointerId: e.pointerId,
                     startX: e.clientX,
                     startY: e.clientY,
                     origPan: { ...previewPanRef.current },
+                    stageW: rect.width,
+                    stageH: rect.height,
                     moved: false,
                   };
                   if (e.button === 1) {
@@ -3337,13 +3607,12 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
 
                 if (activePointersRef.current.size === 2 && pinchGestureRef.current) {
                   const pts = Array.from(activePointersRef.current.values());
-                  const rect = el.getBoundingClientRect();
-                  const cx = rect.left + rect.width / 2;
-                  const cy = rect.top + rect.height / 2;
+                  const pg = pinchGestureRef.current;
+                  const cx = pg.stageLeft + pg.stageW / 2;
+                  const cy = pg.stageTop + pg.stageH / 2;
                   const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
                   const midX = (pts[0].x + pts[1].x) / 2 - cx;
                   const midY = (pts[0].y + pts[1].y) / 2 - cy;
-                  const pg = pinchGestureRef.current;
                   const nextZ = clampZoom(pg.startZoom * (dist / pg.startDist));
                   const nextP =
                     nextZ === 1
@@ -3354,14 +3623,13 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                             y: midY - ((pg.startMidY - pg.startPan.y) / pg.startZoom) * nextZ,
                           },
                           nextZ,
-                          rect.width,
-                          rect.height,
+                          pg.stageW,
+                          pg.stageH,
                           fitScaleRef.current
                         );
-                  previewZoomRef.current = nextZ;
-                  previewPanRef.current = nextP;
-                  setPreviewZoom(nextZ);
-                  setPreviewPan(nextP);
+                  pg.targetZoom = nextZ;
+                  pg.targetPan = nextP;
+                  schedulePreviewZoomTransform(pg.startZoom, nextZ, nextP);
                   return;
                 }
 
@@ -3373,16 +3641,24 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                   if (!pan.moved && Math.hypot(dx, dy) > 3) {
                     pan.moved = true;
                   }
-                  const rect = el.getBoundingClientRect();
                   const nextP = clampPan(
                     { x: pan.origPan.x + dx, y: pan.origPan.y + dy },
                     previewZoomRef.current,
-                    rect.width,
-                    rect.height,
+                    pan.stageW,
+                    pan.stageH,
                     fitScaleRef.current
                   );
                   previewPanRef.current = nextP;
-                  setPreviewPan(nextP);
+                  if (previewPanRafRef.current === null) {
+                    previewPanRafRef.current = window.requestAnimationFrame(() => {
+                      previewPanRafRef.current = null;
+                      const outer = previewOuterRef.current;
+                      if (outer) {
+                        const p = previewPanRef.current;
+                        outer.style.transform = `translate3d(${p.x}px, ${p.y}px, 0)`;
+                      }
+                    });
+                  }
                 }
               }}
               onPointerUp={(e) => {
@@ -3392,40 +3668,68 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                 } catch {
                   // Ignore
                 }
-                if (activePointersRef.current.size < 2) {
+                if (activePointersRef.current.size < 2 && pinchGestureRef.current) {
+                  const pg = pinchGestureRef.current;
                   pinchGestureRef.current = null;
+                  commitPreviewZoomGesture(pg.startZoom, pg.targetZoom, pg.targetPan);
                 }
                 if (activePointersRef.current.size === 1) {
                   if (previewZoomRef.current > 1) {
                     const [remId, remPt] = Array.from(activePointersRef.current.entries())[0];
+                    const rect = previewStageRef.current?.getBoundingClientRect();
                     panGestureRef.current = {
                       pointerId: remId,
                       startX: remPt.x,
                       startY: remPt.y,
                       origPan: { ...previewPanRef.current },
+                      stageW: rect?.width || stageSize.w,
+                      stageH: rect?.height || stageSize.h,
                       moved: true,
                     };
                   } else {
+                    if (previewPanRafRef.current !== null) {
+                      window.cancelAnimationFrame(previewPanRafRef.current);
+                      previewPanRafRef.current = null;
+                    }
                     panGestureRef.current = null;
                     setIsPanningPreview(false);
                   }
                   return;
                 }
-                if (
-                  panGestureRef.current &&
-                  !panGestureRef.current.moved &&
-                  editLayout &&
-                  !multiSelectModeRef.current
-                ) {
-                  setSelectedObjKeys([]);
+                if (previewPanRafRef.current !== null) {
+                  window.cancelAnimationFrame(previewPanRafRef.current);
+                  previewPanRafRef.current = null;
+                }
+                if (panGestureRef.current) {
+                  if (
+                    !panGestureRef.current.moved &&
+                    editLayout &&
+                    !multiSelectModeRef.current
+                  ) {
+                    setSelectedObjKeys([]);
+                  }
+                  if (panGestureRef.current.moved) {
+                    setPreviewPan(previewPanRef.current);
+                  }
                 }
                 panGestureRef.current = null;
                 setIsPanningPreview(false);
               }}
               onPointerCancel={(e) => {
                 activePointersRef.current.delete(e.pointerId);
-                if (activePointersRef.current.size === 0) {
+                if (activePointersRef.current.size < 2 && pinchGestureRef.current) {
+                  const pg = pinchGestureRef.current;
                   pinchGestureRef.current = null;
+                  commitPreviewZoomGesture(pg.startZoom, pg.targetZoom, pg.targetPan);
+                }
+                if (activePointersRef.current.size === 0) {
+                  if (previewPanRafRef.current !== null) {
+                    window.cancelAnimationFrame(previewPanRafRef.current);
+                    previewPanRafRef.current = null;
+                  }
+                  if (panGestureRef.current?.moved) {
+                    setPreviewPan(previewPanRef.current);
+                  }
                   panGestureRef.current = null;
                   setIsPanningPreview(false);
                 }
@@ -3469,6 +3773,7 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
               )}
               {currentPage ? (
                 <div
+                  ref={previewOuterRef}
                   style={{
                     width: Math.round(virtualW * previewScale),
                     height: Math.round(virtualH * previewScale),
@@ -3752,7 +4057,7 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                           )}
 
                           {/* Page Content */}
-                          {currentPage.kind === 'flowchart' && flowchartPreviewSvg && (() => {
+                          {currentPage.kind === 'flowchart' && flowchartPreviewMarkup && (() => {
                             const r = resolveDocElementRect(ov, 'flowchart:canvas', {
                               x: 0.45,
                               y: 0.82,
@@ -3765,12 +4070,7 @@ export const DocumentExportModal: React.FC<DocumentExportModalProps> = ({
                               r,
                               <div
                                 className="w-full h-full flex items-center justify-center overflow-hidden pointer-events-none"
-                                dangerouslySetInnerHTML={{
-                                  __html: flowchartPreviewSvg.replace(
-                                    '<svg ',
-                                    '<svg style="width:100%;height:100%;object-fit:contain;" '
-                                  ),
-                                }}
+                                dangerouslySetInnerHTML={flowchartPreviewMarkup}
                               />
                             );
                           })()}

@@ -535,6 +535,9 @@ export function addSubstrateToProject(
     color?: string;
     cloneFromSubstrateId?: string;
     baseFlow?: ProcessFlow;
+    defaultSubstrateWidthNm?: number;
+    defaultSubstrateThicknessNm?: number;
+    defaultWaferDiameterMm?: number;
   }
 ): { project: ProcessProject; newSubstrate: ProjectSubstrate } {
   const nextNum = project.substrates.length + 1;
@@ -585,22 +588,41 @@ export function addSubstrateToProject(
       }
     );
   } else {
+    const newThickness = Math.max(
+      100,
+      Math.min(5000000, Math.round(Number(opts?.defaultSubstrateThicknessNm) || 750000))
+    );
+    const newDiameter = [100, 150, 200, 300].includes(Number(opts?.defaultWaferDiameterMm))
+      ? Number(opts?.defaultWaferDiameterMm)
+      : activeSub.flow.waferEdge?.diameterMm ?? 200;
+    const newWidth = Math.max(
+      1000,
+      Math.min(
+        newDiameter * 1_000_000,
+        Math.round(
+          Number(opts?.defaultSubstrateWidthNm) || activeSub.flow.substrateWidth || 10000
+        )
+      )
+    );
     newFlow = normalizeSubstrateFlow(
       {
         id: `flow_${stamp}`,
         title: finalName,
         description: `${finalName} fabrication flow`,
-        substrateWidth: activeSub.flow.substrateWidth || 10000,
-        substrateThickness: 3000,
+        substrateWidth: newWidth,
+        substrateThickness: newThickness,
         substrateMaterialId: 'mat_si_sub',
         substrateLayers: [
           {
             id: `sub_layer_${stamp}`,
             name: 'Bulk Silicon <100>',
             materialId: 'mat_si_sub',
-            thickness: 3000,
+            thickness: newThickness,
           },
         ],
+        waferEdge: {
+          diameterMm: newDiameter,
+        },
         materials: project.materials,
         steps: [],
         blocks: [],

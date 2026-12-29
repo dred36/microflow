@@ -4,6 +4,7 @@
  */
 
 import { ThicknessUnit } from './units';
+import { DEFAULT_RESIST_THICKNESS_NM } from './materials';
 
 export type AppThemeId =
   | 'midnight-slate'
@@ -41,10 +42,17 @@ export interface AppSettings {
   showOutlines: boolean;
   showAxesAndLabels: boolean;
   showLegend: boolean;
+  legendFormulaOnly: boolean;
   showMaskOverlay: boolean;
   showAlignmentOverlay: boolean;
   caliperSnap: boolean;
   caliperAngleSnap: boolean;
+  defaultSubstrateWidthNm: number;
+  defaultSubstrateThicknessNm: number;
+  defaultWaferDiameterMm: number;
+  defaultPositiveResistId: string;
+  defaultNegativeResistId: string;
+  defaultResistThicknessesNm: Record<string, number>;
 }
 
 export type ShadeScale = {
@@ -699,10 +707,17 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   showOutlines: true,
   showAxesAndLabels: true,
   showLegend: true,
+  legendFormulaOnly: false,
   showMaskOverlay: true,
   showAlignmentOverlay: true,
   caliperSnap: true,
   caliperAngleSnap: true,
+  defaultSubstrateWidthNm: 10000,
+  defaultSubstrateThicknessNm: 750000,
+  defaultWaferDiameterMm: 200,
+  defaultPositiveResistId: 'mat_pr_pos',
+  defaultNegativeResistId: 'mat_pr_neg',
+  defaultResistThicknessesNm: { ...DEFAULT_RESIST_THICKNESS_NM },
 };
 
 const STORAGE_KEY = 'microflow_app_settings';
@@ -750,12 +765,57 @@ export function loadAppSettings(): AppSettings {
         parsed.lockSharedYScale = legacyLockY === 'true';
       }
     }
-    return {
+    const merged: AppSettings = {
       ...DEFAULT_APP_SETTINGS,
       ...parsed,
     };
+    const rawDiameter = Number(merged.defaultWaferDiameterMm);
+    merged.defaultWaferDiameterMm = [100, 150, 200, 300].includes(rawDiameter)
+      ? rawDiameter
+      : DEFAULT_APP_SETTINGS.defaultWaferDiameterMm;
+    const maxWidthNm = merged.defaultWaferDiameterMm * 1_000_000;
+    const rawWidth = Number(merged.defaultSubstrateWidthNm);
+    merged.defaultSubstrateWidthNm =
+      Number.isFinite(rawWidth) && rawWidth > 0
+        ? Math.max(1000, Math.min(maxWidthNm, Math.round(rawWidth)))
+        : DEFAULT_APP_SETTINGS.defaultSubstrateWidthNm;
+    const rawThickness = Number(merged.defaultSubstrateThicknessNm);
+    merged.defaultSubstrateThicknessNm =
+      Number.isFinite(rawThickness) && rawThickness > 0
+        ? Math.max(100, Math.min(5000000, Math.round(rawThickness)))
+        : DEFAULT_APP_SETTINGS.defaultSubstrateThicknessNm;
+    merged.defaultPositiveResistId =
+      typeof merged.defaultPositiveResistId === 'string' &&
+      merged.defaultPositiveResistId.trim()
+        ? merged.defaultPositiveResistId.trim()
+        : DEFAULT_APP_SETTINGS.defaultPositiveResistId;
+    merged.defaultNegativeResistId =
+      typeof merged.defaultNegativeResistId === 'string' &&
+      merged.defaultNegativeResistId.trim()
+        ? merged.defaultNegativeResistId.trim()
+        : DEFAULT_APP_SETTINGS.defaultNegativeResistId;
+    const rawResistMap =
+      parsed.defaultResistThicknessesNm &&
+      typeof parsed.defaultResistThicknessesNm === 'object'
+        ? parsed.defaultResistThicknessesNm
+        : {};
+    const sanitizedResistMap: Record<string, number> = {
+      ...DEFAULT_RESIST_THICKNESS_NM,
+    };
+    for (const [matId, val] of Object.entries(rawResistMap)) {
+      const n = Number(val);
+      if (Number.isFinite(n) && n > 0) {
+        sanitizedResistMap[matId] = Math.max(50, Math.min(500000, Math.round(n)));
+      }
+    }
+    merged.defaultResistThicknessesNm = sanitizedResistMap;
+    merged.legendFormulaOnly = Boolean(merged.legendFormulaOnly);
+    return merged;
   } catch {
-    return { ...DEFAULT_APP_SETTINGS };
+    return {
+      ...DEFAULT_APP_SETTINGS,
+      defaultResistThicknessesNm: { ...DEFAULT_RESIST_THICKNESS_NM },
+    };
   }
 }
 

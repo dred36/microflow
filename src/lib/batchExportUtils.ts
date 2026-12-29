@@ -13,7 +13,7 @@ import {
   RenderedPolygon,
   SimulationProjectContext,
 } from '../types/microfab';
-import { DEFAULT_MATERIALS, getMaterialById } from './materials';
+import { DEFAULT_MATERIALS, getMaterialById, getMaterialLegendLabel } from './materials';
 import { simulateCrossSection, buildRenderPolygons } from './simulationEngine';
 import { resolveFlowParameters } from './variableUtils';
 import { formatThickness, ThicknessUnit } from './units';
@@ -38,6 +38,7 @@ export interface BatchExportOptions {
   showHeader: boolean;
   showAxes: boolean;
   showLegend: boolean;
+  legendFormulaOnly?: boolean;
   fixedLegendRows?: number;
   sharedScale: boolean;
   zScaleMode: 'linear' | 'auto-piecewise' | 'custom-piecewise';
@@ -462,7 +463,13 @@ export function renderBatchStepSvg(
   const legendColW = (svgWidth - 40) / legendCols;
   const legendItemLineH = Math.ceil(legendFont * 1.26);
   const legendWrapped = legendMaterials.map((mat) =>
-    wrapSvgLines(mat.name || mat.id, Math.max(80, legendColW - 28), legendFont, 0.56, 2)
+    wrapSvgLines(
+      getMaterialLegendLabel(mat, options.legendFormulaOnly),
+      Math.max(80, legendColW - 28),
+      legendFont,
+      0.56,
+      2
+    )
   );
   const naturalLegendRows =
     options.showLegend && legendMaterials.length > 0
@@ -783,7 +790,7 @@ export function renderBatchStepSvg(
         options.renderMode === 'hatch'
           ? `url(#mat-fill-${escapeXml(mat.id)})`
           : escapeXml(mat.color || '#64748b');
-      const lines = legendWrapped[idx] || [mat.name];
+      const lines = legendWrapped[idx] || [getMaterialLegendLabel(mat, options.legendFormulaOnly)];
       const tspans = lines
         .map(
           (ln, li) =>

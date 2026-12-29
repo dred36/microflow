@@ -18,7 +18,12 @@ import {
   formatEtchRate,
   formatDurationCompact,
 } from '../lib/etchRates';
-import { getMaterialById, isCrystallineKohMaterial } from '../lib/materials';
+import {
+  getMaterialById,
+  isCrystallineKohMaterial,
+  getCrystalOrientation,
+  getKohSidewallAngleForMaterial,
+} from '../lib/materials';
 import { ThicknessUnit, formatThickness } from '../lib/units';
 import {
   Plus,
@@ -493,7 +498,7 @@ export const EtchRateLibraryModal: React.FC<EtchRateLibraryModalProps> = ({
                           <option value="rie">RIE</option>
                           <option value="drie-bosch">Bosch DRIE</option>
                           <option value="wet-isotropic">Wet Isotropic</option>
-                          <option value="wet-koh">Wet KOH (54.74°)</option>
+                          <option value="wet-koh">Wet KOH (Crystal Planes)</option>
                           <option value="ion-beam">Ion Mill</option>
                           <option value="ashing">O₂ Ashing</option>
                         </select>
@@ -777,11 +782,13 @@ export const EtchRateLibraryModal: React.FC<EtchRateLibraryModalProps> = ({
                                       }`}
                                       title={
                                         isCrystallineKohMaterial(mat)
-                                          ? 'Etches anisotropically along {111} crystal planes'
+                                          ? `Etches anisotropically along crystal planes (<${getCrystalOrientation(mat) ?? '100'}>: ${getKohSidewallAngleForMaterial(mat)}°)`
                                           : 'Etches isotropically in KOH / TMAH'
                                       }
                                     >
-                                      {isCrystallineKohMaterial(mat) ? '{111}' : 'Iso'}
+                                      {isCrystallineKohMaterial(mat)
+                                        ? `${getKohSidewallAngleForMaterial(mat)}°`
+                                        : 'Iso'}
                                     </span>
                                   )}
                                 </div>

@@ -38,6 +38,8 @@ export type MaterialCategory =
   | 'polymer'
   | 'custom';
 
+export type CrystalOrientation = '100' | '110' | '111';
+
 export interface Material {
   id: string;
   name: string;
@@ -50,7 +52,8 @@ export interface Material {
   refractiveIndex?: number;
   notes?: string;
   isCustom?: boolean;
-  crystallineAnisotropic?: boolean; // Etches along crystal planes (e.g. {111} 54.74°) in KOH / TMAH
+  crystallineAnisotropic?: boolean; // Etches along crystal planes in KOH / TMAH
+  crystalOrientation?: CrystalOrientation; // Wafer plane orientation: <100> (54.74°), <110> (90°), <111> (70.53°)
 }
 
 export interface MaskWindow {
@@ -241,6 +244,16 @@ export interface CmpConfig {
   erosion?: number; // 0 - 100 (%) pattern-density-dependent erosion of surrounding field/stop layers
 }
 
+export interface AnnealStateTag {
+  label: string; // e.g. 'Annealed', 'Densified', or custom label
+  temperatureC?: number;
+  durationMin?: number;
+  ambient?: string;
+  method?: 'furnace' | 'rta' | 'forming-gas' | 'laser';
+  convertedFromMaterialId?: string;
+  stepId?: string;
+}
+
 export interface AnnealConfig {
   mode: 'anneal' | 'diffusion' | 'reflow';
   method?: 'furnace' | 'rta' | 'forming-gas' | 'laser';
@@ -250,11 +263,12 @@ export interface AnnealConfig {
   targetMaterialId?: string | 'all'; // Target layer for densification / diffusion / reflow
   // Thermal Anneal / Densification
   shrinkagePercent?: number; // 0 - 30 (%) vertical film densification / shrinkage
-  // Thermal Diffusion / Drive-In (3-part conversion: target host + dopant source -> resulting material)
+  annealTagLabel?: string; // Optional custom badge label (defaults to 'Densified' if shrinkage > 0, else 'Annealed')
+  // Thermal Diffusion / Drive-In (3-part conversion) & Anneal whole-layer conversion
   diffusionDepth?: number; // nm (vertical junction / drive-in depth)
   lateralFactor?: number; // 0.3 - 1.2 (lateral-to-vertical diffusion ratio, default 0.8)
   dopantSourceMaterialId?: string | 'auto' | 'surface'; // Seed source: 'auto' (surface + existing result), 'surface' (exposed gas/ambient only), or solid source material ID (e.g. PSG, BSG, existing doped Si)
-  resultingMaterialId?: string; // Material the diffused region converts into (e.g. mat_si_n); falls back to dopantMaterialId
+  resultingMaterialId?: string; // Material target layer converts into (anneal whole-layer swap or diffused region)
   dopantMaterialId?: string; // Legacy combined dopant/result material ID (kept for backward compatibility)
   maskedByOtherLayers?: boolean; // If true, non-target/mask layers block surface dopant entry (default true)
   // Thermal Reflow (PSG / BPSG / Photoresist / Polymer)
@@ -721,6 +735,7 @@ export interface MaterialSegment {
   side?: 'front' | 'back';
   isOverhang?: boolean;
   originSubstrateId?: string;
+  annealTag?: AnnealStateTag;
 }
 
 export interface ColumnProfile {
@@ -774,4 +789,5 @@ export interface RenderedPolygon {
   yMax: number;
   xMin: number;
   xMax: number;
+  annealTag?: AnnealStateTag;
 }

@@ -14,7 +14,7 @@ import {
   RenderedPolygon,
   SimulationProjectContext,
 } from '../types/microfab';
-import { getMaterialById } from './materials';
+import { getMaterialById, getMaterialLegendLabel } from './materials';
 import { simulateCrossSection, buildRenderPolygons } from './simulationEngine';
 import { resolveFlowParameters } from './variableUtils';
 import { formatThickness, ThicknessUnit } from './units';
@@ -48,6 +48,7 @@ import {
   getActiveStepVariant,
   switchStepVariant,
 } from './variantUtils';
+import { drawPdfText, splitPdfTextToSize } from './pdfTextUtils';
 
 const LANE_FALLBACK_COLORS = [
   '#38bdf8',
@@ -80,6 +81,7 @@ export interface FlowchartExportOptions {
   renderMode: 'hatch' | 'solid';
   showOutlines: boolean;
   showLegend: boolean;
+  legendFormulaOnly?: boolean;
   includeSubstrate: boolean;
   bookmarkedOnly: boolean;
   sharedScale: boolean;
@@ -968,8 +970,14 @@ export function renderFlowchartSvg(
   parts.push(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">`
   );
-  parts.push(buildPatternDefsXml(mergedMaterials));
+  const patternDefsInner =
+    options.renderMode === 'hatch'
+      ? buildPatternDefsXml(mergedMaterials)
+          .replace(/^<defs>/, '')
+          .replace(/<\/defs>$/, '')
+      : '';
   parts.push(`<defs>
+    ${patternDefsInner}
     <marker id="fc-arrow-trunk" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M 0 1 L 7 4 L 0 7 Z" fill="${trunkStroke}" /></marker>
     <marker id="fc-arrow-branch" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M 0 1 L 7 4 L 0 7 Z" fill="${branchStroke}" /></marker>
     <marker id="fc-arrow-rejoin" markerWidth="7" markerHeight="7" refX="5" refY="3.5" orient="auto"><path d="M 0 1 L 6 3.5 L 0 6 Z" fill="${rejoinStroke}" /></marker>
@@ -1365,10 +1373,6 @@ export function renderFlowchartSvg(
       );
     }
 
-    parts.push(
-      `<line x1="${PAD_X}" y1="${laneCardH - PAD_Y}" x2="${CARD_W - PAD_X}" y2="${laneCardH - PAD_Y}" stroke="${isPaper ? '#94a3b8' : '#475569'}" stroke-width="1" />`
-    );
-
     if (blockStepLines && blockStepLines.length > 0) {
       parts.push(
         `<line x1="${PAD_X - 4}" y1="${laneCardH - 4}" x2="${CARD_W - PAD_X + 4}" y2="${laneCardH - 4}" stroke="${isPaper ? '#e2e8f0' : '#1e293b'}" stroke-width="1" />`
@@ -1432,9 +1436,10 @@ export function renderFlowchartSvg(
           options.renderMode === 'hatch'
             ? `url(#mat-fill-${escapeXml(mat.id)})`
             : escapeXml(mat.color || '#64748b');
+        const matLabel = getMaterialLegendLabel(mat, options.legendFormulaOnly);
         const label =
-          wrapFlowchartLines(mat.name, Math.max(50, legItemW - 28), legFont, 0.56, 1)[0] ||
-          mat.name;
+          wrapFlowchartLines(matLabel, Math.max(50, legItemW - 28), legFont, 0.56, 1)[0] ||
+          matLabel;
         parts.push(`<g transform="translate(${legLeadX + cIdx * legItemW}, ${rIdx * legRowStep})">
           <rect width="14" height="14" rx="2" fill="${fill}" stroke="${isPaper ? '#334155' : '#64748b'}" stroke-width="1" />
           <text x="20" y="${Math.round(Math.max(11, legFont * 0.95 + 1))}" fill="${isPaper ? '#0f172a' : '#e2e8f0'}" font-size="${fsz(10)}" font-family="system-ui, -apple-system, sans-serif">${escapeXml(label)}</text>
@@ -1545,7 +1550,7 @@ export function drawFlowchartToPdf(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(ptFont(11));
     doc.setTextColor(...hexToRgb(isPaper ? '#0f172a' : '#f8fafc'));
-    doc.text(lb.title.slice(0, 42), px(lb.x + 35), py(lb.y + 26.5));
+    drawPdfText(doc, lb.title.slice(0, 42), px(lb.x + 35), py(lb.y + 26.5));
 
     if (lb.badgeText) {
       const badgeW = Math.min(130, Math.max(48, lb.badgeText.length * 6 + 14));
@@ -1557,7 +1562,7 @@ export function drawFlowchartToPdf(
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(ptFont(8));
       doc.setTextColor(...laneRgb);
-      doc.text(lb.badgeText.slice(0, 18), px(bx + badgeW / 2), py(lb.y + 25.5), {
+      drawPdfText(doc, lb.badgeText.slice(0, 18), px(bx + badgeW / 2), py(lb.y + 25.5), {
         align: 'center',
       });
     }
@@ -1576,8 +1581,8 @@ export function drawFlowchartToPdf(
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(ptFont(9));
       doc.setTextColor(...hexToRgb(isPaper ? '#1e293b' : '#e2e8f0'));
-      const fittedBoxName = doc.splitTextToSize(box.name, Math.max(0.2, ps(labelW - 14)))[0] || '';
-      doc.text(fittedBoxName, px(box.x + 18), py(box.y + 3));
+      const fittedBoxName = splitPdfTextToSize(doc, box.name, Math.max(0.2, ps(labelW - 14)))[0] || '';
+      drawPdfText(doc, fittedBoxName, px(box.x + 18), py(box.y + 3));
     }
   }
 
@@ -1643,7 +1648,7 @@ export function drawFlowchartToPdf(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(ptFont(8));
     doc.setTextColor(...hexToRgb(isPaper ? '#4338ca' : '#c7d2fe'));
-    doc.text(bc.label, px(bc.labelX), py(bc.labelY + 2.5), { align: 'center' });
+    drawPdfText(doc, bc.label, px(bc.labelX), py(bc.labelY + 2.5), { align: 'center' });
   }
 
   // Layer 3: Variant Branch Decision Diamonds
@@ -1781,8 +1786,8 @@ export function drawFlowchartToPdf(
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(ptFont(7.8));
       doc.setTextColor(...hexToRgb(bText));
-      const fittedBadge = doc.splitTextToSize(badgeText, Math.max(0.2, ps(pdfBadgeW - 8)))[0] || '';
-      doc.text(fittedBadge, px(bx + pdfBadgeW / 2), py(node.y + 19.5), {
+      const fittedBadge = splitPdfTextToSize(doc, badgeText, Math.max(0.2, ps(pdfBadgeW - 8)))[0] || '';
+      drawPdfText(doc, fittedBadge, px(bx + pdfBadgeW / 2), py(node.y + 19.5), {
         align: 'center',
       });
     }
@@ -1794,8 +1799,8 @@ export function drawFlowchartToPdf(
     doc.setFontSize(ptFont(10.5));
     doc.setTextColor(...hexToRgb(isPaper ? '#0f172a' : '#f8fafc'));
     const titleMaxIn = Math.max(0.2, ps(CARD_W - pdfBadgeW - PAD_X - (badgeText ? 18 : 6)));
-    const fittedTitle = doc.splitTextToSize(rawTitle, titleMaxIn)[0] || '';
-    doc.text(fittedTitle, px(node.x + PAD_X - 4), py(node.y + 21));
+    const fittedTitle = splitPdfTextToSize(doc, rawTitle, titleMaxIn)[0] || '';
+    drawPdfText(doc, fittedTitle, px(node.x + PAD_X - 4), py(node.y + 21));
 
     const blockStepLines = isAltVariant
       ? altVar?.blockStepLines ?? stage.blockStepLines
@@ -1819,7 +1824,7 @@ export function drawFlowchartToPdf(
       doc.setFontSize(ptFont(8.2));
       doc.setTextColor(...hexToRgb(isPaper ? '#64748b' : '#94a3b8'));
       const subMaxIn = Math.max(0.2, ps(CARD_W - PAD_X * 2 + 4));
-      const subLines = doc.splitTextToSize(subtitleText, subMaxIn) as string[];
+      const subLines = splitPdfTextToSize(doc, subtitleText, subMaxIn);
       const subLineStep = Math.max(9.5, 8.8 * fontScale * 1.24);
       const subStartY = Math.min(
         Math.max(35, Math.max(17, Math.min(24, Math.round(11 * fontScale + 8))) + Math.ceil(8.8 * fontScale * 1.18) + 2),
@@ -1830,7 +1835,7 @@ export function drawFlowchartToPdf(
         Math.floor(Math.max(subLineStep, laneProfile.headerH - subStartY) / subLineStep)
       );
       subLines.slice(0, maxPdfSubLines).forEach((ln, li) => {
-        doc.text(ln, px(node.x + PAD_X - 4), py(node.y + subStartY + li * subLineStep));
+        drawPdfText(doc, ln, px(node.x + PAD_X - 4), py(node.y + subStartY + li * subLineStep));
       });
     }
 
@@ -1903,15 +1908,6 @@ export function drawFlowchartToPdf(
       doc.lines(deltas, startX, startY, [1, 1], options.showOutlines ? 'FD' : 'F', true);
     }
 
-    doc.setDrawColor(...hexToRgb(isPaper ? '#94a3b8' : '#475569'));
-    doc.setLineWidth(Math.max(0.003, ps(0.9)));
-    doc.line(
-      px(node.x + PAD_X),
-      py(node.y + laneCardH - PAD_Y),
-      px(node.x + CARD_W - PAD_X),
-      py(node.y + laneCardH - PAD_Y)
-    );
-
     if (blockStepLines && blockStepLines.length > 0) {
       doc.setDrawColor(...hexToRgb(isPaper ? '#e2e8f0' : '#1e293b'));
       doc.setLineWidth(Math.max(0.002, ps(0.8)));
@@ -1951,7 +1947,7 @@ export function drawFlowchartToPdf(
         );
         doc.setFontSize(ptFont(ln.kind === 'header' ? 8.2 : 8.5));
         doc.setTextColor(...hexToRgb(fill));
-        doc.text(ln.text, px(node.x + (isIndented ? PAD_X + 6 : PAD_X - 2)), py(ly));
+        drawPdfText(doc, ln.text, px(node.x + (isIndented ? PAD_X + 6 : PAD_X - 2)), py(ly));
       });
     }
   }
@@ -1973,7 +1969,7 @@ export function drawFlowchartToPdf(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(ptFont(9));
     doc.setTextColor(...hexToRgb(isPaper ? '#047857' : '#a7f3d0'));
-    doc.text(eb.label.slice(0, 28), px(eb.x + eb.width / 2), py(eb.y + eb.height / 2 + 3), {
+    drawPdfText(doc, eb.label.slice(0, 28), px(eb.x + eb.width / 2), py(eb.y + eb.height / 2 + 3), {
       align: 'center',
     });
   }
@@ -1984,7 +1980,7 @@ export function drawFlowchartToPdf(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(ptFont(10));
     doc.setTextColor(...hexToRgb(isPaper ? '#334155' : '#94a3b8'));
-    doc.text('Materials Legend:', px(24), py(legY + 11));
+    drawPdfText(doc, 'Materials Legend:', px(24), py(legY + 11));
     legendRows.forEach((rowMats, rIdx) => {
       rowMats.forEach((mat, cIdx) => {
         const lx = 24 + 124 + cIdx * 165;
@@ -1996,8 +1992,284 @@ export function drawFlowchartToPdf(
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(ptFont(9.5));
         doc.setTextColor(...hexToRgb(isPaper ? '#0f172a' : '#e2e8f0'));
-        doc.text(mat.name.slice(0, 20), px(lx + 20), py(ly + 10.5));
+        drawPdfText(
+          doc,
+          getMaterialLegendLabel(mat, options.legendFormulaOnly).slice(0, 20),
+          px(lx + 20),
+          py(ly + 10.5)
+        );
       });
     });
   }
 }
+
+function traceRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  const rad = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+function createMaterialCanvasFill(
+  ctx: CanvasRenderingContext2D,
+  mat: Material,
+  effScale: number
+): string | CanvasPattern {
+  const baseColor = mat.color || '#64748b';
+  if (!mat.pattern || mat.pattern === 'solid') return baseColor;
+
+  const canScalePattern = typeof DOMMatrix === 'function';
+  const tileScale = canScalePattern ? Math.max(1, Math.min(4, Math.ceil(effScale || 1))) : 1;
+  const tile = document.createElement('canvas');
+  tile.width = 12 * tileScale;
+  tile.height = 12 * tileScale;
+  const tctx = tile.getContext('2d');
+  if (!tctx) return baseColor;
+
+  tctx.scale(tileScale, tileScale);
+  tctx.fillStyle = baseColor;
+  tctx.fillRect(0, 0, 12, 12);
+
+  switch (mat.pattern) {
+    case 'diagonal-right':
+      tctx.strokeStyle = 'rgba(0, 0, 0, 0.22)';
+      tctx.lineWidth = 1.2;
+      tctx.lineCap = 'square';
+      tctx.beginPath();
+      tctx.moveTo(-12, 0);
+      tctx.lineTo(0, 12);
+      tctx.moveTo(0, 0);
+      tctx.lineTo(12, 12);
+      tctx.moveTo(12, 0);
+      tctx.lineTo(24, 12);
+      tctx.stroke();
+      break;
+    case 'diagonal-left':
+      tctx.strokeStyle = 'rgba(0, 0, 0, 0.22)';
+      tctx.lineWidth = 1.2;
+      tctx.lineCap = 'square';
+      tctx.beginPath();
+      tctx.moveTo(0, 0);
+      tctx.lineTo(-12, 12);
+      tctx.moveTo(12, 0);
+      tctx.lineTo(0, 12);
+      tctx.moveTo(24, 0);
+      tctx.lineTo(12, 12);
+      tctx.stroke();
+      break;
+    case 'crosshatch':
+      tctx.strokeStyle = 'rgba(0, 0, 0, 0.24)';
+      tctx.lineWidth = 1;
+      tctx.lineCap = 'square';
+      tctx.beginPath();
+      tctx.moveTo(-12, 0);
+      tctx.lineTo(0, 12);
+      tctx.moveTo(0, 0);
+      tctx.lineTo(12, 12);
+      tctx.moveTo(12, 0);
+      tctx.lineTo(24, 12);
+      tctx.moveTo(0, 0);
+      tctx.lineTo(-12, 12);
+      tctx.moveTo(12, 0);
+      tctx.lineTo(0, 12);
+      tctx.moveTo(24, 0);
+      tctx.lineTo(12, 12);
+      tctx.stroke();
+      break;
+    case 'dots':
+      tctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
+      tctx.beginPath();
+      tctx.arc(6, 6, 1.5, 0, Math.PI * 2);
+      tctx.fill();
+      break;
+    case 'horizontal':
+      tctx.strokeStyle = 'rgba(0, 0, 0, 0.22)';
+      tctx.lineWidth = 1;
+      tctx.beginPath();
+      tctx.moveTo(0, 6);
+      tctx.lineTo(12, 6);
+      tctx.stroke();
+      break;
+    case 'vertical':
+      tctx.strokeStyle = 'rgba(0, 0, 0, 0.22)';
+      tctx.lineWidth = 1;
+      tctx.beginPath();
+      tctx.moveTo(6, 0);
+      tctx.lineTo(6, 12);
+      tctx.stroke();
+      break;
+    case 'stipple':
+      tctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
+      tctx.beginPath();
+      tctx.arc(3, 3, 1, 0, Math.PI * 2);
+      tctx.arc(9, 9, 1, 0, Math.PI * 2);
+      tctx.fill();
+      break;
+    default:
+      break;
+  }
+
+  const pat = ctx.createPattern(tile, 'repeat');
+  if (!pat) return baseColor;
+  if (canScalePattern && tileScale !== 1 && typeof pat.setTransform === 'function') {
+    pat.setTransform(new DOMMatrix().scale(1 / tileScale));
+  }
+  return pat;
+}
+
+export function drawFlowchartHatchOverlayToCanvas(
+  ctx: CanvasRenderingContext2D,
+  scene: FlowchartScene,
+  options: FlowchartExportOptions,
+  effScale: number
+): void {
+  const { lanes, laneZProfiles, layoutGeometry, mergedMaterials, legendRows } = scene;
+  const isPaper = options.theme === 'paper';
+  const fontScale = Math.max(0.7, Math.min(1.6, options.fontScale ?? 1));
+  const fillCache = new Map<string, string | CanvasPattern>();
+
+  const getFill = (mat: Material): string | CanvasPattern => {
+    const cached = fillCache.get(mat.id);
+    if (cached) return cached;
+    const fill = createMaterialCanvasFill(ctx, mat, effScale);
+    fillCache.set(mat.id, fill);
+    return fill;
+  };
+
+  const piecewiseMode =
+    options.zScaleMode === 'auto-piecewise'
+      ? 'auto'
+      : options.zScaleMode === 'custom-piecewise'
+      ? 'custom'
+      : 'linear';
+
+  for (const node of layoutGeometry.nodes) {
+    const lane = lanes[node.laneIdx];
+    const laneProfile = laneZProfiles[node.laneIdx];
+    if (!lane || !laneProfile) continue;
+    const stage = lane.stages[node.stageIdx];
+    if (!stage) continue;
+
+    const isAltVariant = node.variantIdx >= 0;
+    const altVar = isAltVariant ? stage.altVariants[node.variantIdx] : null;
+    const laneCardH = laneProfile.cardH;
+    const laneAvailPolyH = laneProfile.availPolyH;
+    const renderMesh = altVar ? altVar.mesh : stage.mesh;
+    const renderPolygons = altVar ? altVar.polygons : stage.polygons;
+    const nodeH = laneCardH + stage.extraDescH;
+
+    const stageWaferW = stage.waferWidth || 10000;
+    const scaleX = (CARD_W - PAD_X * 2) / stageWaferW;
+    let cardMinY = laneProfile.bounds.minY;
+    let cardMaxY = laneProfile.bounds.maxY;
+    if (!options.sharedScale) {
+      let sMinY = Number.isFinite(renderMesh.minY) ? renderMesh.minY : Infinity;
+      let sMaxY = Number.isFinite(renderMesh.maxY) ? renderMesh.maxY : -Infinity;
+      for (const poly of renderPolygons) {
+        if (Number.isFinite(poly.yMin) && poly.yMin < sMinY) sMinY = poly.yMin;
+        if (Number.isFinite(poly.yMax) && poly.yMax > sMaxY) sMaxY = poly.yMax;
+      }
+      if (!Number.isFinite(sMinY)) sMinY = 0;
+      if (!Number.isFinite(sMaxY)) sMaxY = 3000;
+      if (sMaxY - sMinY < 300) sMaxY = sMinY + 300;
+      cardMinY = sMinY;
+      cardMaxY = sMaxY;
+    }
+    const cardSpanY = Math.max(100, cardMaxY - cardMinY);
+    const scaleY = laneAvailPolyH / cardSpanY;
+
+    const cardZTransform = options.sharedScale
+      ? laneProfile.sharedZTransform
+      : piecewiseMode === 'linear'
+      ? null
+      : computePiecewiseZTransform({
+          mode: piecewiseMode,
+          polygons: renderPolygons,
+          rawMinY: cardMinY,
+          rawMaxY: cardMaxY,
+          waferWidth: stageWaferW,
+          autoCompression: 0.72,
+          customConfig: options.customZConfig,
+        });
+
+    const polysToRender =
+      cardZTransform && cardZTransform.isActive && cardZTransform.breakpoints.length > 0
+        ? renderPolygons.map((poly) => ({
+            ...poly,
+            points: subdividePolygonAtBreakpoints(poly.points, cardZTransform.breakpoints),
+          }))
+        : renderPolygons;
+
+    const toLocal = (x: number, y: number) => {
+      const visY = cardZTransform && cardZTransform.isActive ? cardZTransform.mapY(y) : y;
+      return {
+        x: PAD_X + x * scaleX,
+        y: laneCardH - PAD_Y - (visY - cardMinY) * scaleY,
+      };
+    };
+
+    ctx.save();
+    ctx.translate(node.x, node.y);
+    traceRoundedRect(ctx, 0, 0, CARD_W, nodeH, 10);
+    ctx.clip();
+
+    for (const poly of polysToRender) {
+      if (poly.points.length < 3) continue;
+      const mat = getMaterialById(mergedMaterials, poly.materialId);
+      const first = toLocal(poly.points[0].x, poly.points[0].y);
+      ctx.beginPath();
+      ctx.moveTo(first.x, first.y);
+      for (let pi = 1; pi < poly.points.length; pi++) {
+        const pt = toLocal(poly.points[pi].x, poly.points[pi].y);
+        ctx.lineTo(pt.x, pt.y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = getFill(mat);
+      ctx.fill();
+      if (options.showOutlines) {
+        ctx.strokeStyle = isPaper ? '#0f172a' : mat.strokeColor || '#1e293b';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  if (options.showLegend && legendRows.length > 0) {
+    const legLeadX = Math.round(124 * Math.max(1, fontScale));
+    const legItemW = Math.round(165 * Math.max(1, fontScale * 0.96));
+    const legRowStep = Math.round(22 * Math.max(1, fontScale * 1.05));
+    const legOriginY = layoutGeometry.contentHeight + 12;
+
+    legendRows.forEach((rowMats, rIdx) => {
+      rowMats.forEach((mat, cIdx) => {
+        ctx.save();
+        ctx.translate(24 + legLeadX + cIdx * legItemW, legOriginY + rIdx * legRowStep);
+        traceRoundedRect(ctx, 0, 0, 14, 14, 2);
+        ctx.fillStyle = getFill(mat);
+        ctx.fill();
+        ctx.strokeStyle = isPaper ? '#334155' : '#64748b';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.restore();
+      });
+    });
+  }
+}
+

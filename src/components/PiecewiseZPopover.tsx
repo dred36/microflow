@@ -3,14 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { Material, RenderedPolygon } from '../types/microfab';
 import {
   PiecewiseZMode,
   PiecewiseZTransform,
   CustomZZonesConfig,
+  MIN_CUSTOM_Z_GAIN,
+  MAX_CUSTOM_Z_GAIN,
   formatLocalGain,
   getMaterialsInZBand,
+  computeZoneGainsForTargetShare,
+  buildCompressedSubstrateConfig,
+  buildLayerInterfaceZConfig,
 } from '../lib/piecewiseZScale';
 import { ThicknessUnit, formatThickness } from '../lib/units';
 import {
@@ -22,6 +28,8 @@ import {
   SplitSquareVertical,
   Pencil,
   Check,
+  Minimize2,
+  Layers,
 } from 'lucide-react';
 
 interface BufferedNumberInputProps {
@@ -121,6 +129,7 @@ interface PiecewiseZPopoverProps {
   onChangeCanvasToolMode?: (next: CustomZCanvasTool) => void;
   isCustomEditing?: boolean;
   onToggleCustomEditing?: () => void;
+  anchorRef?: React.RefObject<HTMLElement | null>;
 }
 
 export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
@@ -145,31 +154,82 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
   onChangeCanvasToolMode,
   isCustomEditing = false,
   onToggleCustomEditing,
+  anchorRef,
 }) => {
   const popoverRef = useRef<HTMLDivElement>(null);
-  const [alignMode, setAlignMode] = useState<'right' | 'left' | 'shift-left'>('right');
+  const markerRef = useRef<HTMLSpanElement>(null);
+  const [portalStyle, setPortalStyle] = useState<React.CSSProperties>({
+    position: 'fixed',
+    top: -9999,
+    left: -9999,
+    visibility: 'hidden',
+  });
+  const [customControlMode, setCustomControlMode] = useState<'share' | 'gain'>('share');
   const { rawMinY, rawMaxY } = zTransform;
   const worldSpan = Math.max(10, rawMaxY - rawMinY);
 
-  useLayoutEffect(() => {
-    const el = popoverRef.current;
-    if (!el) return;
-    const parent = el.offsetParent as HTMLElement | null;
-    const card = (el.closest('[data-canvas-card]') as HTMLElement | null) ?? document.documentElement;
-    if (!parent) return;
-    const parentRect = parent.getBoundingClientRect();
-    const cardRect = card.getBoundingClientRect();
-    const popWidth = el.offsetWidth || 360;
-    const spaceOnLeft = parentRect.right - cardRect.left;
-    const spaceOnRight = cardRect.right - parentRect.left;
-    if (spaceOnLeft >= popWidth + 8) {
-      setAlignMode('right');
-    } else if (spaceOnRight >= popWidth + 8) {
-      setAlignMode('left');
-    } else {
-      setAlignMode('shift-left');
+  const estimatedWaferWidth = useMemo(() => {
+    if (!polygons || polygons.length === 0) return 10000;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    for (const poly of polygons) {
+      if (Number.isFinite(poly.xMin) && poly.xMin < minX) minX = poly.xMin;
+      if (Number.isFinite(poly.xMax) && poly.xMax > maxX) maxX = poly.xMax;
     }
-  }, [mode]);
+    return Number.isFinite(minX) && Number.isFinite(maxX) && maxX > minX
+      ? maxX - minX
+      : 10000;
+  }, [polygons]);
+
+  const updatePosition = useCallback(() => {
+    const anchorEl = anchorRef?.current ?? markerRef.current?.parentElement ?? null;
+    if (!anchorEl) return;
+    const vw = window.visualViewport?.width ?? window.innerWidth;
+    const vh = window.visualViewport?.height ?? window.innerHeight;
+    const vOffsetTop = window.visualViewport?.offsetTop ?? 0;
+    const vOffsetLeft = window.visualViewport?.offsetLeft ?? 0;
+    const anchorRect = anchorEl.getBoundingClientRect();
+    const margin = 8;
+    const bottomMargin = 12;
+    const targetW = vw >= 640 ? 360 : 340;
+    const popWidth = Math.max(220, Math.min(targetW, vw - margin * 2));
+
+    let left = anchorRect.right - popWidth;
+    const minLeft = vOffsetLeft + margin;
+    const maxLeft = vOffsetLeft + vw - popWidth - margin;
+    if (left < minLeft) left = anchorRect.left;
+    left = Math.max(minLeft, Math.min(maxLeft, left));
+
+    const top = Math.max(vOffsetTop + margin, anchorRect.bottom + 6);
+    const maxHeight = Math.max(160, vOffsetTop + vh - top - bottomMargin);
+
+    setPortalStyle({
+      position: 'fixed',
+      top: Math.round(top),
+      left: Math.round(left),
+      width: Math.round(popWidth),
+      maxHeight: Math.round(maxHeight),
+      visibility: 'visible',
+    });
+  }, [anchorRef]);
+
+  useLayoutEffect(() => {
+    updatePosition();
+  }, [updatePosition, mode, isCustomEditing, zTransform.bands.length]);
+
+  useEffect(() => {
+    const handleRelayout = () => updatePosition();
+    window.addEventListener('resize', handleRelayout);
+    window.addEventListener('scroll', handleRelayout, true);
+    window.visualViewport?.addEventListener('resize', handleRelayout);
+    window.visualViewport?.addEventListener('scroll', handleRelayout);
+    return () => {
+      window.removeEventListener('resize', handleRelayout);
+      window.removeEventListener('scroll', handleRelayout, true);
+      window.visualViewport?.removeEventListener('resize', handleRelayout);
+      window.visualViewport?.removeEventListener('scroll', handleRelayout);
+    };
+  }, [updatePosition]);
 
   // Display bands top-to-bottom so top surface films appear at the top
   const bandsTopToBottom = [...zTransform.bands].reverse();
@@ -206,7 +266,7 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
   };
 
   const handleUpdateZoneGain = (zoneIdx: number, nextGain: number) => {
-    const safeGain = Math.max(0.001, Math.min(10000, nextGain));
+    const safeGain = Math.max(MIN_CUSTOM_Z_GAIN, Math.min(MAX_CUSTOM_Z_GAIN, nextGain));
     const bps = [...customConfig.breakpointsNm]
       .filter((y) => y > rawMinY + 1 && y < rawMaxY - 1)
       .sort((a, b) => a - b);
@@ -218,6 +278,46 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
       gains[zoneIdx] = safeGain;
     }
     onChangeCustomConfig({ breakpointsNm: bps, zoneGains: gains });
+  };
+
+  const handleUpdateZoneShare = (zoneIdx: number, targetPct: number) => {
+    const bps = [...customConfig.breakpointsNm]
+      .filter((y) => y > rawMinY + 1 && y < rawMaxY - 1)
+      .sort((a, b) => a - b);
+    const nextGains = computeZoneGainsForTargetShare(
+      zTransform.bands,
+      zoneIdx,
+      targetPct
+    );
+    onChangeCustomConfig({ breakpointsNm: bps, zoneGains: nextGains });
+  };
+
+  const handleCompressCore = () => {
+    if (!polygons || polygons.length === 0) return;
+    const preset = buildCompressedSubstrateConfig(
+      polygons,
+      rawMinY,
+      rawMaxY,
+      estimatedWaferWidth,
+      18
+    );
+    if (!preset) return;
+    onChangeCustomConfig(preset);
+    if (mode !== 'custom') onChangeMode('custom');
+  };
+
+  const handleSnapInterfaces = () => {
+    if (!polygons || polygons.length === 0) return;
+    const preset = buildLayerInterfaceZConfig(
+      polygons,
+      rawMinY,
+      rawMaxY,
+      estimatedWaferWidth,
+      10
+    );
+    if (!preset) return;
+    onChangeCustomConfig(preset);
+    if (mode !== 'custom') onChangeMode('custom');
   };
 
   const handleRemoveBreakpoint = (bpIdx: number) => {
@@ -275,21 +375,17 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
     onChangeCustomConfig({ breakpointsNm: nextBps, zoneGains: nextGains });
   };
 
-  return (
+  const popoverContent = (
     <div
       ref={popoverRef}
+      data-piecewise-z-popover="true"
+      style={portalStyle}
       onPointerDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
-      className={`absolute ${
-        alignMode === 'right'
-          ? 'right-0'
-          : alignMode === 'left'
-          ? 'left-0'
-          : '-left-20'
-      } top-full mt-1.5 z-40 w-[min(340px,calc(100vw-1.5rem))] sm:w-[360px] max-w-[calc(100vw-1.5rem)] bg-slate-900/98 backdrop-blur-md border border-slate-700 rounded-xl shadow-2xl p-3 text-xs text-slate-200 space-y-2.5`}
+      className="z-[80] flex flex-col bg-slate-900/98 backdrop-blur-md border border-slate-700 rounded-xl shadow-2xl p-3 text-xs text-slate-200 gap-2.5 overflow-hidden overscroll-contain"
     >
       {/* Header */}
-      <div className="flex items-center justify-between gap-2">
+      <div className="shrink-0 flex items-center justify-between gap-2">
         <div>
           <h4 className="font-semibold text-slate-100 text-xs">Piecewise Z-Axis Scaling</h4>
           <p className="text-[10px] text-slate-400">
@@ -307,7 +403,7 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
       </div>
 
       {/* Mode Switcher */}
-      <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-slate-950 border border-slate-800">
+      <div className="shrink-0 grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-slate-950 border border-slate-800">
         {(['linear', 'auto', 'custom'] as PiecewiseZMode[]).map((m) => {
           const active = mode === m;
           const label = m === 'linear' ? 'Linear (1:1)' : m === 'auto' ? 'Auto' : 'Custom Zones';
@@ -328,6 +424,8 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
         })}
       </div>
 
+      {/* Scrollable Body */}
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain pr-0.5 space-y-2.5">
       {/* Linear Mode Content */}
       {mode === 'linear' && (
         <div className="rounded-lg bg-slate-950/70 border border-slate-800/90 p-2.5 space-y-2">
@@ -380,7 +478,7 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
           </div>
 
           {zTransform.isActive ? (
-            <div className="space-y-1 max-h-48 overflow-y-auto pr-0.5">
+            <div className="space-y-1">
               {bandsTopToBottom.map((band) => {
                 const isExpanded = band.localGain > 1.15;
                 const isCompressed = band.localGain < 0.85;
@@ -452,13 +550,25 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={onSeedCustomFromAuto}
-            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium transition-colors"
-          >
-            Edit as Custom Zones →
-          </button>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={handleCompressCore}
+              disabled={!polygons || polygons.length === 0}
+              className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/45 text-cyan-200 text-[11px] font-medium transition-colors disabled:opacity-40"
+              title="Cap the thick wafer core to ~18% height and expand all thin films"
+            >
+              <Minimize2 className="w-3 h-3 shrink-0" />
+              <span>Compress Core</span>
+            </button>
+            <button
+              type="button"
+              onClick={onSeedCustomFromAuto}
+              className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium transition-colors"
+            >
+              Edit Custom →
+            </button>
+          </div>
         </div>
       )}
 
@@ -549,8 +659,66 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
             </div>
           )}
 
+          {/* Share % vs Weight × Toggle + Quick Ultra-Thin Presets */}
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={handleCompressCore}
+                disabled={!polygons || polygons.length === 0}
+                className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/45 text-cyan-200 text-[10.5px] font-medium transition-colors disabled:opacity-40"
+                title="Bracket the thickest bulk wafer core to ~18% height and expand thin front/back films"
+              >
+                <Minimize2 className="w-3 h-3 shrink-0" />
+                <span>Compress Core</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSnapInterfaces}
+                disabled={!polygons || polygons.length === 0}
+                className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-sky-600/15 hover:bg-sky-600/25 border border-sky-500/40 text-sky-200 text-[10.5px] font-medium transition-colors disabled:opacity-40"
+                title="Snap breakpoints directly onto material layer interfaces (great for 10–50 nm films)"
+              >
+                <Layers className="w-3 h-3 shrink-0" />
+                <span>Snap Interfaces</span>
+              </button>
+            </div>
+
+            {isCustomEditing && (
+              <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-slate-950/75 border border-slate-800/90 text-[10px]">
+                <span className="text-slate-400">Adjust zones by:</span>
+                <div className="inline-flex p-0.5 rounded-md bg-slate-900 border border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setCustomControlMode('share')}
+                    className={`px-2 py-0.5 rounded text-[10px] font-medium transition-colors ${
+                      customControlMode === 'share'
+                        ? 'bg-cyan-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                    title="Set exact percentage of canvas height per zone"
+                  >
+                    Share %
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCustomControlMode('gain')}
+                    className={`px-2 py-0.5 rounded text-[10px] font-medium transition-colors ${
+                      customControlMode === 'gain'
+                        ? 'bg-sky-600 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                    title="Set relative Z magnification multiplier (up to 1,000,000×)"
+                  >
+                    Weight ×
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           <div
-            className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5"
+            className="space-y-1.5"
             onMouseLeave={() => onHoverZone?.(null)}
           >
             {bandsTopToBottom.map((band, renderIdx) => {
@@ -620,38 +788,77 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
                       </div>
                     )}
 
-                    {isCustomEditing && (
-                      <div
-                        className="flex items-center justify-between gap-2"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <span className="text-[10px] text-slate-400">Weight (×):</span>
-                        <div className="flex items-center gap-1">
-                          {[0.1, 1, 10, 50].map((preset) => (
-                            <button
-                              key={preset}
-                              type="button"
-                              onClick={() => handleUpdateZoneGain(zoneIdx, preset)}
-                              className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono border transition-colors ${
-                                Math.abs(userGain - preset) < 1e-4
-                                  ? 'bg-sky-600/30 border-sky-500 text-sky-200'
-                                  : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-50'
-                              }`}
-                            >
-                              {preset}×
-                            </button>
-                          ))}
-                          <BufferedNumberInput
-                            value={userGain}
-                            min={0.001}
-                            max={10000}
-                            decimals={3}
-                            ariaLabel={`Zone ${zoneIdx + 1} weight`}
-                            onCommit={(v) => handleUpdateZoneGain(zoneIdx, v)}
-                            className="w-14 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-50 font-mono text-[10.5px] text-right focus:outline-none focus:border-sky-500"
-                          />
+                    {isCustomEditing && zTransform.bands.length > 1 && (
+                      customControlMode === 'share' ? (
+                        <div
+                          className="flex items-center justify-between gap-2"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <span className="text-[10px] text-slate-400">Share (%):</span>
+                          <div className="flex items-center gap-1">
+                            {[5, 15, 25, 40].map((preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => handleUpdateZoneShare(zoneIdx, preset)}
+                                className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono border transition-colors ${
+                                  Math.abs(band.visualPct - preset) < 0.75
+                                    ? 'bg-cyan-600/35 border-cyan-400 text-cyan-200'
+                                    : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-50'
+                                }`}
+                              >
+                                {preset}%
+                              </button>
+                            ))}
+                            <BufferedNumberInput
+                              value={band.visualPct}
+                              min={1}
+                              max={96}
+                              decimals={1}
+                              ariaLabel={`Zone ${zoneIdx + 1} viewport share percent`}
+                              onCommit={(v) => handleUpdateZoneShare(zoneIdx, v)}
+                              className="w-12 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-50 font-mono text-[10.5px] text-right focus:outline-none focus:border-cyan-400"
+                            />
+                          </div>
                         </div>
-                      </div>
+                      ) : (
+                        <div
+                          className="flex items-center justify-between gap-2"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <span className="text-[10px] text-slate-400">Weight (×):</span>
+                          <div className="flex items-center gap-1">
+                            {[
+                              { label: '0.1×', value: 0.1 },
+                              { label: '1×', value: 1 },
+                              { label: '100×', value: 100 },
+                              { label: '10k×', value: 10000 },
+                            ].map((preset) => (
+                              <button
+                                key={preset.value}
+                                type="button"
+                                onClick={() => handleUpdateZoneGain(zoneIdx, preset.value)}
+                                className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono border transition-colors ${
+                                  Math.abs(userGain - preset.value) < 1e-4
+                                    ? 'bg-sky-600/30 border-sky-500 text-sky-200'
+                                    : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-50'
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                            <BufferedNumberInput
+                              value={userGain}
+                              min={MIN_CUSTOM_Z_GAIN}
+                              max={MAX_CUSTOM_Z_GAIN}
+                              decimals={3}
+                              ariaLabel={`Zone ${zoneIdx + 1} weight`}
+                              onCommit={(v) => handleUpdateZoneGain(zoneIdx, v)}
+                              className="w-16 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-50 font-mono text-[10.5px] text-right focus:outline-none focus:border-sky-500"
+                            />
+                          </div>
+                        </div>
+                      )
                     )}
                   </div>
 
@@ -715,6 +922,16 @@ export const PiecewiseZPopover: React.FC<PiecewiseZPopoverProps> = ({
           )}
         </div>
       )}
+      </div>
     </div>
+  );
+
+  return (
+    <>
+      <span ref={markerRef} className="hidden" aria-hidden="true" />
+      {typeof document !== 'undefined'
+        ? createPortal(popoverContent, document.body)
+        : popoverContent}
+    </>
   );
 };

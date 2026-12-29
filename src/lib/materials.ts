@@ -19,6 +19,35 @@ export const DEFAULT_MATERIALS: Material[] = [
     refractiveIndex: 3.88,
     notes: 'Single-crystal Czochralski silicon wafer, p-type boron doped',
     crystallineAnisotropic: true,
+    crystalOrientation: '100',
+  },
+  {
+    id: 'mat_si_111',
+    name: 'Silicon Substrate <111>',
+    formula: 'Si <111>',
+    color: '#52657d',
+    strokeColor: '#1e293b',
+    pattern: 'horizontal',
+    category: 'substrate',
+    density: 2.33,
+    refractiveIndex: 3.88,
+    notes: 'Single-crystal Czochralski silicon wafer, <111> orientation; slow vertical etch rate in KOH/TMAH due to densely packed {111} planes',
+    crystallineAnisotropic: true,
+    crystalOrientation: '111',
+  },
+  {
+    id: 'mat_si_110',
+    name: 'Silicon Substrate <110>',
+    formula: 'Si <110>',
+    color: '#5b7088',
+    strokeColor: '#273449',
+    pattern: 'vertical',
+    category: 'substrate',
+    density: 2.33,
+    refractiveIndex: 3.88,
+    notes: 'Single-crystal Czochralski silicon wafer, <110> orientation; fast vertical etch in KOH/TMAH with vertical {111} sidewalls',
+    crystallineAnisotropic: true,
+    crystalOrientation: '110',
   },
   {
     id: 'mat_si_n',
@@ -32,6 +61,7 @@ export const DEFAULT_MATERIALS: Material[] = [
     refractiveIndex: 3.88,
     notes: 'Phosphorus doped n-type silicon region / well',
     crystallineAnisotropic: true,
+    crystalOrientation: '100',
   },
   {
     id: 'mat_poly_si',
@@ -130,6 +160,18 @@ export const DEFAULT_MATERIALS: Material[] = [
     density: 3.1,
     refractiveIndex: 2.01,
     notes: 'LPCVD low-stress silicon nitride, excellent etch stop and passivation barrier',
+  },
+  {
+    id: 'mat_aln',
+    name: 'Aluminum Nitride',
+    formula: 'AlN',
+    color: '#10b981', // Emerald 500
+    strokeColor: '#047857',
+    pattern: 'vertical',
+    category: 'dielectric',
+    density: 3.26,
+    refractiveIndex: 2.15,
+    notes: 'Piezoelectric wurtzite thin film (sputtered / MOCVD) for BAW/FBAR resonators, MEMS transducers, high-thermal-conductivity isolation, and hard mask applications',
   },
   {
     id: 'mat_al2o3',
@@ -249,6 +291,30 @@ export const DEFAULT_MATERIALS: Material[] = [
     notes: 'Diazoquinone (DNQ) positive tone resist; UV exposed areas dissolve in developer',
   },
   {
+    id: 'mat_pr_oir',
+    name: 'OiR Positive Photoresist',
+    formula: 'OiR 906 / 908',
+    color: '#e11d48', // Rose 600
+    strokeColor: '#9f1239',
+    pattern: 'crosshatch',
+    category: 'photoresist',
+    density: 1.18,
+    refractiveIndex: 1.63,
+    notes: 'Fujifilm OiR series i-line (365 nm) DNQ/novolac positive tone photoresist; UV exposed areas dissolve in TMAH developer',
+  },
+  {
+    id: 'mat_pr_oir_674',
+    name: 'OiR 674 Positive Photoresist',
+    formula: 'OiR 674',
+    color: '#fb7185', // Rose 400
+    strokeColor: '#be123c',
+    pattern: 'stipple',
+    category: 'photoresist',
+    density: 1.18,
+    refractiveIndex: 1.63,
+    notes: 'Fujifilm OiR 674 series i-line (365 nm) high-resolution positive tone DNQ/novolac photoresist with strong dry-etch resistance',
+  },
+  {
     id: 'mat_pr_neg',
     name: 'Negative Photoresist',
     formula: 'AZ nLOF / NR9',
@@ -283,6 +349,30 @@ export const DEFAULT_MATERIALS: Material[] = [
     density: 1.19,
     refractiveIndex: 1.67,
     notes: 'High-aspect-ratio negative epoxy photoresist for microfluidics and MEMS molds',
+  },
+  {
+    id: 'mat_pr_kmpr',
+    name: 'KMPR Negative Photoresist',
+    formula: 'KMPR 1000',
+    color: '#b45309', // Amber 700
+    strokeColor: '#78350f',
+    pattern: 'vertical',
+    category: 'photoresist',
+    density: 1.19,
+    refractiveIndex: 1.6,
+    notes: 'Thick-film chemically amplified i-line (365 nm) negative epoxy photoresist for electroplating molds and high-aspect-ratio MEMS; easier to strip than SU-8',
+  },
+  {
+    id: 'mat_pr_kmpr_3000',
+    name: 'KMPR 3000 Negative Photoresist',
+    formula: 'KMPR 3000',
+    color: '#92400e', // Amber 800
+    strokeColor: '#451a03',
+    pattern: 'diagonal-right',
+    category: 'photoresist',
+    density: 1.19,
+    refractiveIndex: 1.6,
+    notes: 'High-contrast thick-film i-line (365 nm) negative epoxy photoresist (3005/3010/3025/3050 series) for electroplating and MEMS molds with low stress and good strippability',
   },
   {
     id: 'mat_dfr',
@@ -388,6 +478,8 @@ export const CARRIER_TAPE_IDS = new Set([
 
 export const CRYSTALLINE_ANISOTROPIC_MATERIAL_IDS = new Set([
   'mat_si_sub',
+  'mat_si_110',
+  'mat_si_111',
   'mat_si_n',
 ]);
 
@@ -401,6 +493,47 @@ export function isCrystallineKohMaterial(mat: Material): boolean {
     return mat.crystallineAnisotropic;
   }
   return CRYSTALLINE_ANISOTROPIC_MATERIAL_IDS.has(mat.id);
+}
+
+/**
+ * Resolves the silicon wafer crystal orientation (<100>, <110>, or <111>) for a crystalline material.
+ * Returns null for non-crystalline/isotropic materials.
+ */
+export function getCrystalOrientation(mat: Material): '100' | '110' | '111' | null {
+  if (!isCrystallineKohMaterial(mat)) return null;
+  if (
+    mat.crystalOrientation === '100' ||
+    mat.crystalOrientation === '110' ||
+    mat.crystalOrientation === '111'
+  ) {
+    return mat.crystalOrientation;
+  }
+  if (mat.id === 'mat_si_110') return '110';
+  if (mat.id === 'mat_si_111') return '111';
+  if (mat.id === 'mat_si_sub' || mat.id === 'mat_si_n') return '100';
+  const text = `${mat.id} ${mat.name} ${mat.formula} ${mat.notes || ''}`;
+  if (/<110>|\(110\)|\{110\}|\bsi[_-]?110\b/i.test(text)) return '110';
+  if (/<111>|\(111\)|\{111\}|\bsi[_-]?111\b/i.test(text)) return '111';
+  if (/<100>|\(100\)|\{100\}|\bsi[_-]?100\b/i.test(text)) return '100';
+  return '100';
+}
+
+/**
+ * Returns the crystallographic {111} sidewall angle (in degrees from horizontal wafer surface)
+ * during KOH / TMAH anisotropic wet etching:
+ * - Si <100>: 54.74°  (arccos(1/sqrt(3)))
+ * - Si <110>: 90°     (vertical {111} trench sidewalls)
+ * - Si <111>: 70.53°  (arccos(1/3), intersecting {111} planes; vertical etch is severely plane-stopped)
+ */
+export function getKohSidewallAngleForMaterial(
+  mat: Material,
+  fallbackAngle = 54.74
+): number {
+  const orientation = getCrystalOrientation(mat);
+  if (orientation === '110') return 90;
+  if (orientation === '111') return 70.53;
+  if (orientation === '100') return 54.74;
+  return fallbackAngle;
 }
 
 /**
@@ -437,6 +570,8 @@ export function isThermalOxidizableSiliconMaterial(mat: Material): boolean {
   if (isSiliconOxideMaterial(mat)) return false;
   if (
     mat.id === 'mat_si_sub' ||
+    mat.id === 'mat_si_110' ||
+    mat.id === 'mat_si_111' ||
     mat.id === 'mat_si_n' ||
     mat.id === 'mat_poly_si' ||
     mat.id === 'mat_isdp'
@@ -462,18 +597,109 @@ export function isThermalOxidizableSiliconMaterial(mat: Material): boolean {
   );
 }
 
+export function getPhotoresistTone(mat: Material): 'positive' | 'negative' | 'both' | null {
+  // Exclude non-photosensitive lift-off underlayer from imaging resist pickers
+  if (mat.id === 'mat_pr_lor') return null;
+  const isResist = mat.category === 'photoresist' || mat.id === 'mat_pr_su8';
+  if (!isResist) return null;
+  if (
+    mat.id === 'mat_pr_pos' ||
+    mat.id === 'mat_pr_oir' ||
+    mat.id === 'mat_pr_oir_674'
+  ) {
+    return 'positive';
+  }
+  if (
+    mat.id === 'mat_pr_neg' ||
+    mat.id === 'mat_pr_su8' ||
+    mat.id === 'mat_pr_kmpr' ||
+    mat.id === 'mat_pr_kmpr_3000'
+  ) {
+    return 'negative';
+  }
+  if (mat.id === 'mat_dfr') return 'both';
+  const text = `${mat.name} ${mat.formula} ${mat.notes || ''}`.toLowerCase();
+  const mentionsPos = /\bpositive\b|\bpos\b/.test(text);
+  const mentionsNeg = /\bnegative\b|\bneg\b/.test(text);
+  if (mentionsPos && !mentionsNeg) return 'positive';
+  if (mentionsNeg && !mentionsPos) return 'negative';
+  return 'both';
+}
+
+export function filterPhotoresistsByTone(
+  materials: Material[],
+  polarity: 'positive' | 'negative' = 'positive'
+): Material[] {
+  return materials.filter((m) => {
+    const tone = getPhotoresistTone(m);
+    return tone === polarity || tone === 'both';
+  });
+}
+
 export function resolveResistMaterialId(
   polarity: 'positive' | 'negative' = 'positive',
-  currentMaterialId?: string
+  currentMaterialId?: string,
+  materials?: Material[],
+  preferredDefaults?: { positive?: string; negative?: string }
 ): string {
-  if (
-    !currentMaterialId ||
-    currentMaterialId === 'mat_pr_pos' ||
-    currentMaterialId === 'mat_pr_neg'
-  ) {
-    return polarity === 'negative' ? 'mat_pr_neg' : 'mat_pr_pos';
+  const baseFallback = polarity === 'negative' ? 'mat_pr_neg' : 'mat_pr_pos';
+  const lookupList = materials && materials.length > 0 ? materials : DEFAULT_MATERIALS;
+  const preferredId =
+    polarity === 'negative' ? preferredDefaults?.negative : preferredDefaults?.positive;
+  let fallback = baseFallback;
+  if (preferredId) {
+    const prefMat =
+      lookupList.find((m) => m.id === preferredId) ||
+      DEFAULT_MATERIALS.find((m) => m.id === preferredId);
+    if (prefMat) {
+      const prefTone = getPhotoresistTone(prefMat);
+      if (prefTone === polarity || prefTone === 'both') {
+        fallback = preferredId;
+      }
+    }
   }
-  return currentMaterialId;
+  if (!currentMaterialId) return fallback;
+  const mat = materials
+    ? materials.find((m) => m.id === currentMaterialId) ||
+      DEFAULT_MATERIALS.find((m) => m.id === currentMaterialId)
+    : DEFAULT_MATERIALS.find((m) => m.id === currentMaterialId);
+  if (!mat) {
+    if (currentMaterialId === 'mat_pr_pos' || currentMaterialId === 'mat_pr_neg') {
+      return fallback;
+    }
+    return currentMaterialId;
+  }
+  const tone = getPhotoresistTone(mat);
+  if (tone === polarity || tone === 'both') return currentMaterialId;
+  return fallback;
+}
+
+export const DEFAULT_RESIST_THICKNESS_NM: Record<string, number> = {
+  mat_pr_pos: 1800,
+  mat_pr_oir: 1200,
+  mat_pr_oir_674: 1500,
+  mat_pr_neg: 2000,
+  mat_pr_lor: 500,
+  mat_pr_su8: 10000,
+  mat_pr_kmpr: 10000,
+  mat_pr_kmpr_3000: 25000,
+  mat_dfr: 30000,
+};
+
+export function getDefaultResistThicknessNm(
+  materialId: string | undefined,
+  overrides?: Record<string, number>
+): number {
+  if (materialId && overrides) {
+    const override = Number(overrides[materialId]);
+    if (Number.isFinite(override) && override > 0) {
+      return Math.max(50, Math.min(500000, Math.round(override)));
+    }
+  }
+  if (materialId && Object.prototype.hasOwnProperty.call(DEFAULT_RESIST_THICKNESS_NM, materialId)) {
+    return DEFAULT_RESIST_THICKNESS_NM[materialId];
+  }
+  return 1500;
 }
 
 export function getMaterialById(materials: Material[], id: string): Material {
@@ -490,3 +716,17 @@ export function getMaterialById(materials: Material[], id: string): Material {
     category: 'custom',
   };
 }
+
+export function getMaterialLegendLabel(
+  mat: Pick<Material, 'id' | 'name' | 'formula'>,
+  formulaOnly?: boolean
+): string {
+  if (formulaOnly) {
+    const formula = mat.formula?.trim();
+    if (formula && formula !== '?') {
+      return formula;
+    }
+  }
+  return mat.name || mat.id;
+}
+

@@ -9,11 +9,12 @@ import {
   GlobalAlignmentMark,
   LithographyConfig,
   MaskWindow,
+  Material,
   ProcessSide,
   ProcessStep,
   VariableUnit,
 } from '../types/microfab';
-import { resolveResistMaterialId } from '../lib/materials';
+import { getDefaultResistThicknessNm, resolveResistMaterialId } from '../lib/materials';
 import {
   MaskWindowArrayOptions,
   createMaskWindowArray,
@@ -79,6 +80,10 @@ interface MaskEditorProps {
   lithoSteps?: LithoStepQuickNav[];
   currentStepIndex?: number;
   onJumpToLithoStep?: (stepIndex: number) => void;
+  materials?: Material[];
+  defaultPositiveResistId?: string;
+  defaultNegativeResistId?: string;
+  defaultResistThicknessesNm?: Record<string, number>;
 }
 
 interface DragState {
@@ -216,6 +221,10 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
   lithoSteps = [],
   currentStepIndex = -1,
   onJumpToLithoStep,
+  materials,
+  defaultPositiveResistId,
+  defaultNegativeResistId,
+  defaultResistThicknessesNm,
 }) => {
   const litho = step.lithography;
   if (!litho) return null;
@@ -1001,10 +1010,27 @@ export const MaskEditor: React.FC<MaskEditorProps> = ({
 
   const togglePolarity = () => {
     const newPol = litho.polarity === 'positive' ? 'negative' : 'positive';
+    const nextResistId = resolveResistMaterialId(
+      newPol,
+      litho.resistMaterialId,
+      materials,
+      {
+        positive: defaultPositiveResistId,
+        negative: defaultNegativeResistId,
+      }
+    );
     commitLitho({
       ...litho,
       polarity: newPol,
-      resistMaterialId: resolveResistMaterialId(newPol, litho.resistMaterialId),
+      resistMaterialId: nextResistId,
+      ...(nextResistId !== litho.resistMaterialId
+        ? {
+            resistThickness: getDefaultResistThicknessNm(
+              nextResistId,
+              defaultResistThicknessesNm
+            ),
+          }
+        : {}),
     });
   };
 

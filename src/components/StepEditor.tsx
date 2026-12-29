@@ -40,7 +40,11 @@ import {
 import { ThicknessUnit, getUnitLabel, formatThickness } from '../lib/units';
 import {
   resolveResistMaterialId,
+  filterPhotoresistsByTone,
+  getDefaultResistThicknessNm,
   isCrystallineKohMaterial,
+  getCrystalOrientation,
+  getKohSidewallAngleForMaterial,
   isSiliconOxideMaterial,
   getMaterialById,
 } from '../lib/materials';
@@ -169,6 +173,9 @@ interface StepEditorProps {
   projectContext?: SimulationProjectContext;
   onJumpToSubstrate?: (substrateId: string, stepIndex?: number) => void;
   onCreateProjectSubstrate?: () => void;
+  defaultPositiveResistId?: string;
+  defaultNegativeResistId?: string;
+  defaultResistThicknessesNm?: Record<string, number>;
 }
 
 interface RegionUmInputProps {
@@ -390,7 +397,12 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   projectContext,
   onJumpToSubstrate,
   onCreateProjectSubstrate,
+  defaultPositiveResistId,
+  defaultNegativeResistId,
+  defaultResistThicknessesNm,
 }) => {
+  const getResistDefaultNm = (matId?: string) =>
+    getDefaultResistThicknessNm(matId, defaultResistThicknessesNm);
   const [optimisticStep, setOptimisticStep] = useState<ProcessStep | null>(null);
   const step =
     optimisticStep && optimisticStep.id === propStep.id ? optimisticStep : propStep;
@@ -1258,9 +1270,18 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                     }
                   }
                   if (newType === 'lithography' && !step.lithography) {
+                    const defaultLithoResistId = resolveResistMaterialId(
+                      'positive',
+                      undefined,
+                      materials,
+                      {
+                        positive: defaultPositiveResistId,
+                        negative: defaultNegativeResistId,
+                      }
+                    );
                     patch.lithography = {
-                      resistMaterialId: 'mat_pr_pos',
-                      resistThickness: 1000,
+                      resistMaterialId: defaultLithoResistId,
+                      resistThickness: getResistDefaultNm(defaultLithoResistId),
                       polarity: 'positive',
                       windows: [
                         {
@@ -2469,11 +2490,20 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         const maskId = e.target.value === 'none' ? undefined : e.target.value;
                         const matchingMask = masks?.find((m) => m.id === maskId);
                         if (matchingMask) {
+                          const nextResistId = resolveResistMaterialId(
+                            matchingMask.polarity,
+                            step.lithography?.resistMaterialId,
+                            materials,
+                            {
+                              positive: defaultPositiveResistId,
+                              negative: defaultNegativeResistId,
+                            }
+                          );
                           handleUpdate({
                             lithography: {
                               ...(step.lithography || {
-                                resistMaterialId: 'mat_pr_pos',
-                                resistThickness: 1000,
+                                resistMaterialId: nextResistId,
+                                resistThickness: getResistDefaultNm(nextResistId),
                                 polarity: 'positive',
                                 windows: [],
                                 sidewallAngle: 90,
@@ -2484,10 +2514,10 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                               maskColor: matchingMask.color,
                               polarity: matchingMask.polarity,
                               maskField: matchingMask.maskField || 'dark-field',
-                              resistMaterialId: resolveResistMaterialId(
-                                matchingMask.polarity,
-                                step.lithography?.resistMaterialId
-                              ),
+                              resistMaterialId: nextResistId,
+                              ...(nextResistId !== step.lithography?.resistMaterialId
+                                ? { resistThickness: getResistDefaultNm(nextResistId) }
+                                : {}),
                               windows: matchingMask.windows.map((w) => ({ ...w })),
                             },
                           });
@@ -2702,15 +2732,33 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           type="button"
                           title={opt.title}
                           onClick={() => {
+                            const fallbackPosId = resolveResistMaterialId(
+                              'positive',
+                              undefined,
+                              materials,
+                              {
+                                positive: defaultPositiveResistId,
+                                negative: defaultNegativeResistId,
+                              }
+                            );
                             const prevLith = step.lithography || {
-                              resistMaterialId: 'mat_pr_pos',
-                              resistThickness: 1000,
+                              resistMaterialId: fallbackPosId,
+                              resistThickness: getResistDefaultNm(fallbackPosId),
                               polarity: 'positive' as const,
                               windows: [],
                               sidewallAngle: 90,
                               exposureMethod: 'UV Contact (365nm)' as const,
                             };
                             const hasDfr = materials.some((m) => m.id === 'mat_dfr');
+                            const toneDefaultId = resolveResistMaterialId(
+                              prevLith.polarity || 'positive',
+                              undefined,
+                              materials,
+                              {
+                                positive: defaultPositiveResistId,
+                                negative: defaultNegativeResistId,
+                              }
+                            );
                             handleUpdate({
                               lithography: {
                                 ...prevLith,
@@ -2718,29 +2766,30 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                 ...(opt.id === 'lor-bilayer'
                                   ? {
                                       lorMaterialId: prevLith.lorMaterialId || 'mat_pr_lor',
-                                      lorThickness: prevLith.lorThickness ?? 400,
+                                      lorThickness:
+                                        prevLith.lorThickness ??
+                                        getResistDefaultNm('mat_pr_lor'),
                                       lorUndercut: prevLith.lorUndercut ?? 350,
                                       ...(prevLith.resistMaterialId === 'mat_dfr'
                                         ? {
-                                            resistMaterialId:
-                                              prevLith.polarity === 'negative'
-                                                ? 'mat_pr_neg'
-                                                : 'mat_pr_pos',
+                                            resistMaterialId: toneDefaultId,
+                                            resistThickness:
+                                              getResistDefaultNm(toneDefaultId),
                                           }
                                         : {}),
                                     }
                                   : opt.id === 'dry-film' &&
                                     hasDfr &&
-                                    (prevLith.resistMaterialId === 'mat_pr_pos' ||
-                                      prevLith.resistMaterialId === 'mat_pr_neg')
-                                  ? { resistMaterialId: 'mat_dfr' }
+                                    prevLith.resistMaterialId !== 'mat_dfr'
+                                  ? {
+                                      resistMaterialId: 'mat_dfr',
+                                      resistThickness: getResistDefaultNm('mat_dfr'),
+                                    }
                                   : opt.id === 'spin-coat' &&
                                     prevLith.resistMaterialId === 'mat_dfr'
                                   ? {
-                                      resistMaterialId:
-                                        prevLith.polarity === 'negative'
-                                          ? 'mat_pr_neg'
-                                          : 'mat_pr_pos',
+                                      resistMaterialId: toneDefaultId,
+                                      resistThickness: getResistDefaultNm(toneDefaultId),
                                     }
                                   : {}),
                               },
@@ -2766,7 +2815,8 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                     materials,
                     step.lithography?.lorMaterialId || 'mat_pr_lor'
                   );
-                  const lorThick = step.lithography?.lorThickness ?? 400;
+                  const lorThick =
+                    step.lithography?.lorThickness ?? getResistDefaultNm('mat_pr_lor');
                   const lorUndercut = step.lithography?.lorUndercut ?? 350;
                   const maxUndercutSlider = Math.max(1200, Math.round(waferWidth * 0.2));
                   return (
@@ -2782,7 +2832,13 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           </span>
                         </div>
                         <span className="text-[9.5px] font-mono text-violet-300/90 shrink-0 tabular-nums">
-                          Total {formatThickness(lorThick + (step.lithography?.resistThickness ?? 1000), thicknessUnit)}
+                          Total{' '}
+                          {formatThickness(
+                            lorThick +
+                              (step.lithography?.resistThickness ??
+                                getResistDefaultNm(step.lithography?.resistMaterialId)),
+                            thicknessUnit
+                          )}
                         </span>
                       </div>
 
@@ -2926,8 +2982,10 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         handleContinuousUpdate({
                           lithography: {
                             ...(step.lithography || {
-                              resistMaterialId: 'mat_pr_pos',
-                              resistThickness: 1000,
+                              resistMaterialId: defaultPositiveResistId || 'mat_pr_pos',
+                              resistThickness: getResistDefaultNm(
+                                defaultPositiveResistId || 'mat_pr_pos'
+                              ),
                               polarity: 'positive',
                               windows: [],
                               sidewallAngle: 90,
@@ -2956,8 +3014,10 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                               handleUpdate({
                                 lithography: {
                                   ...(step.lithography || {
-                                    resistMaterialId: 'mat_pr_pos',
-                                    resistThickness: 1000,
+                                    resistMaterialId: defaultPositiveResistId || 'mat_pr_pos',
+                                    resistThickness: getResistDefaultNm(
+                                      defaultPositiveResistId || 'mat_pr_pos'
+                                    ),
                                     polarity: 'positive',
                                     windows: [],
                                     sidewallAngle: 90,
@@ -3020,8 +3080,10 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                                 ...step,
                                 lithography: {
                                   ...(step.lithography || {
-                                    resistMaterialId: 'mat_pr_pos',
-                                    resistThickness: 1000,
+                                    resistMaterialId: defaultPositiveResistId || 'mat_pr_pos',
+                                    resistThickness: getResistDefaultNm(
+                                      defaultPositiveResistId || 'mat_pr_pos'
+                                    ),
                                     polarity: 'positive',
                                     windows: [],
                                     sidewallAngle: 90,
@@ -3087,8 +3149,10 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         handleUpdate({
                           lithography: {
                             ...(step.lithography || {
-                              resistMaterialId: 'mat_pr_pos',
-                              resistThickness: 1000,
+                              resistMaterialId: defaultPositiveResistId || 'mat_pr_pos',
+                              resistThickness: getResistDefaultNm(
+                                defaultPositiveResistId || 'mat_pr_pos'
+                              ),
                               polarity: 'positive',
                               windows: [],
                               sidewallAngle: 90,
@@ -3115,21 +3179,30 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                       value={step.lithography?.polarity || 'positive'}
                       onChange={(e) => {
                         const nextPolarity = e.target.value as 'positive' | 'negative';
+                        const nextResistId = resolveResistMaterialId(
+                          nextPolarity,
+                          step.lithography?.resistMaterialId,
+                          materials,
+                          {
+                            positive: defaultPositiveResistId,
+                            negative: defaultNegativeResistId,
+                          }
+                        );
                         handleUpdate({
                           lithography: {
                             ...(step.lithography || {
-                              resistMaterialId: 'mat_pr_pos',
-                              resistThickness: 1000,
+                              resistMaterialId: nextResistId,
+                              resistThickness: getResistDefaultNm(nextResistId),
                               polarity: 'positive',
                               windows: [],
                               sidewallAngle: 90,
                               exposureMethod: 'UV Contact (365nm)',
                             }),
                             polarity: nextPolarity,
-                            resistMaterialId: resolveResistMaterialId(
-                              nextPolarity,
-                              step.lithography?.resistMaterialId
-                            ),
+                            resistMaterialId: nextResistId,
+                            ...(nextResistId !== step.lithography?.resistMaterialId
+                              ? { resistThickness: getResistDefaultNm(nextResistId) }
+                              : {}),
                           },
                         });
                       }}
@@ -3163,6 +3236,74 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                   )}
                 </div>
 
+                {(() => {
+                  const currentPolarity = step.lithography?.polarity || 'positive';
+                  const matchingResists = filterPhotoresistsByTone(materials, currentPolarity);
+                  const rawResistId = step.lithography?.resistMaterialId || resolveResistMaterialId(
+                    currentPolarity,
+                    undefined,
+                    materials,
+                    {
+                      positive: defaultPositiveResistId,
+                      negative: defaultNegativeResistId,
+                    }
+                  );
+                  const selectedResistId = matchingResists.some((m) => m.id === rawResistId)
+                    ? rawResistId
+                    : matchingResists[0]?.id ||
+                      resolveResistMaterialId(currentPolarity, rawResistId, materials, {
+                        positive: defaultPositiveResistId,
+                        negative: defaultNegativeResistId,
+                      });
+                  const selectedResistMat = getMaterialById(materials, selectedResistId);
+                  return (
+                    <div>
+                      <label className="flex items-center justify-between text-[10.5px] text-slate-400 mb-0.5">
+                        <span className="flex items-center gap-1.5">
+                          <span
+                            className="w-2.5 h-2.5 rounded-xs shrink-0 border border-white/25"
+                            style={{ backgroundColor: selectedResistMat.color }}
+                          />
+                          {(step.lithography?.coatMethod ?? 'spin-coat') === 'lor-bilayer'
+                            ? `Top Resist (${currentPolarity === 'negative' ? 'Negative' : 'Positive'})`
+                            : `Photoresist (${currentPolarity === 'negative' ? 'Negative' : 'Positive'})`}
+                        </span>
+                        <span className="font-mono text-[9.5px] text-slate-500">
+                          {selectedResistMat.formula}
+                        </span>
+                      </label>
+                      <select
+                        value={selectedResistId}
+                        onChange={(e) => {
+                          const nextMatId = e.target.value;
+                          const nextDefaultThickness = getResistDefaultNm(nextMatId);
+                          handleUpdate({
+                            lithography: {
+                              ...(step.lithography || {
+                                resistMaterialId: nextMatId,
+                                resistThickness: nextDefaultThickness,
+                                polarity: currentPolarity,
+                                windows: [],
+                                sidewallAngle: 90,
+                                exposureMethod: 'UV Contact (365nm)',
+                              }),
+                              resistMaterialId: nextMatId,
+                              resistThickness: nextDefaultThickness,
+                            },
+                          });
+                        }}
+                        className="w-full px-1.5 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[11px] focus:outline-none focus:border-sky-500"
+                      >
+                        {matchingResists.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name} ({m.formula})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })()}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
                     <label className="block text-[10.5px] text-slate-400 mb-0.5">
@@ -3171,17 +3312,22 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         : `Resist Thick. (${getUnitLabel(thicknessUnit)})`}
                     </label>
                     <ParametricThicknessInput
-                      valueNm={step.lithography?.resistThickness ?? 1000}
+                      valueNm={
+                        step.lithography?.resistThickness ??
+                        getResistDefaultNm(step.lithography?.resistMaterialId)
+                      }
                       onChangeNm={(val) =>
                         handleUpdate({
                           lithography: {
                             ...(step.lithography || {
-                              resistMaterialId: 'mat_pr_pos',
+                              resistMaterialId: defaultPositiveResistId || 'mat_pr_pos',
                               polarity: 'positive',
                               windows: [],
                               sidewallAngle: 90,
                               exposureMethod: 'UV Contact (365nm)',
-                              resistThickness: 1000,
+                              resistThickness: getResistDefaultNm(
+                                defaultPositiveResistId || 'mat_pr_pos'
+                              ),
                             }),
                             resistThickness: val,
                           },
@@ -3847,7 +3993,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                       <option value="rie">Reactive Ion Etch (RIE)</option>
                       <option value="drie-bosch">Deep RIE (Bosch DRIE)</option>
                       <option value="wet-isotropic">Wet Chemical (HF/BOE - Isotropic)</option>
-                      <option value="wet-koh">Wet KOH / TMAH Anisotropic (54.74°)</option>
+                      <option value="wet-koh">Wet KOH / TMAH Anisotropic (Crystal Planes)</option>
                       <option value="ion-beam">Ion Beam Milling</option>
                       <option value="ashing">Oxygen Plasma Ashing</option>
                     </select>
@@ -3886,7 +4032,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                           Selective: {m.name} ({m.formula})
                           {currentEtchType === 'wet-koh'
                             ? isCrystallineKohMaterial(m)
-                              ? ' — Crystal {111}'
+                              ? ` — Crystal <${getCrystalOrientation(m) ?? '100'}> (${getKohSidewallAngleForMaterial(m)}°)`
                               : ' — Isotropic'
                             : ''}
                         </option>
@@ -3925,6 +4071,18 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                     targetMatId !== 'all'
                       ? materials.find((m) => m.id === targetMatId)
                       : undefined;
+                  const fallbackSubMat =
+                    flow?.substrateLayers && flow.substrateLayers.length > 0
+                      ? materials.find(
+                          (m) => m.id === flow.substrateLayers![flow.substrateLayers!.length - 1].materialId
+                        ) || materials.find((m) => m.id === flow.substrateMaterialId)
+                      : flow?.substrateMaterialId
+                      ? materials.find((m) => m.id === flow.substrateMaterialId)
+                      : undefined;
+                  const refMat = selectedTargetMat || fallbackSubMat;
+                  const isOverride =
+                    Number.isFinite(step.etch?.sidewallAngle) &&
+                    Math.abs((step.etch?.sidewallAngle ?? 54.74) - 54.74) >= 0.1;
                   if (selectedTargetMat && !isCrystallineKohMaterial(selectedTargetMat)) {
                     return (
                       <p className="px-2 py-1 rounded-md bg-sky-950/40 border border-sky-500/30 text-[9.5px] text-sky-200 leading-tight">
@@ -3932,11 +4090,22 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                       </p>
                     );
                   }
+                  const activeOrient =
+                    refMat && isCrystallineKohMaterial(refMat)
+                      ? getCrystalOrientation(refMat) ?? '100'
+                      : null;
+                  const activeAngle = isOverride
+                    ? step.etch?.sidewallAngle ?? 54.74
+                    : refMat && isCrystallineKohMaterial(refMat)
+                    ? getKohSidewallAngleForMaterial(refMat)
+                    : 54.74;
                   return (
                     <p className="text-[9.5px] text-slate-400 leading-tight">
-                      {selectedTargetMat
-                        ? `${selectedTargetMat.name} etches anisotropically along crystal planes (${step.etch?.sidewallAngle ?? 54.74}°).`
-                        : 'Crystal-plane etching (54.74°) applies only to single-crystal materials (Si <100>, Si:P); other layers etch isotropically.'}
+                      {selectedTargetMat && activeOrient
+                        ? `${selectedTargetMat.name} (<${activeOrient}>) etches anisotropically along crystal planes (${activeAngle}°${activeAngle >= 89.5 ? ' vertical {111} walls' : activeOrient === '111' ? ' {111} facets, slow vertical rate' : ' {111} walls'}).`
+                        : activeOrient && refMat
+                        ? `Angle follows each crystalline layer (<100>: 54.74°, <110>: 90°, <111>: 70.53°). Top substrate ${refMat.name}: ${activeAngle}°. Non-crystalline layers etch isotropically.`
+                        : 'Crystal-plane angles follow silicon orientation (<100>: 54.74°, <110>: 90° vertical, <111>: 70.53°). Non-crystalline layers etch isotropically.'}
                     </p>
                   );
                 })()}
@@ -3953,7 +4122,21 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         step.etch?.isotropy ??
                         (step.etch?.etchType === 'wet-isotropic' ? 0.95 : 0.05);
                       const isKoh = step.etch?.etchType === 'wet-koh';
-                      const angleLabel = `${step.etch?.sidewallAngle ?? 54.74}°`;
+                      const selectedTargetMat =
+                        targetMatId !== 'all'
+                          ? materials.find((m) => m.id === targetMatId)
+                          : flow?.substrateMaterialId
+                          ? materials.find((m) => m.id === flow.substrateMaterialId)
+                          : undefined;
+                      const isOverride =
+                        Number.isFinite(step.etch?.sidewallAngle) &&
+                        Math.abs((step.etch?.sidewallAngle ?? 54.74) - 54.74) >= 0.1;
+                      const resolvedAngle = isOverride
+                        ? step.etch?.sidewallAngle ?? 54.74
+                        : selectedTargetMat && isCrystallineKohMaterial(selectedTargetMat)
+                        ? getKohSidewallAngleForMaterial(selectedTargetMat)
+                        : step.etch?.sidewallAngle ?? 54.74;
+                      const angleLabel = `${resolvedAngle}°`;
                       return (
                         <span className="font-mono text-amber-400 tabular-nums">
                           {Math.round(isoVal * 100)}%{' '}
@@ -5657,6 +5840,50 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         <p className="text-[9.5px] text-slate-500 mt-0.5">
                           Set to 0% for stress relief / dopant activation / forming gas anneal, or &gt;0% to densify and shrink target layers.
                         </p>
+                      </div>
+                      <div className="pt-1.5 border-t border-slate-800/80 space-y-1.5">
+                        <div>
+                          <label className="block text-[10.5px] text-slate-400 mb-0.5">
+                            Convert To Material (Optional)
+                          </label>
+                          <select
+                            value={aCfg.resultingMaterialId || ''}
+                            onChange={(e) =>
+                              updateAnneal({
+                                resultingMaterialId: e.target.value || undefined,
+                              })
+                            }
+                            className="w-full px-1.5 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[11px] focus:outline-none focus:border-orange-500"
+                          >
+                            <option value="">Keep Original Material (Tag Only)</option>
+                            {materials.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.name} ({m.formula})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] text-slate-400 mb-0.5">
+                            State Badge Label (Optional)
+                          </label>
+                          <input
+                            type="text"
+                            value={aCfg.annealTagLabel || ''}
+                            onChange={(e) =>
+                              updateAnneal({
+                                annealTagLabel: e.target.value || undefined,
+                              })
+                            }
+                            placeholder={
+                              (aCfg.shrinkagePercent ?? 0) > 0 ? 'Densified' : 'Annealed'
+                            }
+                            className="w-full px-2 py-1 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[11px] placeholder:text-slate-500 focus:outline-none focus:border-orange-500"
+                          />
+                          <p className="text-[9.5px] text-slate-500 mt-0.5">
+                            Affected layers get a subtle diagonal sheen and badge in the cross-section and stack probe.
+                          </p>
+                        </div>
                       </div>
                     </div>
                   )}

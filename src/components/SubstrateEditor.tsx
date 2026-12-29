@@ -60,6 +60,28 @@ export const SUBSTRATE_PRESETS: {
     ],
   },
   {
+    name: 'Bare Silicon <110> Wafer',
+    description: 'Single-crystal <110> silicon substrate for vertical-sidewall KOH/TMAH trenches',
+    layers: [
+      {
+        name: 'Bulk Silicon <110>',
+        materialId: 'mat_si_110',
+        thickness: 3000,
+      },
+    ],
+  },
+  {
+    name: 'Bare Silicon <111> Wafer',
+    description: 'Single-crystal <111> silicon substrate with slow vertical KOH/TMAH etch rate',
+    layers: [
+      {
+        name: 'Bulk Silicon <111>',
+        materialId: 'mat_si_111',
+        thickness: 3000,
+      },
+    ],
+  },
+  {
     name: 'Silicon-on-Insulator (SOI)',
     description: 'Bulk silicon handle + 1.0 µm buried oxide (BOX) + 350 nm device silicon',
     layers: [
@@ -162,8 +184,17 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
 }) => {
   const [waferBindOpen, setWaferBindOpen] = useState(false);
   const [expandedNoteLayerIds, setExpandedNoteLayerIds] = useState<Record<string, boolean>>({});
+  const waferDiameterMm =
+    flow.waferEdge?.diameterMm && flow.waferEdge.diameterMm > 0
+      ? flow.waferEdge.diameterMm
+      : 200;
+  const maxWidthUm = waferDiameterMm * 1000;
   const formatWidthUm = (widthNm: number): string =>
     formatCleanDecimal(widthNm / 1000, 3);
+  const formatWidthDisplay = (widthNm: number): string =>
+    widthNm >= 1_000_000
+      ? `${formatCleanDecimal(widthNm / 1_000_000, 3)} mm`
+      : `${(widthNm / 1000).toFixed(1)} µm`;
   const [isWidthFocused, setIsWidthFocused] = useState(false);
   const [widthDraft, setWidthDraft] = useState<string>(() =>
     formatWidthUm(flow.substrateWidth)
@@ -251,7 +282,7 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
   };
 
   const handleWidthChange = (valUm: number) => {
-    const clamped = Math.max(1, Math.min(1000, valUm));
+    const clamped = Math.max(1, Math.min(maxWidthUm, valUm));
     onUpdateFlow({
       ...flow,
       substrateWidth: Math.round(clamped * 1000),
@@ -315,7 +346,7 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
             <span className="font-semibold text-slate-300">Wafer Slice Width</span>
             <div className="flex items-center gap-1.5">
               <span className="font-mono text-sky-400 font-semibold tabular-nums">
-                {(flow.substrateWidth / 1000).toFixed(1)} µm
+                {formatWidthDisplay(flow.substrateWidth)}
               </span>
               <ParamBindingBadge
                 expression={flow.paramBindings?.substrateWidth}
@@ -343,7 +374,7 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
                 <input
                   type="number"
                   min="1"
-                  max="1000"
+                  max={maxWidthUm}
                   step="any"
                   value={isWidthFocused ? widthDraft : formatWidthUm(flow.substrateWidth)}
                   onFocus={(e) => {
@@ -355,7 +386,7 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
                     const raw = e.target.value;
                     setWidthDraft(raw);
                     const parsed = parseFloat(raw);
-                    if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 1000) {
+                    if (Number.isFinite(parsed) && parsed >= 1 && parsed <= maxWidthUm) {
                       handleWidthChange(parsed);
                     }
                   }}
@@ -363,7 +394,7 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
                     const parsed = parseFloat(widthDraft);
                     if (Number.isFinite(parsed)) {
                       handleWidthChange(parsed);
-                      const clamped = Math.max(1, Math.min(1000, parsed));
+                      const clamped = Math.max(1, Math.min(maxWidthUm, parsed));
                       setWidthDraft(formatCleanDecimal(clamped, 3));
                     } else {
                       setWidthDraft(formatWidthUm(flow.substrateWidth));
@@ -379,9 +410,11 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
                       (e.target as HTMLInputElement).blur();
                     }
                   }}
-                  className="w-20 px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100 font-mono text-[11px] tabular-nums focus:outline-none focus:border-sky-500"
+                  className="w-24 px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100 font-mono text-[11px] tabular-nums focus:outline-none focus:border-sky-500"
                 />
-                <span className="text-[11px] text-slate-400">µm</span>
+                <span className="text-[11px] text-slate-400">
+                  µm <span className="text-slate-500">(max {waferDiameterMm} mm)</span>
+                </span>
               </div>
 
               {/* Quick presets */}
@@ -465,8 +498,16 @@ export const SubstrateEditor: React.FC<SubstrateEditorProps> = ({
           const hasUpperLayers = coreIdx < layers.length - 1;
           const hasLowerLayers = coreIdx > 0;
           const updateEdgeCfg = (patch: Partial<WaferEdgeConfig>) => {
+            const nextDiameterMm = patch.diameterMm;
+            const maxNextWidthNm =
+              nextDiameterMm && nextDiameterMm > 0
+                ? nextDiameterMm * 1_000_000
+                : undefined;
             onUpdateFlow({
               ...flow,
+              ...(maxNextWidthNm !== undefined && flow.substrateWidth > maxNextWidthNm
+                ? { substrateWidth: maxNextWidthNm }
+                : {}),
               waferEdge: {
                 ...(flow.waferEdge || {}),
                 ...patch,

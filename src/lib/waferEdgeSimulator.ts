@@ -14,6 +14,7 @@ import {
   EtchConfig,
   EtchRecipe,
   SimulationProjectContext,
+  AnnealStateTag,
 } from '../types/microfab';
 import { sliceFlowUpToStepId } from './projectUtils';
 import { resolveFlowParameters } from './variableUtils';
@@ -59,6 +60,7 @@ export interface EdgeFilmSegment {
   isResist?: boolean;
   isEdgeBead?: boolean;
   isDamaged?: boolean;
+  annealTag?: AnnealStateTag;
 }
 
 export interface WaferEdgeColumn {
@@ -2841,6 +2843,81 @@ function simulateWaferEdgeInternal(
           });
         }
       }
+    } else if (step.type === 'anneal' && step.anneal && step.anneal.mode === 'anneal') {
+      const a = step.anneal;
+      const targetMatId = a.targetMaterialId || 'all';
+      const shrinkFrac = Math.max(0, Math.min(0.5, (a.shrinkagePercent ?? 0) / 100));
+      const resultingMatId =
+        a.resultingMaterialId && materials.some((m) => m.id === a.resultingMaterialId)
+          ? a.resultingMaterialId
+          : undefined;
+      const tagLabel =
+        a.annealTagLabel?.trim() || (shrinkFrac > 1e-6 ? 'Densified' : 'Annealed');
+      const baseTag: AnnealStateTag = {
+        label: tagLabel,
+        ...(a.temperatureC !== undefined ? { temperatureC: a.temperatureC } : {}),
+        ...(a.durationMin !== undefined ? { durationMin: a.durationMin } : {}),
+        ...(a.ambient ? { ambient: a.ambient } : {}),
+        ...(a.method ? { method: a.method } : {}),
+        stepId: step.id,
+      };
+      const doFront = side === 'front' || side === 'both';
+      const doBack = side === 'back' || side === 'both';
+      let convertedCount = 0;
+      let taggedCount = 0;
+
+      const processSide = (layers: EdgeFilmSegment[]) => {
+        for (let li = 0; li < layers.length; li++) {
+          const seg = layers[li];
+          const isMacro = Boolean(seg.isMacroWaferCore);
+          const matches = targetMatId === 'all' ? !isMacro : seg.materialId === targetMatId;
+          if (!matches) continue;
+          if (shrinkFrac > 1e-6) {
+            seg.thicknessNm = Math.max(0.5, seg.thicknessNm * (1 - shrinkFrac));
+          }
+          const prevMatId = seg.materialId;
+          const didConvert = Boolean(resultingMatId && resultingMatId !== prevMatId);
+          if (didConvert && resultingMatId) {
+            seg.materialId = resultingMatId;
+            convertedCount++;
+          }
+          seg.annealTag = didConvert
+            ? { ...baseTag, convertedFromMaterialId: prevMatId }
+            : {
+                ...baseTag,
+                ...(seg.annealTag?.convertedFromMaterialId
+                  ? { convertedFromMaterialId: seg.annealTag.convertedFromMaterialId }
+                  : {}),
+              };
+          taggedCount++;
+        }
+      };
+
+      for (const col of cols) {
+        if (doFront) processSide(col.frontLayers);
+        if (doBack) processSide(col.backLayers);
+      }
+
+      if (taggedCount > 0) {
+        const resMat = resultingMatId ? getMaterialById(materials, resultingMatId) : undefined;
+        const tgtMat =
+          targetMatId !== 'all' ? getMaterialById(materials, targetMatId) : undefined;
+        const tempDesc = a.temperatureC ? ` at ${a.temperatureC}°C` : '';
+        const shrinkDesc = shrinkFrac > 1e-6 ? `, -${Math.round(shrinkFrac * 100)}% thickness` : '';
+        stepDiags.push({
+          id: `anneal_${step.id}`,
+          severity: 'nominal',
+          title:
+            convertedCount > 0 && resMat
+              ? `${tagLabel}: ${tgtMat?.formula || 'Target'} → ${resMat.formula}`
+              : `${tagLabel} (${tgtMat?.formula || 'Deposited Films'})`,
+          detail:
+            convertedCount > 0 && resMat
+              ? `Converted ${tgtMat?.name || 'target layer'} to ${resMat.name}${tempDesc}${shrinkDesc} across the bevel and shoulder.`
+              : `Tagged ${tgtMat?.name || 'exposed films'} as ${tagLabel}${tempDesc}${shrinkDesc} across the bevel and shoulder.`,
+          stepIndex: idx,
+        });
+      }
     } else if ((step.type === 'strip' && step.strip) || step.type === 'liftoff') {
       const stripType =
         step.strip?.stripType ??
@@ -2854,70 +2931,137 @@ function simulateWaferEdgeInternal(
       let liftedOverlyingCols = 0;
       let directBevelFilmLeftCols = 0;
 
-      for (const col of cols) {
-        if (col.isDicedThrough) continue;
-        const d = col.distFromEdgeMm;
-        if (stripType === 'metal-liftoff') {
+      let exposedStrippedCols = 0;
+      let buriedUndercutCols = 0;
+      let exposedFrontHit = false;
+      let exposedBackHit = false;
+      let buriedFrontHit = false;
+      let buriedBackHit = false;
+
+      if (stripType === 'sacrificial-release' && targetMatId) {
+        const isBevelUndercutZone = (distMm: number) => distMm <= 1.4;
+        for (const col of cols) {
+          if (col.isDicedThrough) continue;
+          const d = col.distFromEdgeMm;
+          let colExposedHit = false;
+          let colBuriedHit = false;
+
           if (stripFront) {
-            const firstResistIdx = col.frontLayers.findIndex(isResistSeg);
-            if (firstResistIdx >= 0) {
-              const liftedNonResistNm = col.frontLayers
-                .slice(firstResistIdx)
-                .filter((l) => !isResistSeg(l))
-                .reduce((acc, l) => acc + l.thicknessNm, 0);
-              if (liftedNonResistNm > 2) liftedOverlyingCols += 1;
-              // Remove photoresist and all overlying layers resting above the resist
-              col.frontLayers = col.frontLayers.slice(0, firstResistIdx);
+            // 1. Strip exposed top-most target layers across the entire wafer span
+            while (
+              col.frontLayers.length > 0 &&
+              col.frontLayers[col.frontLayers.length - 1].materialId === targetMatId
+            ) {
+              col.frontLayers.pop();
+              colExposedHit = true;
+              exposedFrontHit = true;
+            }
+            if (col.frontLayers.length === 0) {
+              while (
+                col.upperSubstrateLayers.length > 0 &&
+                col.upperSubstrateLayers[col.upperSubstrateLayers.length - 1].materialId ===
+                  targetMatId
+              ) {
+                col.upperSubstrateLayers.pop();
+                colExposedHit = true;
+                exposedFrontHit = true;
+              }
+            }
+            if (colExposedHit && !col.frontLayers.some((l) => l.isEdgeBead)) {
               col.hasEdgeBead = false;
             }
-            if (
-              d <= config.bevelWidthMm + 0.15 &&
-              col.frontLayers.some((l) => !isResistSeg(l) && getMaterialById(materials, l.materialId).category === 'metal')
-            ) {
-              directBevelFilmLeftCols += 1;
-            }
-          }
-          if (stripBack) {
-            const firstBackResistIdx = col.backLayers.findIndex(isResistSeg);
-            if (firstBackResistIdx >= 0) {
-              const liftedNonResistNm = col.backLayers
-                .slice(firstBackResistIdx)
-                .filter((l) => !isResistSeg(l))
-                .reduce((acc, l) => acc + l.thicknessNm, 0);
-              if (liftedNonResistNm > 2) liftedOverlyingCols += 1;
-              col.backLayers = col.backLayers.slice(0, firstBackResistIdx);
-            }
-          }
-        } else if (stripType === 'resist-strip') {
-          if (stripFront) {
-            col.frontLayers = col.frontLayers.filter((l) => !isResistSeg(l));
-            col.hasEdgeBead = false;
-          }
-          if (stripBack) {
-            col.backLayers = col.backLayers.filter((l) => !isResistSeg(l));
-          }
-        } else if (stripType === 'sacrificial-release' && targetMatId) {
-          if (d <= 1.4) {
-            if (stripFront) {
-              const beforeLen = col.frontLayers.length;
+
+            // 2. Buried target layers (capped by another material above) only undercut near the bevel edge
+            if (isBevelUndercutZone(d)) {
+              const beforeFrontLen = col.frontLayers.length;
+              const beforeUpperLen = col.upperSubstrateLayers.length;
               col.frontLayers = col.frontLayers.filter(
                 (l) => l.materialId !== targetMatId
               );
               col.upperSubstrateLayers = col.upperSubstrateLayers.filter(
                 (l) => l.materialId !== targetMatId
               );
-              if (col.frontLayers.length < beforeLen) {
+              if (
+                col.frontLayers.length < beforeFrontLen ||
+                col.upperSubstrateLayers.length < beforeUpperLen
+              ) {
                 col.hasBevelAttack = true;
+                colBuriedHit = true;
+                buriedFrontHit = true;
               }
             }
-            if (stripBack) {
+          }
+
+          if (stripBack) {
+            // 1. Strip exposed outermost backside target layers across the entire wafer span
+            while (
+              col.backLayers.length > 0 &&
+              col.backLayers[col.backLayers.length - 1].materialId === targetMatId
+            ) {
+              col.backLayers.pop();
+              colExposedHit = true;
+              exposedBackHit = true;
+            }
+
+            // 2. Buried backside target layers only undercut near the bevel edge
+            if (isBevelUndercutZone(d)) {
               const beforeBackLen = col.backLayers.length;
               col.backLayers = col.backLayers.filter(
                 (l) => l.materialId !== targetMatId
               );
               if (col.backLayers.length < beforeBackLen) {
                 col.hasBackBevelAttack = true;
+                colBuriedHit = true;
+                buriedBackHit = true;
               }
+            }
+          }
+
+          if (colExposedHit) exposedStrippedCols += 1;
+          if (colBuriedHit) buriedUndercutCols += 1;
+        }
+      } else {
+        for (const col of cols) {
+          if (col.isDicedThrough) continue;
+          const d = col.distFromEdgeMm;
+          if (stripType === 'metal-liftoff') {
+            if (stripFront) {
+              const firstResistIdx = col.frontLayers.findIndex(isResistSeg);
+              if (firstResistIdx >= 0) {
+                const liftedNonResistNm = col.frontLayers
+                  .slice(firstResistIdx)
+                  .filter((l) => !isResistSeg(l))
+                  .reduce((acc, l) => acc + l.thicknessNm, 0);
+                if (liftedNonResistNm > 2) liftedOverlyingCols += 1;
+                // Remove photoresist and all overlying layers resting above the resist
+                col.frontLayers = col.frontLayers.slice(0, firstResistIdx);
+                col.hasEdgeBead = false;
+              }
+              if (
+                d <= config.bevelWidthMm + 0.15 &&
+                col.frontLayers.some((l) => !isResistSeg(l) && getMaterialById(materials, l.materialId).category === 'metal')
+              ) {
+                directBevelFilmLeftCols += 1;
+              }
+            }
+            if (stripBack) {
+              const firstBackResistIdx = col.backLayers.findIndex(isResistSeg);
+              if (firstBackResistIdx >= 0) {
+                const liftedNonResistNm = col.backLayers
+                  .slice(firstBackResistIdx)
+                  .filter((l) => !isResistSeg(l))
+                  .reduce((acc, l) => acc + l.thicknessNm, 0);
+                if (liftedNonResistNm > 2) liftedOverlyingCols += 1;
+                col.backLayers = col.backLayers.slice(0, firstBackResistIdx);
+              }
+            }
+          } else if (stripType === 'resist-strip') {
+            if (stripFront) {
+              col.frontLayers = col.frontLayers.filter((l) => !isResistSeg(l));
+              col.hasEdgeBead = false;
+            }
+            if (stripBack) {
+              col.backLayers = col.backLayers.filter((l) => !isResistSeg(l));
             }
           }
         }
@@ -2962,15 +3106,49 @@ function simulateWaferEdgeInternal(
           stepIndex: idx,
         });
       } else {
-        stepDiags.push({
-          id: `strip_rel_${step.id}`,
-          severity: 'caution',
-          title: 'Sacrificial Release Bevel Undercut',
-          detail:
-            'Etchant penetrates exposed sacrificial layer at the bevel edge (~1.4 mm lateral edge undercut), potentially loosening top edge films.',
-          zoneMm: [0, 1.4],
-          stepIndex: idx,
-        });
+        const targetMatName = targetMatId
+          ? getMaterialById(materials, targetMatId).name
+          : 'target material';
+        const formatSides = (f: boolean, b: boolean) =>
+          f && b ? 'frontside and backside' : b ? 'backside' : 'frontside';
+
+        if (exposedStrippedCols > 0) {
+          stepDiags.push({
+            id: `strip_rel_exp_${step.id}`,
+            severity: 'nominal',
+            title: `Exposed ${targetMatName} Stripped`,
+            detail: `Removed exposed ${targetMatName} across the full simulated ${formatSides(
+              exposedFrontHit,
+              exposedBackHit
+            )} wafer span.`,
+            stepIndex: idx,
+          });
+        }
+        if (buriedUndercutCols > 0) {
+          stepDiags.push({
+            id: `strip_rel_${step.id}`,
+            severity: 'caution',
+            title: 'Sacrificial Release Bevel Undercut',
+            detail: `Etchant penetrated buried ${targetMatName} from the ${formatSides(
+              buriedFrontHit,
+              buriedBackHit
+            )} bevel edge (~1.4 mm lateral edge undercut), potentially loosening top edge films.`,
+            zoneMm: [0, 1.4],
+            stepIndex: idx,
+          });
+        }
+        if (exposedStrippedCols === 0 && buriedUndercutCols === 0) {
+          stepDiags.push({
+            id: `strip_rel_none_${step.id}`,
+            severity: 'nominal',
+            title: `No ${targetMatName} Removed`,
+            detail: `No ${targetMatName} layer was found on the selected ${formatSides(
+              stripFront,
+              stripBack
+            )} within the simulated span.`,
+            stepIndex: idx,
+          });
+        }
       }
     } else if (step.type === 'cmp') {
       const cmpCfg = step.cmp ?? {

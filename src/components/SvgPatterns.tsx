@@ -302,6 +302,33 @@ export const SvgPatterns: React.FC<SvgPatternsProps> = React.memo(
               <circle cx="9" cy="7" r="1" fill="#000" fillOpacity="0.3" />
               <circle cx="4" cy="11" r="1" fill="#000" fillOpacity="0.3" />
             </pattern>
+
+            <pattern
+              id="anneal-state-overlay"
+              width="8"
+              height="8"
+              patternTransform="rotate(-35 0 0)"
+              patternUnits="userSpaceOnUse"
+            >
+              <line
+                x1="0"
+                y1="0"
+                x2="0"
+                y2="8"
+                stroke="#f59e0b"
+                strokeWidth="1.4"
+                strokeOpacity="0.38"
+              />
+              <line
+                x1="4"
+                y1="0"
+                x2="4"
+                y2="8"
+                stroke="#fff"
+                strokeWidth="0.9"
+                strokeOpacity="0.22"
+              />
+            </pattern>
           </>
         )}
 

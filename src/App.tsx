@@ -72,7 +72,11 @@ import {
   sanitizeZScalingSettings,
   saveProcessDirect,
 } from './lib/processExportUtils';
-import { getStripActionTitle, isDefaultStripActionTitle } from './lib/stepDefaults';
+import {
+  getStripActionTitle,
+  isDefaultStripActionTitle,
+  buildStepScrubSummary,
+} from './lib/stepDefaults';
 import {
   AppSettings,
   DEFAULT_APP_SETTINGS,
@@ -96,7 +100,11 @@ import {
 } from './lib/maskUtils';
 import { ensureFlowBlocks, createBlock, assignStepToBlock } from './lib/blockUtils';
 import { ModulePreset, insertPresetModuleIntoFlow } from './lib/modulePresets';
-import { DEFAULT_MATERIALS } from './lib/materials';
+import {
+  DEFAULT_MATERIALS,
+  DEFAULT_RESIST_THICKNESS_NM,
+  getDefaultResistThicknessNm,
+} from './lib/materials';
 import {
   getEtchRecipes,
   getEtchRateNmMin,
@@ -218,6 +226,7 @@ export default function App() {
       showMaskOverlay: appSettings.showMaskOverlay,
       showAlignmentOverlay: appSettings.showAlignmentOverlay,
       showLegend: appSettings.showLegend,
+      legendFormulaOnly: appSettings.legendFormulaOnly,
       caliperSnap: appSettings.caliperSnap,
       caliperAngleSnap: appSettings.caliperAngleSnap,
     }),
@@ -228,6 +237,7 @@ export default function App() {
       appSettings.showMaskOverlay,
       appSettings.showAlignmentOverlay,
       appSettings.showLegend,
+      appSettings.legendFormulaOnly,
       appSettings.caliperSnap,
       appSettings.caliperAngleSnap,
     ]
@@ -700,6 +710,18 @@ export default function App() {
   const isSubstrateActive = activeStepIndex === -1;
   const activeStep = !isSubstrateActive ? flow.steps[activeStepIndex] : undefined;
 
+  const activeScrubSummary = useMemo(
+    () =>
+      buildStepScrubSummary({
+        flow,
+        step: activeStep,
+        isSubstrate: isSubstrateActive,
+        thicknessUnit,
+        projectSubstrates: project.substrates,
+      }),
+    [flow, activeStep, isSubstrateActive, thicknessUnit, project.substrates]
+  );
+
   const lithoSteps = useMemo<LithoStepQuickNav[]>(() => {
     const list: LithoStepQuickNav[] = [];
     flow.steps.forEach((step, idx) => {
@@ -770,12 +792,16 @@ export default function App() {
           },
         });
       } else if (activeStep.type === 'lithography') {
+        const fallbackResistId = appSettings.defaultPositiveResistId || 'mat_pr_pos';
         handleUpdateStep({
           ...activeStep,
           lithography: {
             ...(activeStep.lithography || {
-              resistMaterialId: 'mat_pr_pos',
-              resistThickness: 1000,
+              resistMaterialId: fallbackResistId,
+              resistThickness: getDefaultResistThicknessNm(
+                fallbackResistId,
+                appSettings.defaultResistThicknessesNm
+              ),
               polarity: 'positive',
               windows: [],
               sidewallAngle: 90,
@@ -786,7 +812,12 @@ export default function App() {
         });
       }
     },
-    [activeStep, isSpinCoatStep]
+    [
+      activeStep,
+      isSpinCoatStep,
+      appSettings.defaultPositiveResistId,
+      appSettings.defaultResistThicknessesNm,
+    ]
   );
 
   const activeReleaseConfig = useMemo(() => {
@@ -1220,7 +1251,12 @@ export default function App() {
 
       const { project: addedProj, newSubstrate } = addSubstrateToProject(
         projWithZ,
-        opts
+        {
+          ...opts,
+          defaultSubstrateWidthNm: appSettings.defaultSubstrateWidthNm,
+          defaultSubstrateThicknessNm: appSettings.defaultSubstrateThicknessNm,
+          defaultWaferDiameterMm: appSettings.defaultWaferDiameterMm,
+        }
       );
 
       let finalProj = addedProj;
@@ -1271,7 +1307,13 @@ export default function App() {
       setSelectedInsetStepIndex(null);
       setHistoryRevision((r) => r + 1);
     },
-    [commitProject, setActiveStepIndex]
+    [
+      commitProject,
+      setActiveStepIndex,
+      appSettings.defaultSubstrateWidthNm,
+      appSettings.defaultSubstrateThicknessNm,
+      appSettings.defaultWaferDiameterMm,
+    ]
   );
 
   const handleRenameSubstrate = useCallback(
@@ -2361,6 +2403,9 @@ export default function App() {
                 onOpenMaterials={() => setShowMaterials(true)}
                 onUpdateTitle={handleUpdateTitle}
                 onUpdateDescription={handleUpdateDescription}
+                defaultPositiveResistId={appSettings.defaultPositiveResistId}
+                defaultNegativeResistId={appSettings.defaultNegativeResistId}
+                defaultResistThicknessesNm={appSettings.defaultResistThicknessesNm}
               />
             </div>
           </aside>
@@ -2377,6 +2422,10 @@ export default function App() {
                 <MaskEditor
                   step={activeStep}
                   waferWidth={flow.substrateWidth}
+                  materials={flow.materials}
+                  defaultPositiveResistId={appSettings.defaultPositiveResistId}
+                  defaultNegativeResistId={appSettings.defaultNegativeResistId}
+                  defaultResistThicknessesNm={appSettings.defaultResistThicknessesNm}
                   onUpdateStep={handleUpdateStep}
                   onOpenMaskLevels={() => {
                     setFocusMaskId(activeStep.lithography?.maskId);
@@ -2591,6 +2640,9 @@ export default function App() {
                   waferWidth={flow.substrateWidth}
                   waferZBounds={activeWaferZBounds}
                   materials={flow.materials}
+                  defaultPositiveResistId={appSettings.defaultPositiveResistId}
+                  defaultNegativeResistId={appSettings.defaultNegativeResistId}
+                  defaultResistThicknessesNm={appSettings.defaultResistThicknessesNm}
                   etchRecipes={allEtchRecipes}
                   tools={allTools}
                   thicknessUnit={thicknessUnit}
@@ -2684,46 +2736,65 @@ export default function App() {
           <button
             type="button"
             onClick={handleTogglePlay}
-            className={`min-h-[38px] flex-1 min-w-0 px-2.5 py-1 rounded-lg border flex items-center justify-center gap-2 text-xs active:bg-slate-800 transition-colors ${
+            className={`min-h-[46px] flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border flex flex-col items-center justify-center gap-0.5 active:bg-slate-800 transition-colors ${
               !isSubstrateActive && activeStep && !activeStep.enabled
                 ? 'bg-rose-950/25 border-rose-500/45'
                 : 'bg-slate-900 border-slate-700'
             }`}
-            title={isPlaying ? 'Pause Playback' : 'Play Process Sequence'}
+            title={
+              [
+                isPlaying ? 'Pause Playback' : 'Play Process Sequence',
+                activeScrubSummary.detailText,
+              ]
+                .filter(Boolean)
+                .join(' — ')
+            }
           >
-            {isPlaying ? (
-              <Pause className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-            ) : (
-              <Play className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-            )}
-            <span className="font-mono text-sky-300 shrink-0 tabular-nums">
-              {isSubstrateActive ? 'Sub' : `${activeStepIndex + 1}/${flow.steps.length}`}
-            </span>
-            <span
-              className={`font-medium truncate ${
-                !isSubstrateActive && activeStep && !activeStep.enabled
-                  ? 'text-slate-400 line-through'
-                  : 'text-slate-200'
-              }`}
-            >
-              {isSubstrateActive
-                ? 'Multi-Layer Starting Substrate Stack'
-                : activeStep?.title || 'Substrate'}
-            </span>
-            {!isSubstrateActive && activeStep && !activeStep.enabled && (
-              <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 font-mono text-[9px] font-semibold shrink-0">
-                Disabled
+            <div className="flex items-center justify-center gap-1.5 max-w-full min-w-0 text-xs">
+              {isPlaying ? (
+                <Pause className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              ) : (
+                <Play className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              )}
+              <span className="font-mono text-sky-300 shrink-0 tabular-nums">
+                {isSubstrateActive ? 'Sub' : `${activeStepIndex + 1}/${flow.steps.length}`}
               </span>
-            )}
-            {!isSubstrateActive && activeStep?.side === 'back' && (
-              <span className="px-1 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono text-[9px] font-semibold shrink-0">
-                -Z
+              <span
+                className={`font-medium truncate ${
+                  !isSubstrateActive && activeStep && !activeStep.enabled
+                    ? 'text-slate-400 line-through'
+                    : 'text-slate-200'
+                }`}
+              >
+                {isSubstrateActive
+                  ? 'Multi-Layer Starting Substrate Stack'
+                  : activeStep?.title || 'Substrate'}
               </span>
-            )}
-            {!isSubstrateActive && activeStep?.side === 'both' && (
-              <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono text-[9px] font-semibold shrink-0">
-                ±Z
-              </span>
+              {!isSubstrateActive && activeStep && !activeStep.enabled && (
+                <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 font-mono text-[9px] font-semibold shrink-0">
+                  Disabled
+                </span>
+              )}
+              {!isSubstrateActive && activeStep?.side === 'back' && (
+                <span className="px-1 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono text-[9px] font-semibold shrink-0">
+                  -Z
+                </span>
+              )}
+              {!isSubstrateActive && activeStep?.side === 'both' && (
+                <span className="px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono text-[9px] font-semibold shrink-0">
+                  ±Z
+                </span>
+              )}
+              {!isSubstrateActive && activeScrubSummary.activeVariantName && (
+                <span className="px-1 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/35 font-mono text-[9px] font-semibold shrink-0 max-w-[80px] truncate">
+                  {activeScrubSummary.activeVariantName}
+                </span>
+              )}
+            </div>
+            {activeScrubSummary.detailText && (
+              <div className="w-full text-[9.5px] sm:text-[10px] leading-tight font-mono text-slate-400 text-center line-clamp-2 break-words">
+                {activeScrubSummary.detailText}
+              </div>
             )}
           </button>
 
@@ -2791,6 +2862,9 @@ export default function App() {
       {/* Modals */}
       {showPresets && (
         <PresetPickerModal
+          defaultSubstrateWidthNm={appSettings.defaultSubstrateWidthNm}
+          defaultSubstrateThicknessNm={appSettings.defaultSubstrateThicknessNm}
+          defaultWaferDiameterMm={appSettings.defaultWaferDiameterMm}
           onSelectPreset={handleSelectPreset}
           onImportFlow={(imported) => {
             handleImportJson(imported);
@@ -2942,6 +3016,9 @@ export default function App() {
           activeStepIndex={activeStepIndex}
           allEtchRecipes={allEtchRecipes}
           allTools={allTools}
+          defaultPositiveResistId={appSettings.defaultPositiveResistId}
+          defaultNegativeResistId={appSettings.defaultNegativeResistId}
+          defaultResistThicknessesNm={appSettings.defaultResistThicknessesNm}
           onUpdateFlow={handleUpdateFlow}
           onUpdateSubstrateFlow={handleUpdateSubstrateFlow}
           onBatchUpdateSubstrateFlows={(updates) => {
@@ -3099,6 +3176,7 @@ export default function App() {
           canvasBgColor={effectiveCanvasBg}
           renderMode={canvasRenderMode}
           showOutlines={canvasShowOutlines}
+          legendFormulaOnly={appSettings.legendFormulaOnly}
           onUpdateFlow={handleUpdateFlow}
           onUpdateStepAtIndex={(stepIdx, updatedStep) => {
             commitFlow(
@@ -3160,6 +3238,7 @@ export default function App() {
           onChangeCustomZConfig={setPiecewiseCustomConfig}
           defaultRenderMode={canvasRenderMode}
           defaultShowOutlines={canvasShowOutlines}
+          legendFormulaOnly={appSettings.legendFormulaOnly}
           onSelectStepIndex={(idx) => setActiveStepIndex(idx)}
           onSelectSubstrate={(substrateId) => handleSelectSubstrate(substrateId)}
           onSelectSubstrateStep={(substrateId, idx) =>
@@ -3190,6 +3269,7 @@ export default function App() {
           thicknessUnit={thicknessUnit}
           initialRenderMode={canvasRenderMode}
           initialShowOutlines={canvasShowOutlines}
+          legendFormulaOnly={appSettings.legendFormulaOnly}
           onClose={() => setShowBatchExport(false)}
         />
       )}
@@ -3203,6 +3283,7 @@ export default function App() {
           thicknessUnit={thicknessUnit}
           specifications={project.specifications ?? flow.specifications}
           customZConfig={piecewiseCustomConfig}
+          legendFormulaOnly={appSettings.legendFormulaOnly}
           onSaveDocExportSettings={(nextSettings) => {
             setProjectRaw((prev) => ({
               ...prev,
@@ -3307,8 +3388,14 @@ export default function App() {
       {showSettings && (
         <SettingsModal
           settings={appSettings}
+          materials={flow.materials}
           onUpdateSettings={handleUpdateAppSettings}
-          onResetDefaults={() => handleUpdateAppSettings({ ...DEFAULT_APP_SETTINGS })}
+          onResetDefaults={() =>
+            handleUpdateAppSettings({
+              ...DEFAULT_APP_SETTINGS,
+              defaultResistThicknessesNm: { ...DEFAULT_RESIST_THICKNESS_NM },
+            })
+          }
           onClose={() => setShowSettings(false)}
         />
       )}

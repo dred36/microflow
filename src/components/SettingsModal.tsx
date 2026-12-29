@@ -16,6 +16,15 @@ import {
   resolveEffectiveCanvasBg,
   isLightHexColor,
 } from '../lib/appSettings';
+import { Material } from '../types/microfab';
+import {
+  DEFAULT_MATERIALS,
+  DEFAULT_RESIST_THICKNESS_NM,
+  filterPhotoresistsByTone,
+  getDefaultResistThicknessNm,
+  getMaterialById,
+  getPhotoresistTone,
+} from '../lib/materials';
 import {
   X,
   Palette,
@@ -29,6 +38,7 @@ import {
 
 interface SettingsModalProps {
   settings: AppSettings;
+  materials?: Material[];
   onUpdateSettings: (next: AppSettings) => void;
   onResetDefaults: () => void;
   onClose: () => void;
@@ -36,13 +46,34 @@ interface SettingsModalProps {
 
 type SettingsTab = 'appearance' | 'canvas' | 'simulation';
 
+const formatWidthUm = (nm: number): string => {
+  const um = nm / 1000;
+  return Number.isInteger(um) ? String(um) : String(Number(um.toFixed(3)));
+};
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
+  materials,
   onUpdateSettings,
   onResetDefaults,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>('appearance');
+  const [widthDraftUm, setWidthDraftUm] = useState<string>(() =>
+    formatWidthUm(settings.defaultSubstrateWidthNm)
+  );
+  const [thicknessDraftUm, setThicknessDraftUm] = useState<string>(() =>
+    formatWidthUm(settings.defaultSubstrateThicknessNm)
+  );
+  const [resistDraftsUm, setResistDraftsUm] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    setWidthDraftUm(formatWidthUm(settings.defaultSubstrateWidthNm));
+  }, [settings.defaultSubstrateWidthNm]);
+
+  useEffect(() => {
+    setThicknessDraftUm(formatWidthUm(settings.defaultSubstrateThicknessNm));
+  }, [settings.defaultSubstrateThicknessNm]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -63,6 +94,89 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const lightThemes = APP_THEMES.filter((t) => t.isLight);
   const darkThemes = APP_THEMES.filter((t) => !t.isLight);
+
+  const allMaterials =
+    materials && materials.length > 0 ? materials : DEFAULT_MATERIALS;
+  const positiveResists = filterPhotoresistsByTone(allMaterials, 'positive');
+  const negativeResists = filterPhotoresistsByTone(allMaterials, 'negative');
+  const selectedPosResistId = positiveResists.some(
+    (m) => m.id === settings.defaultPositiveResistId
+  )
+    ? settings.defaultPositiveResistId
+    : positiveResists[0]?.id || 'mat_pr_pos';
+  const selectedNegResistId = negativeResists.some(
+    (m) => m.id === settings.defaultNegativeResistId
+  )
+    ? settings.defaultNegativeResistId
+    : negativeResists[0]?.id || 'mat_pr_neg';
+  const selectedPosResistMat = getMaterialById(allMaterials, selectedPosResistId);
+  const selectedNegResistMat = getMaterialById(allMaterials, selectedNegResistId);
+
+  const maxWidthUm = settings.defaultWaferDiameterMm * 1000;
+  const maxWidthNm = maxWidthUm * 1000;
+
+  const commitWidthUm = (raw: string) => {
+    const parsed = parseFloat(raw);
+    if (!Number.isFinite(parsed)) {
+      setWidthDraftUm(formatWidthUm(settings.defaultSubstrateWidthNm));
+      return;
+    }
+    const clampedNm = Math.max(1000, Math.min(maxWidthNm, Math.round(parsed * 1000)));
+    setWidthDraftUm(formatWidthUm(clampedNm));
+    if (clampedNm !== settings.defaultSubstrateWidthNm) {
+      patch({ defaultSubstrateWidthNm: clampedNm });
+    }
+  };
+
+  const commitThicknessUm = (raw: string) => {
+    const parsed = parseFloat(raw);
+    if (!Number.isFinite(parsed)) {
+      setThicknessDraftUm(formatWidthUm(settings.defaultSubstrateThicknessNm));
+      return;
+    }
+    const clampedNm = Math.max(100, Math.min(5000000, Math.round(parsed * 1000)));
+    setThicknessDraftUm(formatWidthUm(clampedNm));
+    if (clampedNm !== settings.defaultSubstrateThicknessNm) {
+      patch({ defaultSubstrateThicknessNm: clampedNm });
+    }
+  };
+
+  const configurableResists = allMaterials.filter(
+    (m) =>
+      Object.prototype.hasOwnProperty.call(DEFAULT_RESIST_THICKNESS_NM, m.id) ||
+      m.category === 'photoresist'
+  );
+
+  const commitResistThicknessUm = (matId: string, raw: string) => {
+    const currentNm = getDefaultResistThicknessNm(
+      matId,
+      settings.defaultResistThicknessesNm
+    );
+    const parsed = parseFloat(raw);
+    if (!Number.isFinite(parsed)) {
+      setResistDraftsUm((prev) => {
+        const next = { ...prev };
+        delete next[matId];
+        return next;
+      });
+      return;
+    }
+    const clampedNm = Math.max(50, Math.min(500000, Math.round(parsed * 1000)));
+    setResistDraftsUm((prev) => {
+      const next = { ...prev };
+      delete next[matId];
+      return next;
+    });
+    if (clampedNm !== currentNm) {
+      patch({
+        defaultResistThicknessesNm: {
+          ...DEFAULT_RESIST_THICKNESS_NM,
+          ...settings.defaultResistThicknessesNm,
+          [matId]: clampedNm,
+        },
+      });
+    }
+  };
 
   const renderThemeCard = (theme: (typeof APP_THEMES)[number]) => {
     const isSelected = settings.themeId === theme.id;
@@ -182,7 +296,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             }`}
           >
             <Sliders className="w-3.5 h-3.5" />
-            <span>Units &amp; Playback</span>
+            <span>Units &amp; Defaults</span>
           </button>
         </div>
 
@@ -524,6 +638,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         label: 'Show material legend in viewport',
                       },
                       {
+                        key: 'legendFormulaOnly',
+                        label: 'Show only chemical formulas in material legends',
+                      },
+                      {
                         key: 'showMaskOverlay',
                         label: 'Show photomask reticle & UV rays',
                       },
@@ -627,6 +745,341 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
+              {/* New Flow & Lithography Defaults */}
+              <div className="p-3 rounded-lg bg-slate-950/50 border border-slate-800 space-y-3">
+                <div>
+                  <h3 className="text-xs font-semibold text-slate-50 uppercase tracking-wider">
+                    New Flow &amp; Lithography Defaults
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Applied when starting a new blank flow, adding a lithography step, or switching resist tone
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="default-wafer-slice-width-um"
+                      className="text-xs font-semibold text-slate-50"
+                    >
+                      Default Wafer Slice Width
+                    </label>
+                    <span className="text-[10.5px] font-mono text-slate-400 tabular-nums">
+                      Range: 1–{maxWidthUm.toLocaleString()} µm ({settings.defaultWaferDiameterMm} mm)
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        id="default-wafer-slice-width-um"
+                        type="number"
+                        min={1}
+                        max={maxWidthUm}
+                        step="any"
+                        value={widthDraftUm}
+                        onChange={(e) => {
+                          setWidthDraftUm(e.target.value);
+                          const parsed = parseFloat(e.target.value);
+                          if (Number.isFinite(parsed) && parsed >= 1 && parsed <= maxWidthUm) {
+                            patch({ defaultSubstrateWidthNm: Math.round(parsed * 1000) });
+                          }
+                        }}
+                        onBlur={() => commitWidthUm(widthDraftUm)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        className="w-28 min-h-[38px] px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100 text-xs font-mono tabular-nums focus:outline-none focus:border-sky-500"
+                      />
+                      <span className="text-xs font-mono text-slate-400">µm</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[10, 20, 50, 100].map((um) => {
+                        const active = settings.defaultSubstrateWidthNm === um * 1000;
+                        return (
+                          <button
+                            key={um}
+                            type="button"
+                            onClick={() => patch({ defaultSubstrateWidthNm: um * 1000 })}
+                            className={`min-h-[38px] px-2.5 py-1.5 rounded-md border font-mono text-xs font-semibold transition-colors tabular-nums ${
+                              active
+                                ? 'bg-sky-600 border-sky-500 text-white'
+                                : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-slate-50'
+                            }`}
+                          >
+                            {um} µm
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Default Start Material Thickness */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="default-start-material-thickness-um"
+                      className="text-xs font-semibold text-slate-50"
+                    >
+                      Default Start Material Thickness
+                    </label>
+                    <span className="text-[10.5px] font-mono text-slate-400 tabular-nums">
+                      Range: 0.1–5000 µm
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        id="default-start-material-thickness-um"
+                        type="number"
+                        min={0.1}
+                        max={5000}
+                        step="any"
+                        value={thicknessDraftUm}
+                        onChange={(e) => {
+                          setThicknessDraftUm(e.target.value);
+                          const parsed = parseFloat(e.target.value);
+                          if (Number.isFinite(parsed) && parsed >= 0.1 && parsed <= 5000) {
+                            patch({ defaultSubstrateThicknessNm: Math.round(parsed * 1000) });
+                          }
+                        }}
+                        onBlur={() => commitThicknessUm(thicknessDraftUm)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        className="w-28 min-h-[38px] px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100 text-xs font-mono tabular-nums focus:outline-none focus:border-sky-500"
+                      />
+                      <span className="text-xs font-mono text-slate-400">µm</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[3, 525, 675, 725, 750, 775].map((um) => {
+                        const active = settings.defaultSubstrateThicknessNm === um * 1000;
+                        return (
+                          <button
+                            key={um}
+                            type="button"
+                            onClick={() => patch({ defaultSubstrateThicknessNm: um * 1000 })}
+                            className={`min-h-[38px] px-2.5 py-1.5 rounded-md border font-mono text-xs font-semibold transition-colors tabular-nums ${
+                              active
+                                ? 'bg-sky-600 border-sky-500 text-white'
+                                : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-slate-50'
+                            }`}
+                          >
+                            {um} µm
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Default Wafer Diameter */}
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-semibold text-slate-50">
+                    Default Wafer Diameter
+                  </span>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {[100, 150, 200, 300].map((d) => {
+                      const active = settings.defaultWaferDiameterMm === d;
+                      return (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => {
+                            const nextMaxNm = d * 1_000_000;
+                            patch({
+                              defaultWaferDiameterMm: d,
+                              ...(settings.defaultSubstrateWidthNm > nextMaxNm
+                                ? { defaultSubstrateWidthNm: nextMaxNm }
+                                : {}),
+                            });
+                          }}
+                          className={`min-h-[38px] px-2.5 py-1.5 rounded-md border font-mono text-xs font-semibold transition-colors tabular-nums ${
+                            active
+                              ? 'bg-sky-600 border-sky-500 text-white'
+                              : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-slate-50'
+                          }`}
+                        >
+                          {d} mm
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="default-positive-resist"
+                      className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-50"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <span
+                          className="w-2.5 h-2.5 rounded-xs border border-slate-500/40 shrink-0"
+                          style={{ backgroundColor: selectedPosResistMat.color }}
+                        />
+                        <span>Default Positive Resist</span>
+                      </span>
+                      <span className="font-mono text-[10px] font-normal text-slate-400 truncate">
+                        {selectedPosResistMat.formula}
+                      </span>
+                    </label>
+                    <select
+                      id="default-positive-resist"
+                      value={selectedPosResistId}
+                      onChange={(e) =>
+                        patch({ defaultPositiveResistId: e.target.value })
+                      }
+                      className="w-full min-h-[38px] px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100 text-xs focus:outline-none focus:border-sky-500"
+                    >
+                      {positiveResists.map((mat) => (
+                        <option key={mat.id} value={mat.id}>
+                          {mat.name} ({mat.formula})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="default-negative-resist"
+                      className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-50"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <span
+                          className="w-2.5 h-2.5 rounded-xs border border-slate-500/40 shrink-0"
+                          style={{ backgroundColor: selectedNegResistMat.color }}
+                        />
+                        <span>Default Negative Resist</span>
+                      </span>
+                      <span className="font-mono text-[10px] font-normal text-slate-400 truncate">
+                        {selectedNegResistMat.formula}
+                      </span>
+                    </label>
+                    <select
+                      id="default-negative-resist"
+                      value={selectedNegResistId}
+                      onChange={(e) =>
+                        patch({ defaultNegativeResistId: e.target.value })
+                      }
+                      className="w-full min-h-[38px] px-2.5 py-1.5 rounded-md bg-slate-900 border border-slate-700 text-slate-100 text-xs focus:outline-none focus:border-sky-500"
+                    >
+                      {negativeResists.map((mat) => (
+                        <option key={mat.id} value={mat.id}>
+                          {mat.name} ({mat.formula})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Default Photoresist Thicknesses */}
+                <div className="space-y-2 pt-2 border-t border-slate-800/80">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="block text-xs font-semibold text-slate-50">
+                        Default Photoresist Thicknesses (µm)
+                      </span>
+                      <p className="text-[11px] text-slate-400">
+                        Applied when adding lithography steps or selecting a resist material
+                      </p>
+                    </div>
+                    <span className="text-[10.5px] font-mono text-slate-400 tabular-nums shrink-0">
+                      0.05–500 µm
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {configurableResists.map((mat) => {
+                      const effectiveNm = getDefaultResistThicknessNm(
+                        mat.id,
+                        settings.defaultResistThicknessesNm
+                      );
+                      const draft =
+                        Object.prototype.hasOwnProperty.call(resistDraftsUm, mat.id)
+                          ? resistDraftsUm[mat.id]
+                          : formatWidthUm(effectiveNm);
+                      const tone = getPhotoresistTone(mat);
+                      const toneLabel =
+                        mat.id === 'mat_pr_lor'
+                          ? 'LOR'
+                          : tone === 'positive'
+                          ? 'Pos'
+                          : tone === 'negative'
+                          ? 'Neg'
+                          : tone === 'both'
+                          ? 'Pos/Neg'
+                          : 'Resist';
+                      return (
+                        <div
+                          key={mat.id}
+                          className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-md bg-slate-900/70 border border-slate-800"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-2.5 h-2.5 rounded-xs border border-slate-500/40 shrink-0"
+                              style={{ backgroundColor: mat.color }}
+                            />
+                            <div className="min-w-0">
+                              <div className="text-[11.5px] font-medium text-slate-100 truncate">
+                                {mat.name}
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-400 truncate">
+                                {mat.formula} · {toneLabel}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <input
+                              type="number"
+                              min={0.05}
+                              max={500}
+                              step="any"
+                              aria-label={`Default thickness for ${mat.name} in micrometers`}
+                              value={draft}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setResistDraftsUm((prev) => ({
+                                  ...prev,
+                                  [mat.id]: val,
+                                }));
+                                const parsed = parseFloat(val);
+                                if (
+                                  Number.isFinite(parsed) &&
+                                  parsed >= 0.05 &&
+                                  parsed <= 500
+                                ) {
+                                  patch({
+                                    defaultResistThicknessesNm: {
+                                      ...DEFAULT_RESIST_THICKNESS_NM,
+                                      ...settings.defaultResistThicknessesNm,
+                                      [mat.id]: Math.round(parsed * 1000),
+                                    },
+                                  });
+                                }
+                              }}
+                              onBlur={() => commitResistThicknessUm(mat.id, draft)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.currentTarget.blur();
+                                }
+                              }}
+                              className="w-20 min-h-[34px] px-2 py-1 rounded-md bg-slate-950 border border-slate-700 text-slate-100 text-xs font-mono text-right tabular-nums focus:outline-none focus:border-sky-500"
+                            />
+                            <span className="text-[10.5px] font-mono text-slate-400 w-5">
+                              µm
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
               <div className="p-3 rounded-lg bg-slate-950/50 border border-slate-800 text-[11px] text-slate-400 leading-relaxed">
                 All preferences and custom process flows are stored strictly locally in your browser&apos;s{' '}
                 <span className="font-mono text-slate-300">localStorage</span>. No external accounts or cloud sync are required.
@@ -640,6 +1093,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <button
             type="button"
             onClick={() => {
+              setResistDraftsUm({});
               onResetDefaults();
             }}
             disabled={

@@ -13,7 +13,7 @@ import {
   ProjectSubstrate,
   SimulationProjectContext,
 } from '../types/microfab';
-import { DEFAULT_MATERIALS, getMaterialById } from './materials';
+import { DEFAULT_MATERIALS, getMaterialById, getMaterialLegendLabel } from './materials';
 import {
   BatchExportOptions,
   BatchStepItem,
@@ -32,9 +32,15 @@ import {
 import { FlowchartMode } from './flowchartLayout';
 import {
   FlowchartExportOptions,
+  drawFlowchartHatchOverlayToCanvas,
   drawFlowchartToPdf,
   renderFlowchartSvg,
 } from './flowchartExportRenderer';
+import {
+  drawPdfText,
+  measurePdfTextWidth,
+  splitPdfTextToSize,
+} from './pdfTextUtils';
 import { buildSimulationProjectContext } from './projectUtils';
 import { buildRenderPolygons, simulateCrossSection } from './simulationEngine';
 import { resolveFlowParameters } from './variableUtils';
@@ -391,7 +397,12 @@ function summarizeStepForTable(
     case 'anneal': {
       const a = step.anneal;
       if (!a) return 'Anneal';
-      return `${a.mode} · ${a.temperatureC ?? 400}°C · ${a.durationMin ?? 30} min`;
+      const conv =
+        a.mode === 'anneal' && a.resultingMaterialId
+          ? ` → ${matName(a.resultingMaterialId)}`
+          : '';
+      const tag = a.mode === 'anneal' && a.annealTagLabel?.trim() ? ` [${a.annealTagLabel.trim()}]` : '';
+      return `${a.mode}${conv}${tag} · ${a.temperatureC ?? 400}°C · ${a.durationMin ?? 30} min`;
     }
     case 'bonding': {
       const b = step.bonding;
@@ -1054,7 +1065,8 @@ function getBatchRenderOptions(
   thicknessUnit: ThicknessUnit,
   forceSolid?: boolean,
   customZConfig?: CustomZZonesConfig,
-  fixedLegendRows?: number
+  fixedLegendRows?: number,
+  legendFormulaOnly?: boolean
 ): BatchExportOptions {
   return {
     format: template.graphicMode === 'png' ? 'png' : 'svg',
@@ -1067,6 +1079,7 @@ function getBatchRenderOptions(
     showHeader: true,
     showAxes: template.showAxes,
     showLegend: template.showLegend,
+    legendFormulaOnly,
     fixedLegendRows,
     sharedScale: template.sharedScale,
     zScaleMode: template.zScaleMode,
@@ -1090,6 +1103,7 @@ export function buildFlowchartExportOptions(
       substrateId: string;
       variants: ProcessFlowVariant[];
     };
+    legendFormulaOnly?: boolean;
   }
 ): FlowchartExportOptions {
   return {
@@ -1099,6 +1113,7 @@ export function buildFlowchartExportOptions(
     renderMode: forceSolid ? 'solid' : template.renderMode,
     showOutlines: template.showOutlines,
     showLegend: template.showLegend,
+    legendFormulaOnly: extra?.legendFormulaOnly,
     includeSubstrate: template.includeSubstrate,
     bookmarkedOnly: template.bookmarkedOnly,
     sharedScale: template.sharedScale,
@@ -1165,6 +1180,7 @@ export function buildWaferEdgeExportOptions(
     precomputedSim?: WaferEdgeSimulationResult;
     idSuffix?: string;
     showLegendOverride?: boolean;
+    legendFormulaOnly?: boolean;
   }
 ): WaferEdgeExportOptions {
   return {
@@ -1172,6 +1188,7 @@ export function buildWaferEdgeExportOptions(
     renderMode: forceSolid ? 'solid' : template.renderMode,
     showOutlines: template.showOutlines,
     showLegend: extra?.showLegendOverride ?? template.showLegend,
+    legendFormulaOnly: extra?.legendFormulaOnly,
     focusView: template.bevelFocusView || 'full-bevel',
     showHardwareOverlays: template.bevelShowHardware !== false,
     showAnnotations: template.bevelShowAnnotations !== false,
@@ -1306,6 +1323,7 @@ export function renderUnifiedLegendSvg(
     cols: number;
     idSuffix?: string;
     fontScale?: number;
+    legendFormulaOnly?: boolean;
   }
 ): { svg: string; width: number; height: number } {
   const INCH = 96;
@@ -1417,7 +1435,10 @@ export function renderUnifiedLegendSvg(
       const stroke = options.showOutlines
         ? escapeLegendXml(mat.strokeColor || borderCol)
         : borderCol;
-      const lines = wrapLeg(mat.name || mat.id, allowTwoLines ? 2 : 1);
+      const lines = wrapLeg(
+        getMaterialLegendLabel(mat, options.legendFormulaOnly),
+        allowTwoLines ? 2 : 1
+      );
       const totalTextH = (lines.length - 1) * itemLineH;
       const firstBaseY = cy + itemFont * 0.34 - totalTextH / 2;
       const tspans = lines
@@ -1448,36 +1469,125 @@ function rasterizeSvgToPngDataUrl(
   svg: string,
   width: number,
   height: number,
-  scale: number
+  scale: number,
+  afterDraw?: (ctx: CanvasRenderingContext2D, effScale: number) => void
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    const encoded = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-    img.onload = () => {
-      const safeW = Math.max(1, width);
-      const safeH = Math.max(1, height);
-      const MAX_DIM = 4096;
-      const MAX_AREA = 16_000_000;
-      let effScale = scale;
-      if (safeW * effScale > MAX_DIM) effScale = MAX_DIM / safeW;
-      if (safeH * effScale > MAX_DIM) effScale = Math.min(effScale, MAX_DIM / safeH);
-      if (safeW * effScale * (safeH * effScale) > MAX_AREA) {
-        effScale = Math.min(effScale, Math.sqrt(MAX_AREA / (safeW * safeH)));
+    let objectUrl: string | null = null;
+    let triedDataUrlFallback = false;
+    const dataUrlSource = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    try {
+      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+        objectUrl = URL.createObjectURL(blob);
       }
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(safeW * effScale));
-      canvas.height = Math.max(1, Math.round(safeH * effScale));
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        reject(new Error('Could not initialize 2D canvas context.'));
-        return;
+    } catch {
+      objectUrl = null;
+    }
+
+    const cleanup = () => {
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+        objectUrl = null;
       }
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      resolve(canvas.toDataURL('image/png'));
     };
-    img.onerror = () => reject(new Error('Failed to rasterize SVG cross-section.'));
-    img.src = encoded;
+
+    const retryWithDataUrl = (): boolean => {
+      if (!triedDataUrlFallback && objectUrl) {
+        triedDataUrlFallback = true;
+        cleanup();
+        img.src = dataUrlSource;
+        return true;
+      }
+      return false;
+    };
+
+    const drawToPng = () => {
+      try {
+        if (img.naturalWidth === 0 || img.naturalHeight === 0) {
+          if (retryWithDataUrl()) return;
+          cleanup();
+          reject(new Error('SVG rasterization produced an empty image.'));
+          return;
+        }
+        const safeW = Math.max(1, width);
+        const safeH = Math.max(1, height);
+        const MAX_DIM = 4096;
+        const MAX_AREA = 16_000_000;
+        let effScale = scale;
+        if (safeW * effScale > MAX_DIM) effScale = MAX_DIM / safeW;
+        if (safeH * effScale > MAX_DIM) effScale = Math.min(effScale, MAX_DIM / safeH);
+        if (safeW * effScale * (safeH * effScale) > MAX_AREA) {
+          effScale = Math.min(effScale, Math.sqrt(MAX_AREA / (safeW * safeH)));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(safeW * effScale));
+        canvas.height = Math.max(1, Math.round(safeH * effScale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          cleanup();
+          reject(new Error('Could not initialize 2D canvas context.'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        if (afterDraw) {
+          ctx.save();
+          ctx.scale(canvas.width / safeW, canvas.height / safeH);
+          afterDraw(ctx, effScale);
+          ctx.restore();
+        }
+        const dataUrl = canvas.toDataURL('image/png');
+        cleanup();
+        if (!dataUrl || !dataUrl.startsWith('data:image/png')) {
+          reject(new Error('Canvas PNG export returned invalid image data.'));
+          return;
+        }
+        resolve(dataUrl);
+      } catch (err) {
+        cleanup();
+        reject(err);
+      }
+    };
+
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        img.decode().catch(() => undefined).finally(drawToPng);
+      } else {
+        drawToPng();
+      }
+    };
+    img.onerror = () => {
+      if (retryWithDataUrl()) return;
+      cleanup();
+      reject(new Error('Failed to rasterize SVG cross-section.'));
+    };
+    img.src = objectUrl ?? dataUrlSource;
   });
+}
+
+async function rasterizeFlowchartToPngDataUrl(
+  fcOpts: FlowchartExportOptions,
+  scale: number
+): Promise<{ dataUrl: string; width: number; height: number }> {
+  // Always rasterize a solid base SVG (no <pattern> elements) to avoid browser
+  // bugs where SVG <pattern> fills inside <clipPath>/<g transform> fail to
+  // paint when drawn via <img> -> <canvas>, then overlay hatch fills natively.
+  const baseRendered =
+    fcOpts.renderMode === 'hatch'
+      ? renderFlowchartSvg({ ...fcOpts, renderMode: 'solid' })
+      : renderFlowchartSvg(fcOpts);
+  const dataUrl = await rasterizeSvgToPngDataUrl(
+    baseRendered.svg,
+    baseRendered.width,
+    baseRendered.height,
+    scale,
+    fcOpts.renderMode === 'hatch'
+      ? (ctx, effScale) =>
+          drawFlowchartHatchOverlayToCanvas(ctx, baseRendered.scene, fcOpts, effScale)
+      : undefined
+  );
+  return { dataUrl, width: baseRendered.width, height: baseRendered.height };
 }
 
 function svgToBase64DataUrl(svg: string): string {
@@ -1574,6 +1684,26 @@ function prepareLogoForExport(
     img.onerror = () => resolve(null);
     img.src = dataUrl;
   });
+}
+
+function fitContainRect(
+  srcW: number,
+  srcH: number,
+  box: { x: number; y: number; w: number; h: number }
+): { x: number; y: number; w: number; h: number } {
+  const aspect = Math.max(1, srcW) / Math.max(1, srcH);
+  let w = box.w;
+  let h = w / aspect;
+  if (h > box.h) {
+    h = box.h;
+    w = h * aspect;
+  }
+  return {
+    x: box.x + (box.w - w) / 2,
+    y: box.y + (box.h - h) / 2,
+    w,
+    h,
+  };
 }
 
 export function getGridRects(
@@ -1682,7 +1812,8 @@ export async function exportDocumentPptx(
   onProgress?: (p: DocExportProgress) => void,
   customZConfig?: CustomZZonesConfig,
   projectContext?: SimulationProjectContext,
-  documentTitle?: string
+  documentTitle?: string,
+  legendFormulaOnly?: boolean
 ): Promise<string> {
   const { default: PptxGenJS } = await import('pptxgenjs');
   const pptx = new PptxGenJS();
@@ -1710,7 +1841,8 @@ export async function exportDocumentPptx(
     thicknessUnit,
     template.graphicMode === 'svg',
     customZConfig,
-    fixedLegendRows
+    fixedLegendRows,
+    legendFormulaOnly
   );
   const totalPages = pages.length;
 
@@ -1997,25 +2129,27 @@ export async function exportDocumentPptx(
         {
           includeAltVariants: page.includeAltVariants,
           compareFlowVariants: page.compareFlowVariants,
+          legendFormulaOnly,
         }
       );
-      const rendered = renderFlowchartSvg(fcOpts);
-      const imgData =
+      const fcRes =
         template.graphicMode === 'svg'
-          ? svgToBase64DataUrl(rendered.svg)
-          : await rasterizeSvgToPngDataUrl(
-              rendered.svg,
-              rendered.width,
-              rendered.height,
-              template.pngScale
-            );
+          ? (() => {
+              const rendered = renderFlowchartSvg(fcOpts);
+              return {
+                dataUrl: svgToBase64DataUrl(rendered.svg),
+                width: rendered.width,
+                height: rendered.height,
+              };
+            })()
+          : await rasterizeFlowchartToPngDataUrl(fcOpts, template.pngScale);
+      const fcFit = fitContainRect(fcRes.width, fcRes.height, r);
       slide.addImage({
-        data: imgData,
-        x: r.x,
-        y: r.y,
-        w: r.w,
-        h: r.h,
-        sizing: { type: 'contain', w: r.w, h: r.h },
+        data: fcRes.dataUrl,
+        x: fcFit.x,
+        y: fcFit.y,
+        w: fcFit.w,
+        h: fcFit.h,
       });
     } else if (page.kind === 'steps') {
       const subPrefix = page.substrateName ? `${page.substrateName} · ` : '';
@@ -2069,13 +2203,13 @@ export async function exportDocumentPptx(
                   csRendered.height,
                   template.pngScale
                 );
+          const csFit = fitContainRect(csRendered.width, csRendered.height, csRect);
           slide.addImage({
             data: csImg,
-            x: csRect.x,
-            y: csRect.y,
-            w: csRect.w,
-            h: csRect.h,
-            sizing: { type: 'contain', w: csRect.w, h: csRect.h },
+            x: csFit.x,
+            y: csFit.y,
+            w: csFit.w,
+            h: csFit.h,
           });
 
           const resolved = resolveStepItemForBevel(stepFlow, item);
@@ -2093,6 +2227,7 @@ export async function exportDocumentPptx(
               precomputedSim,
               idSuffix: `p${pIdx}_sb_${i}_`,
               showLegendOverride: unifiedLayout ? false : undefined,
+              legendFormulaOnly,
             }
           );
           const bevelRendered = renderWaferEdgeSvg(resolved.flow, edgeOpts);
@@ -2105,13 +2240,13 @@ export async function exportDocumentPptx(
                   bevelRendered.height,
                   template.pngScale
                 );
+          const bevelFit = fitContainRect(bevelRendered.width, bevelRendered.height, bevelRect);
           slide.addImage({
             data: bevelImg,
-            x: bevelRect.x,
-            y: bevelRect.y,
-            w: bevelRect.w,
-            h: bevelRect.h,
-            sizing: { type: 'contain', w: bevelRect.w, h: bevelRect.h },
+            x: bevelFit.x,
+            y: bevelFit.y,
+            w: bevelFit.w,
+            h: bevelFit.h,
           });
         }
       } else {
@@ -2130,13 +2265,13 @@ export async function exportDocumentPptx(
                   template.pngScale
                 );
 
+          const fit = fitContainRect(rendered.width, rendered.height, r);
           slide.addImage({
             data: imgData,
-            x: r.x,
-            y: r.y,
-            w: r.w,
-            h: r.h,
-            sizing: { type: 'contain', w: r.w, h: r.h },
+            x: fit.x,
+            y: fit.y,
+            w: fit.w,
+            h: fit.h,
           });
         }
       }
@@ -2152,6 +2287,7 @@ export async function exportDocumentPptx(
           cols: unifiedLayout.cols,
           fontScale: template.fontScale ?? 1,
           idSuffix: `p${pIdx}_`,
+          legendFormulaOnly,
         });
         const legData =
           template.graphicMode === 'svg'
@@ -2162,13 +2298,13 @@ export async function exportDocumentPptx(
                 legRendered.height,
                 template.pngScale
               );
+        const legFit = fitContainRect(legRendered.width, legRendered.height, legRect);
         slide.addImage({
           data: legData,
-          x: legRect.x,
-          y: legRect.y,
-          w: legRect.w,
-          h: legRect.h,
-          sizing: { type: 'contain', w: legRect.w, h: legRect.h },
+          x: legFit.x,
+          y: legFit.y,
+          w: legFit.w,
+          h: legFit.h,
         });
       }
     } else if (page.kind === 'bevel') {
@@ -2209,6 +2345,7 @@ export async function exportDocumentPptx(
               precomputedSim,
               idSuffix: `p${pIdx}_b${i}_`,
               showLegendOverride: unifiedLayout ? false : undefined,
+              legendFormulaOnly,
             }
           );
           const rendered = renderWaferEdgeSvg(resolved.flow, edgeOpts);
@@ -2221,13 +2358,13 @@ export async function exportDocumentPptx(
                   rendered.height,
                   template.pngScale
                 );
+          const fit = fitContainRect(rendered.width, rendered.height, r);
           slide.addImage({
             data: imgData,
-            x: r.x,
-            y: r.y,
-            w: r.w,
-            h: r.h,
-            sizing: { type: 'contain', w: r.w, h: r.h },
+            x: fit.x,
+            y: fit.y,
+            w: fit.w,
+            h: fit.h,
           });
         }
         if (unifiedLayout) {
@@ -2241,6 +2378,7 @@ export async function exportDocumentPptx(
             cols: unifiedLayout.cols,
             fontScale: template.fontScale ?? 1,
             idSuffix: `p${pIdx}_bl_`,
+            legendFormulaOnly,
           });
           const legData =
             template.graphicMode === 'svg'
@@ -2251,13 +2389,13 @@ export async function exportDocumentPptx(
                   legRendered.height,
                   template.pngScale
                 );
+          const legFit = fitContainRect(legRendered.width, legRendered.height, legRect);
           slide.addImage({
             data: legData,
-            x: legRect.x,
-            y: legRect.y,
-            w: legRect.w,
-            h: legRect.h,
-            sizing: { type: 'contain', w: legRect.w, h: legRect.h },
+            x: legFit.x,
+            y: legFit.y,
+            w: legFit.w,
+            h: legFit.h,
           });
         }
       } else {
@@ -2275,7 +2413,7 @@ export async function exportDocumentPptx(
           bCtx,
           template.graphicMode === 'svg',
           page.substrateName,
-          { isFinalSnapshot: true, precomputedSim, idSuffix: `p${pIdx}_bf_` }
+          { isFinalSnapshot: true, precomputedSim, idSuffix: `p${pIdx}_bf_`, legendFormulaOnly }
         );
         const rendered = renderWaferEdgeSvg(bFlow, edgeOpts);
         const imgData =
@@ -2287,13 +2425,13 @@ export async function exportDocumentPptx(
                 rendered.height,
                 template.pngScale
               );
+        const fit = fitContainRect(rendered.width, rendered.height, r);
         slide.addImage({
           data: imgData,
-          x: r.x,
-          y: r.y,
-          w: r.w,
-          h: r.h,
-          sizing: { type: 'contain', w: r.w, h: r.h },
+          x: fit.x,
+          y: fit.y,
+          w: fit.w,
+          h: fit.h,
         });
       }
     } else if (page.kind === 'params') {
@@ -2408,7 +2546,8 @@ export async function exportDocumentPdf(
   onProgress?: (p: DocExportProgress) => void,
   customZConfig?: CustomZZonesConfig,
   projectContext?: SimulationProjectContext,
-  documentTitle?: string
+  documentTitle?: string,
+  legendFormulaOnly?: boolean
 ): Promise<string> {
   const { jsPDF } = await import('jspdf');
   const docTitle = documentTitle || flow.title;
@@ -2436,7 +2575,8 @@ export async function exportDocumentPdf(
     thicknessUnit,
     template.graphicMode === 'svg',
     customZConfig,
-    fixedLegendRows
+    fixedLegendRows,
+    legendFormulaOnly
   );
   const totalPages = pages.length;
 
@@ -2453,11 +2593,16 @@ export async function exportDocumentPdf(
     item: BatchStepItem,
     stepFlow: ProcessFlow,
     stepBounds: { minY: number; maxY: number } | undefined,
-    rx: number,
-    ry: number,
-    rw: number,
-    rh: number
+    rawRx: number,
+    rawRy: number,
+    rawRw: number,
+    rawRh: number
   ) => {
+    // Aspect-fit the vector card to match renderBatchStepSvg preview proportions
+    // so wafer cross-sections are never stretched in wide or tall grid cells.
+    const fitted = fitContainRect(960, 525, { x: rawRx, y: rawRy, w: rawRw, h: rawRh });
+    const { x: rx, y: ry, w: rw, h: rh } = fitted;
+
     doc.setFillColor(...cardRgb);
     doc.setDrawColor(...borderRgb);
     doc.setLineWidth(0.012);
@@ -2476,7 +2621,7 @@ export async function exportDocumentPdf(
       clippedBadge = item.variantBadge.slice(0, 22);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(badgePt);
-      badgeW = Math.min(rw * 0.42, Math.max(0.68, doc.getTextWidth(clippedBadge) + 0.18));
+      badgeW = Math.min(rw * 0.42, Math.max(0.68, measurePdfTextWidth(doc, clippedBadge) + 0.18));
       const badgeH = Math.max(0.18, (badgePt / 72) * 1.65);
       const bx = rx + rw - pad - badgeW;
       const by = ry + pad - 0.01;
@@ -2504,7 +2649,7 @@ export async function exportDocumentPdf(
       doc.setLineWidth(0.008);
       doc.roundedRect(bx, by, badgeW, badgeH, 0.04, 0.04, 'FD');
       doc.setTextColor(...vText);
-      doc.text(clippedBadge, bx + badgeW / 2, by + badgeH / 2 + (badgePt / 72) * 0.34, {
+      drawPdfText(doc, clippedBadge, bx + badgeW / 2, by + badgeH / 2 + (badgePt / 72) * 0.34, {
         align: 'center',
       });
     }
@@ -2513,22 +2658,18 @@ export async function exportDocumentPdf(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(titlePt);
     doc.setTextColor(...primaryRgb);
-    const titleLines = doc
-      .splitTextToSize(`${item.indexLabel} · ${item.title}`, titleAvailW)
-      .slice(0, 2);
+    const titleLines = splitPdfTextToSize(doc, `${item.indexLabel} · ${item.title}`, titleAvailW).slice(0, 2);
     const titleLineH = (titlePt / 72) * 1.24;
     const titleStartY = ry + pad + (titlePt / 72) * 0.9;
-    doc.text(titleLines, rx + pad, titleStartY);
+    drawPdfText(doc, titleLines, rx + pad, titleStartY);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(subPt);
     doc.setTextColor(...mutedRgb);
-    const subLines = doc
-      .splitTextToSize(item.subtitle, Math.max(0.5, rw - pad * 2))
-      .slice(0, 2);
+    const subLines = splitPdfTextToSize(doc, item.subtitle, Math.max(0.5, rw - pad * 2)).slice(0, 2);
     const subLineH = (subPt / 72) * 1.25;
     const subStartY = titleStartY + (titleLines.length - 1) * titleLineH + (subPt / 72) * 1.25 + 0.02;
-    doc.text(subLines, rx + pad, subStartY);
+    drawPdfText(doc, subLines, rx + pad, subStartY);
 
     const headerBottomY =
       subStartY + (subLines.length - 1) * subLineH + 0.09;
@@ -2607,15 +2748,16 @@ export async function exportDocumentPdf(
       doc.rect(plotX, plotY, plotW, plotH, 'S');
       doc.setFontSize(axisPt);
       doc.setTextColor(...mutedRgb);
-      doc.text(`0`, plotX, plotY + plotH + (axisPt / 72) * 1.15);
-      doc.text(
+      drawPdfText(doc, `0`, plotX, plotY + plotH + (axisPt / 72) * 1.15);
+      drawPdfText(
+        doc,
         formatThickness(waferW, thicknessUnit),
         plotX + plotW,
         plotY + plotH + (axisPt / 72) * 1.15,
         { align: 'right' }
       );
-      doc.text(formatThickness(maxY, thicknessUnit), plotX + 0.03, plotY + (axisPt / 72) * 1.05);
-      doc.text(formatThickness(minY, thicknessUnit), plotX + 0.03, plotY + plotH - 0.04);
+      drawPdfText(doc, formatThickness(maxY, thicknessUnit), plotX + 0.03, plotY + (axisPt / 72) * 1.05);
+      drawPdfText(doc, formatThickness(minY, thicknessUnit), plotX + 0.03, plotY + plotH - 0.04);
     }
   };
 
@@ -2669,7 +2811,7 @@ export async function exportDocumentPdf(
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(pdfFs(8.5));
       doc.setTextColor(...accentRgb);
-      doc.text(template.headerText || docTitle, headerRect.x, headerRect.y + 0.13);
+      drawPdfText(doc, template.headerText || docTitle, headerRect.x, headerRect.y + 0.13);
       const titleRect = resolveDocElementRect(ov, 'chrome:title', {
         x: tx,
         y: 0.36,
@@ -2678,7 +2820,7 @@ export async function exportDocumentPdf(
       });
       doc.setFontSize(pdfFs(14));
       doc.setTextColor(...primaryRgb);
-      doc.text(sectionLabel, titleRect.x, titleRect.y + 0.18);
+      drawPdfText(doc, sectionLabel, titleRect.x, titleRect.y + 0.18);
 
       doc.setDrawColor(...borderRgb);
       doc.setLineWidth(0.01);
@@ -2693,7 +2835,7 @@ export async function exportDocumentPdf(
           w: dims.width - 2.2,
           h: 0.24,
         });
-        doc.text(template.footerText, footerRect.x, footerRect.y + 0.12);
+        drawPdfText(doc, template.footerText, footerRect.x, footerRect.y + 0.12);
       }
       if (template.showPageNumbers) {
         const pageNumRect = resolveDocElementRect(ov, 'chrome:pageNum', {
@@ -2702,7 +2844,7 @@ export async function exportDocumentPdf(
           w: 0.9,
           h: 0.24,
         });
-        doc.text(`${pIdx + 1} / ${totalPages}`, pageNumRect.x + pageNumRect.w, pageNumRect.y + 0.12, {
+        drawPdfText(doc, `${pIdx + 1} / ${totalPages}`, pageNumRect.x + pageNumRect.w, pageNumRect.y + 0.12, {
           align: 'right',
         });
       }
@@ -2743,7 +2885,8 @@ export async function exportDocumentPdf(
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(pdfCoverFs(11));
       doc.setTextColor(...accentRgb);
-      doc.text(
+      drawPdfText(
+        doc,
         template.headerText || 'MicroFlow Process Report',
         coverHeaderRect.x,
         coverHeaderRect.y + 0.15
@@ -2756,8 +2899,8 @@ export async function exportDocumentPdf(
       });
       doc.setFontSize(pdfCoverFs(26));
       doc.setTextColor(...primaryRgb);
-      const titleLines = doc.splitTextToSize(page.title, coverTitleRect.w);
-      doc.text(titleLines, coverTitleRect.x, coverTitleRect.y + 0.28);
+      const titleLines = splitPdfTextToSize(doc, page.title, coverTitleRect.w);
+      drawPdfText(doc, titleLines, coverTitleRect.x, coverTitleRect.y + 0.28);
       const coverSubRect = resolveDocElementRect(ov, 'cover:subtitle', {
         x: 0.8,
         y: coverLogo ? 3.25 : 2.95,
@@ -2767,8 +2910,8 @@ export async function exportDocumentPdf(
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(pdfCoverFs(12));
       doc.setTextColor(...mutedRgb);
-      const subLines = doc.splitTextToSize(page.subtitle, coverSubRect.w);
-      doc.text(subLines, coverSubRect.x, coverSubRect.y + 0.18);
+      const subLines = splitPdfTextToSize(doc, page.subtitle, coverSubRect.w);
+      drawPdfText(doc, subLines, coverSubRect.x, coverSubRect.y + 0.18);
 
       const statsRect = resolveDocElementRect(ov, 'cover:stats', {
         x: 0.8,
@@ -2793,10 +2936,10 @@ export async function exportDocumentPdf(
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(pdfCoverFs(7.5));
         doc.setTextColor(...accentRgb);
-        doc.text(c.label, cx + 0.14, statsRect.y + 0.24);
+        drawPdfText(doc, c.label, cx + 0.14, statsRect.y + 0.24);
         doc.setFontSize(pdfCoverFs(10.5));
         doc.setTextColor(...primaryRgb);
-        doc.text(c.value, cx + 0.14, statsRect.y + 0.54);
+        drawPdfText(doc, c.value, cx + 0.14, statsRect.y + 0.54);
       });
       if (template.footerText) {
         const coverFooterRect = resolveDocElementRect(ov, 'cover:footer', {
@@ -2808,7 +2951,7 @@ export async function exportDocumentPdf(
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(pdfCoverFs(8.5));
         doc.setTextColor(...mutedRgb);
-        doc.text(template.footerText, coverFooterRect.x, coverFooterRect.y + 0.12);
+        drawPdfText(doc, template.footerText, coverFooterRect.x, coverFooterRect.y + 0.12);
       }
     } else if (page.kind === 'flowchart') {
       drawChrome(page.titleLabel);
@@ -2828,19 +2971,15 @@ export async function exportDocumentPdf(
         {
           includeAltVariants: page.includeAltVariants,
           compareFlowVariants: page.compareFlowVariants,
+          legendFormulaOnly,
         }
       );
-      const rendered = renderFlowchartSvg(fcOpts);
       if (template.graphicMode === 'svg') {
+        const rendered = renderFlowchartSvg(fcOpts);
         drawFlowchartToPdf(doc, rendered.scene, fcOpts, r.x, r.y, r.w, r.h);
       } else {
-        const pngUrl = await rasterizeSvgToPngDataUrl(
-          rendered.svg,
-          rendered.width,
-          rendered.height,
-          template.pngScale
-        );
-        const aspect = rendered.width / Math.max(1, rendered.height);
+        const pngRes = await rasterizeFlowchartToPngDataUrl(fcOpts, template.pngScale);
+        const aspect = pngRes.width / Math.max(1, pngRes.height);
         let drawW = r.w;
         let drawH = drawW / aspect;
         if (drawH > r.h) {
@@ -2849,7 +2988,7 @@ export async function exportDocumentPdf(
         }
         const ox = r.x + (r.w - drawW) / 2;
         const oy = r.y + (r.h - drawH) / 2;
-        doc.addImage(pngUrl, 'PNG', ox, oy, drawW, drawH);
+        doc.addImage(pngRes.dataUrl, 'PNG', ox, oy, drawW, drawH);
       }
     } else if (page.kind === 'steps') {
       const subPrefix = page.substrateName ? `${page.substrateName} · ` : '';
@@ -2930,6 +3069,7 @@ export async function exportDocumentPdf(
               precomputedSim,
               idSuffix: `pdf_p${pIdx}_sb_${i}_`,
               showLegendOverride: unifiedLayout ? false : undefined,
+              legendFormulaOnly,
             }
           );
           const bevelRendered = renderWaferEdgeSvg(resolved.flow, edgeOpts);
@@ -2990,6 +3130,7 @@ export async function exportDocumentPdf(
           cols: unifiedLayout.cols,
           fontScale: template.fontScale ?? 1,
           idSuffix: `pdf_p${pIdx}_`,
+          legendFormulaOnly,
         });
         const legPng = await rasterizeSvgToPngDataUrl(
           legRendered.svg,
@@ -3051,6 +3192,7 @@ export async function exportDocumentPdf(
               precomputedSim,
               idSuffix: `pdf_p${pIdx}_b${i}_`,
               showLegendOverride: unifiedLayout ? false : undefined,
+              legendFormulaOnly,
             }
           );
           const rendered = renderWaferEdgeSvg(resolved.flow, edgeOpts);
@@ -3082,6 +3224,7 @@ export async function exportDocumentPdf(
             cols: unifiedLayout.cols,
             fontScale: template.fontScale ?? 1,
             idSuffix: `pdf_p${pIdx}_bl_`,
+            legendFormulaOnly,
           });
           const legPng = await rasterizeSvgToPngDataUrl(
             legRendered.svg,
@@ -3120,7 +3263,7 @@ export async function exportDocumentPdf(
           bCtx,
           template.graphicMode === 'svg',
           page.substrateName,
-          { isFinalSnapshot: true, precomputedSim, idSuffix: `pdf_p${pIdx}_bf_` }
+          { isFinalSnapshot: true, precomputedSim, idSuffix: `pdf_p${pIdx}_bf_`, legendFormulaOnly }
         );
         const rendered = renderWaferEdgeSvg(bFlow, edgeOpts);
         const pngUrl = await rasterizeSvgToPngDataUrl(
@@ -3169,7 +3312,7 @@ export async function exportDocumentPdf(
       doc.setTextColor(255, 255, 255);
       let cx = tRect.x;
       headers.forEach((h, hi) => {
-        doc.text(h, cx + 0.06, cy + headH / 2 + (pdfTblFs(8) * 0.35) / 72);
+        drawPdfText(doc, h, cx + 0.06, cy + headH / 2 + (pdfTblFs(8) * 0.35) / 72);
         cx += cols[hi] * tableW;
       });
       cy += headH;
@@ -3181,7 +3324,7 @@ export async function exportDocumentPdf(
         const wrappedCols = vals.map((val, vi) => {
           doc.setFont('helvetica', vi === 1 ? 'bold' : 'normal');
           const availW = Math.max(0.15, cols[vi] * tableW - 0.12);
-          const lines = doc.splitTextToSize(val || '', availW) as string[];
+          const lines = splitPdfTextToSize(doc, val || '', availW);
           return lines.length > 0 ? lines : [''];
         });
         const maxLines = wrappedCols.reduce((m, l) => Math.max(m, l.length), 1);
@@ -3199,7 +3342,7 @@ export async function exportDocumentPdf(
           const blockH = lines.length * lineStepIn;
           const startY = cy + (rowH - blockH) / 2 + (cellPt * 0.88) / 72;
           lines.forEach((ln, li) => {
-            doc.text(ln, cx + 0.06, startY + li * lineStepIn);
+            drawPdfText(doc, ln, cx + 0.06, startY + li * lineStepIn);
           });
           cx += cols[vi] * tableW;
         });
@@ -3230,7 +3373,7 @@ export async function exportDocumentPdf(
       doc.setTextColor(255, 255, 255);
       let cx = tRect.x;
       headers.forEach((h, hi) => {
-        doc.text(h, cx + 0.06, cy + headH / 2 + (pdfSpecFs(8) * 0.35) / 72);
+        drawPdfText(doc, h, cx + 0.06, cy + headH / 2 + (pdfSpecFs(8) * 0.35) / 72);
         cx += cols[hi] * tableW;
       });
       cy += headH;
@@ -3240,7 +3383,7 @@ export async function exportDocumentPdf(
         const wrappedCols = vals.map((val, vi) => {
           doc.setFont('helvetica', vi === 0 || vi === 3 ? 'bold' : 'normal');
           const availW = Math.max(0.15, cols[vi] * tableW - 0.12);
-          const lines = doc.splitTextToSize(val || '', availW) as string[];
+          const lines = splitPdfTextToSize(doc, val || '', availW);
           return lines.length > 0 ? lines : [''];
         });
         const maxLines = wrappedCols.reduce((m, l) => Math.max(m, l.length), 1);
@@ -3258,7 +3401,7 @@ export async function exportDocumentPdf(
           const blockH = lines.length * lineStepIn;
           const startY = cy + (rowH - blockH) / 2 + (cellPt * 0.88) / 72;
           lines.forEach((ln, li) => {
-            doc.text(ln, cx + 0.06, startY + li * lineStepIn);
+            drawPdfText(doc, ln, cx + 0.06, startY + li * lineStepIn);
           });
           cx += cols[vi] * tableW;
         });

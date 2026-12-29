@@ -4,8 +4,17 @@
  */
 
 import React, { useState } from 'react';
-import { Material, PatternType, MaterialCategory } from '../types/microfab';
-import { isCrystallineKohMaterial } from '../lib/materials';
+import {
+  Material,
+  PatternType,
+  MaterialCategory,
+  CrystalOrientation,
+} from '../types/microfab';
+import {
+  isCrystallineKohMaterial,
+  getCrystalOrientation,
+  getKohSidewallAngleForMaterial,
+} from '../lib/materials';
 import { Plus, Trash2, X, Search, Copy } from 'lucide-react';
 
 interface MaterialsModalProps {
@@ -35,6 +44,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
   const [refractiveIndex, setRefractiveIndex] = useState<string>('1.5');
   const [notes, setNotes] = useState<string>('');
   const [crystallineAnisotropic, setCrystallineAnisotropic] = useState<boolean>(false);
+  const [crystalOrientation, setCrystalOrientation] = useState<CrystalOrientation>('100');
 
   const buildUniqueCopyName = (baseName: string): string => {
     const cleanBase = baseName.replace(/\s*\(Custom(?:\s+\d+)?\)$/i, '').trim();
@@ -71,11 +81,13 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
     setRefractiveIndex('1.5');
     setNotes('');
     setCrystallineAnisotropic(false);
+    setCrystalOrientation('100');
   };
 
   const handleStartFromMaterial = (source: Material) => {
     const copyName = buildUniqueCopyName(source.name);
     const isAniso = isCrystallineKohMaterial(source);
+    const orient = getCrystalOrientation(source) ?? '100';
     const draft: Material = {
       id: `mat_custom_${Date.now()}`,
       name: copyName,
@@ -89,6 +101,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
       notes: source.notes,
       isCustom: true,
       crystallineAnisotropic: isAniso,
+      ...(isAniso ? { crystalOrientation: orient } : {}),
     };
     setEditingMat(draft);
     setBasedOnId(source.id);
@@ -104,6 +117,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
     );
     setNotes(source.notes || '');
     setCrystallineAnisotropic(isAniso);
+    setCrystalOrientation(orient);
   };
 
   const handleApplyBaseTemplate = (sourceId: string) => {
@@ -112,6 +126,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
     const source = materials.find((m) => m.id === sourceId);
     if (!source) return;
     const isAniso = isCrystallineKohMaterial(source);
+    const orient = getCrystalOrientation(source) ?? '100';
     setName(buildUniqueCopyName(source.name));
     setFormula(source.formula);
     setColor(source.color);
@@ -124,6 +139,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
     );
     setNotes(source.notes || '');
     setCrystallineAnisotropic(isAniso);
+    setCrystalOrientation(orient);
   };
 
   const handleSave = () => {
@@ -143,6 +159,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
       notes: notes.trim() || undefined,
       isCustom: true,
       crystallineAnisotropic,
+      ...(crystallineAnisotropic ? { crystalOrientation } : {}),
     };
 
     const exists = materials.some((m) => m.id === newOrUpdated.id);
@@ -320,6 +337,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
                         setRefractiveIndex(mat.refractiveIndex?.toString() || '');
                         setNotes(mat.notes || '');
                         setCrystallineAnisotropic(isCrystallineKohMaterial(mat));
+                        setCrystalOrientation(getCrystalOrientation(mat) ?? '100');
                       }}
                       className={`group flex items-center justify-between p-2.5 rounded-xl text-xs cursor-pointer border transition-colors ${
                         isSelected
@@ -543,7 +561,7 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
                   />
                 </div>
 
-                <div className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800 space-y-1">
+                <div className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] text-slate-400">KOH / TMAH Wet Etch</span>
                     <span
@@ -553,19 +571,52 @@ export const MaterialsModal: React.FC<MaterialsModalProps> = ({
                           : 'bg-slate-800 border-slate-700 text-slate-300'
                       }`}
                     >
-                      {crystallineAnisotropic ? 'Crystal {111} Planes' : 'Isotropic (Non-Crystal)'}
+                      {crystallineAnisotropic
+                        ? `Crystal <${crystalOrientation}> (${getKohSidewallAngleForMaterial(
+                            {
+                              ...editingMat,
+                              crystallineAnisotropic: true,
+                              crystalOrientation,
+                            },
+                            54.74
+                          )}°)`
+                        : 'Isotropic (Non-Crystal)'}
                     </span>
                   </div>
                   {editingMat.isCustom && (
-                    <label className="flex items-center gap-2 pt-1 cursor-pointer text-[11px] text-slate-300">
-                      <input
-                        type="checkbox"
-                        checked={crystallineAnisotropic}
-                        onChange={(e) => setCrystallineAnisotropic(e.target.checked)}
-                        className="rounded bg-slate-800 border-slate-700 text-sky-500 focus:ring-0"
-                      />
-                      <span>Single-crystal (etches along crystal planes in KOH / TMAH)</span>
-                    </label>
+                    <>
+                      <label className="flex items-center gap-2 pt-0.5 cursor-pointer text-[11px] text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={crystallineAnisotropic}
+                          onChange={(e) => setCrystallineAnisotropic(e.target.checked)}
+                          className="rounded bg-slate-800 border-slate-700 text-sky-500 focus:ring-0"
+                        />
+                        <span>Single-crystal (etches along crystal planes in KOH / TMAH)</span>
+                      </label>
+                      {crystallineAnisotropic && (
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <label
+                            htmlFor="mat-crystal-orientation"
+                            className="text-[11px] text-slate-400 shrink-0"
+                          >
+                            Crystal Orientation
+                          </label>
+                          <select
+                            id="mat-crystal-orientation"
+                            value={crystalOrientation}
+                            onChange={(e) =>
+                              setCrystalOrientation(e.target.value as CrystalOrientation)
+                            }
+                            className="px-2 py-1 rounded-md bg-slate-950 border border-slate-700 text-slate-100 text-[11px] font-mono focus:outline-none focus:border-sky-500"
+                          >
+                            <option value="100">&lt;100&gt; (54.74°)</option>
+                            <option value="110">&lt;110&gt; (90° vertical)</option>
+                            <option value="111">&lt;111&gt; (70.53°)</option>
+                          </select>
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
 

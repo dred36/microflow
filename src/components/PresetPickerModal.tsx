@@ -9,6 +9,9 @@ import { PRESET_PROCESS_FLOWS } from '../lib/presets';
 import { X, Cpu, Plus, FolderInput, AlertTriangle } from 'lucide-react';
 
 interface PresetPickerModalProps {
+  defaultSubstrateWidthNm?: number;
+  defaultSubstrateThicknessNm?: number;
+  defaultWaferDiameterMm?: number;
   onSelectPreset: (preset: ProcessFlow) => void;
   onImportFlow?: (imported: ProcessFlow) => void;
   onLoadFilePreview?: (file: File) => void;
@@ -16,6 +19,9 @@ interface PresetPickerModalProps {
 }
 
 export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
+  defaultSubstrateWidthNm = 10000,
+  defaultSubstrateThicknessNm = 750000,
+  defaultWaferDiameterMm = 200,
   onSelectPreset,
   onImportFlow,
   onLoadFilePreview,
@@ -25,21 +31,38 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
   const [importError, setImportError] = useState<string | null>(null);
 
   const handleLoadBlank = () => {
+    const clampedDiameter = [100, 150, 200, 300].includes(Number(defaultWaferDiameterMm))
+      ? Number(defaultWaferDiameterMm)
+      : 200;
+    const clampedWidth = Math.max(
+      1000,
+      Math.min(
+        clampedDiameter * 1_000_000,
+        Math.round(Number(defaultSubstrateWidthNm) || 10000)
+      )
+    );
+    const clampedThickness = Math.max(
+      100,
+      Math.min(5000000, Math.round(Number(defaultSubstrateThicknessNm) || 750000))
+    );
     const blank: ProcessFlow = {
       id: `flow_${Date.now()}`,
       title: 'Custom Cleanroom Fabrication Flow',
       description: 'Custom microfabrication process flow sequence.',
-      substrateWidth: 10000,
-      substrateThickness: 3000,
+      substrateWidth: clampedWidth,
+      substrateThickness: clampedThickness,
       substrateMaterialId: 'mat_si_sub',
       substrateLayers: [
         {
           id: `sub_layer_${Date.now()}`,
           name: 'Bulk Silicon <100>',
           materialId: 'mat_si_sub',
-          thickness: 3000,
+          thickness: clampedThickness,
         },
       ],
+      waferEdge: {
+        diameterMm: clampedDiameter,
+      },
       materials: [...PRESET_PROCESS_FLOWS[0].materials],
       blocks: [],
       steps: [],

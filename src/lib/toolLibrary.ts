@@ -62,7 +62,7 @@ export const SUB_MECHANISM_OPTIONS: Record<ProcessStepType, SubMechanismOption[]
     { value: 'rie', label: 'Reactive Ion Etch (RIE)' },
     { value: 'drie-bosch', label: 'Bosch DRIE' },
     { value: 'wet-isotropic', label: 'Wet Chemical (Isotropic)' },
-    { value: 'wet-koh', label: 'Wet KOH / TMAH (54.74°)' },
+    { value: 'wet-koh', label: 'Wet KOH / TMAH (Crystal Planes)' },
     { value: 'ion-beam', label: 'Ion Beam Milling' },
     { value: 'ashing', label: 'O₂ Plasma Ashing' },
   ],

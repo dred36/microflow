@@ -63,7 +63,11 @@ import {
   computePiecewiseZTransform,
   subdividePolygonAtBreakpoints,
 } from '../lib/piecewiseZScale';
-import { getMaterialById } from '../lib/materials';
+import {
+  getDefaultResistThicknessNm,
+  getMaterialById,
+  resolveResistMaterialId,
+} from '../lib/materials';
 import { SvgPatterns } from './SvgPatterns';
 import { ProcessNotesButton } from './ProcessNotesButton';
 import { PresetModuleModal } from './PresetModuleModal';
@@ -149,6 +153,9 @@ interface ProcessFlowSidebarProps {
   onOpenMaterials?: () => void;
   onUpdateTitle?: (title: string) => void;
   onUpdateDescription?: (description: string) => void;
+  defaultPositiveResistId?: string;
+  defaultNegativeResistId?: string;
+  defaultResistThicknessesNm?: Record<string, number>;
 }
 
 function getContrastTextColor(hex: string): string {
@@ -194,6 +201,9 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
   onOpenMaterials,
   onUpdateTitle,
   onUpdateDescription,
+  defaultPositiveResistId,
+  defaultNegativeResistId,
+  defaultResistThicknessesNm,
 }) => {
   const [projectExplorerOpen, setProjectExplorerOpen] = useState<boolean>(true);
   const [treeWaferExpandOverrides, setTreeWaferExpandOverrides] = useState<Record<string, boolean>>({});
@@ -821,7 +831,16 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
           },
         };
         break;
-      case 'lithography':
+      case 'lithography': {
+        const defaultLithoResistId = resolveResistMaterialId(
+          'positive',
+          undefined,
+          flow.materials,
+          {
+            positive: defaultPositiveResistId,
+            negative: defaultNegativeResistId,
+          }
+        );
         newStep = {
           id,
           title: getDefaultStepTitle('lithography'),
@@ -829,8 +848,11 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
           enabled: true,
           blockId: blockId || undefined,
           lithography: {
-            resistMaterialId: 'mat_pr_pos',
-            resistThickness: 1000,
+            resistMaterialId: defaultLithoResistId,
+            resistThickness: getDefaultResistThicknessNm(
+              defaultLithoResistId,
+              defaultResistThicknessesNm
+            ),
             polarity: 'positive',
             windows: [
               {
@@ -844,6 +866,7 @@ export const ProcessFlowSidebar: React.FC<ProcessFlowSidebarProps> = ({
           },
         };
         break;
+      }
       case 'etch':
         newStep = {
           id,

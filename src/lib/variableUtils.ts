@@ -943,7 +943,11 @@ export function resolveFlowParameters(flow: ProcessFlow): ProcessFlow {
   let nextSubstrateWidth = flow.substrateWidth || 10000;
   const boundWaferW = evalBoundValue(flow.paramBindings, 'substrateWidth', scope);
   if (boundWaferW !== null) {
-    nextSubstrateWidth = Math.max(1000, Math.min(1000000, Math.round(boundWaferW)));
+    const maxWidthNm =
+      (flow.waferEdge?.diameterMm && flow.waferEdge.diameterMm > 0
+        ? flow.waferEdge.diameterMm
+        : 200) * 1_000_000;
+    nextSubstrateWidth = Math.max(1000, Math.min(maxWidthNm, Math.round(boundWaferW)));
     // Re-resolve if WAFER_W changed and wasn't shadowed by a user variable
     if (nextSubstrateWidth !== flow.substrateWidth && !vars.some((v) => v.name === 'WAFER_W')) {
       const re = resolveVariables(resolvedVars, nextSubstrateWidth);

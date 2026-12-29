@@ -3923,8 +3923,64 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
 
                   {/* Mask Field Polarity & Resist Tone + Duplicate/Delete */}
                   <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
+                    {/* Mobile compact toggles (< sm) */}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleUpdateMask({
+                          ...selectedMask,
+                          maskField:
+                            selectedMask.maskField === 'light-field'
+                              ? 'dark-field'
+                              : 'light-field',
+                        })
+                      }
+                      aria-pressed={selectedMask.maskField === 'light-field'}
+                      className={`sm:hidden inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                        selectedMask.maskField === 'light-field'
+                          ? 'bg-cyan-600/90 border-cyan-500 text-white'
+                          : 'bg-slate-800 border-slate-600 text-slate-50'
+                      }`}
+                      title="Tap to toggle Mask Field Polarity (Dark-Field / Light-Field)"
+                    >
+                      <span>
+                        {selectedMask.maskField === 'light-field'
+                          ? 'Light-Field'
+                          : 'Dark-Field'}
+                      </span>
+                      <ArrowLeftRight className="w-3 h-3 opacity-75 shrink-0" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleUpdateMask({
+                          ...selectedMask,
+                          polarity:
+                            selectedMask.polarity === 'negative'
+                              ? 'positive'
+                              : 'negative',
+                        })
+                      }
+                      aria-pressed={selectedMask.polarity === 'negative'}
+                      className={`sm:hidden inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                        selectedMask.polarity === 'negative'
+                          ? 'bg-amber-600/90 border-amber-500 text-white'
+                          : 'bg-sky-600/90 border-sky-500 text-white'
+                      }`}
+                      title="Tap to toggle Target Photoresist Tone (Pos Resist / Neg Resist)"
+                    >
+                      <span>
+                        {selectedMask.polarity === 'negative'
+                          ? 'Neg Resist'
+                          : 'Pos Resist'}
+                      </span>
+                      <ArrowLeftRight className="w-3 h-3 opacity-75 shrink-0" />
+                    </button>
+
+                    {/* Desktop segmented controls (sm+) */}
                     <div
-                      className="grid grid-cols-2 flex-1 sm:flex items-center bg-slate-950 border border-slate-700 rounded-lg p-0.5 text-[11px]"
+                      className="hidden sm:flex items-center bg-slate-950 border border-slate-700 rounded-lg p-0.5 text-[11px]"
                       title="Mask Field Polarity: Dark-Field (opaque chrome bg, movable blocks = clear apertures) vs Light-Field (clear quartz bg, movable blocks = opaque chrome blockers)"
                     >
                       <button
@@ -3964,7 +4020,7 @@ export const MaskLevelsModal: React.FC<MaskLevelsModalProps> = ({
                     </div>
 
                     <div
-                      className="grid grid-cols-2 flex-1 sm:flex items-center bg-slate-950 border border-slate-700 rounded-lg p-0.5 text-[11px]"
+                      className="hidden sm:flex items-center bg-slate-950 border border-slate-700 rounded-lg p-0.5 text-[11px]"
                       title="Target Photoresist Tone: Positive (UV-exposed resist dissolves) vs Negative (UV-exposed resist crosslinks and stays)"
                     >
                       <button
